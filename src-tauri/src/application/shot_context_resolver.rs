@@ -178,13 +178,13 @@ impl ShotContextResolver {
             .await?;
         // Retired product surface: leftover reference-set bindings stay in the
         // schema but must not enter generation context or suppress legacy refs.
-        let scope_reference_sets = Vec::new();
+        let scope_reference_sets = Vec::<ScopedReferenceSetBinding>::new();
         let requested_ids = shot_ids.to_vec();
         let shot_profiles = self
             .shot_consistency_repository
             .list_profile_bindings_many(&requested_ids)
             .await?;
-        let shot_reference_sets = Vec::new();
+        let shot_reference_sets = Vec::<crate::domain::consistency::ShotReferenceSetBinding>::new();
 
         let mut profiles = HashMap::<(ProfileType, String), ConsistencyProfileRecord>::new();
         for profile_type in [
@@ -216,7 +216,7 @@ impl ShotContextResolver {
             .map(|value| (value.id.clone(), value))
             .collect::<HashMap<_, _>>();
 
-        let reference_sets = Vec::new();
+        let reference_sets = Vec::<ReferenceSet>::new();
         let items = HashMap::<String, Vec<ReferenceSetItem>>::new();
 
         let revision_ids = profiles
