@@ -28,7 +28,7 @@ const summary: AssetUsageSummary = {
   assetId: "asset-1",
   total: 3,
   blockingCount: 1,
-  referenceSets: [usageRelation("reference_set_item", "主角参考集")],
+  referenceSets: [usageRelation("reference_set_item", "主角关联")],
   profiles: [usageRelation("profile_default", "主角档案")],
   shots: [usageRelation("selected_keyframe", "镜头 01")],
   legacyReferences: [],
@@ -38,7 +38,6 @@ const summary: AssetUsageSummary = {
 
 describe("AssetUsagePanel", () => {
   it("keeps usage buckets and selected keyframe fallback visible", () => {
-    expect(usageBucketItems(summary, "referenceSets")[0].displayName).toBe("主角参考集");
     expect(usageBucketItems(summary, "profiles")[0].displayName).toBe("主角档案");
     expect(usageBucketItems(summary, "selectedKeyframes")[0].displayName).toBe("镜头 01");
     expect(usageBucketItems(summary, "productionHistory")[0].displayName).toBe("历史任务");

@@ -26,7 +26,7 @@ describe("product facade client", () => {
     const page = { items: [], nextCursor: null, coverage: "keyset-page", coverageMessage: "数据库分页" };
     invokeCommand.mockResolvedValueOnce(page);
     expect(await productClient.library.list("project-a", query)).toEqual(page);
-    for (const kind of ["asset", "prompt", "profile", "reference-set"] as const) {
+    for (const kind of ["asset", "prompt", "profile"] as const) {
       const ref = { kind, id: `${kind}-owned` };
       invokeCommand.mockResolvedValueOnce({ kind });
       await productClient.library.get("project-a", ref);

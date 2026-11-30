@@ -7,12 +7,8 @@ use crate::{
             UpdateCharacterProfileRequest, UpdateCostumeVariantRequest, UpdatePropProfileRequest,
             UpdateSceneProfileRequest, UpdateStyleProfileRequest,
         },
-        reference_set_service::{
-            CreateReferenceSetRequest, ReferenceSetDetailView, ReferenceSetError,
-            ReferenceSetItemRequest, UpdateReferenceSetRequest,
-        },
     },
-    domain::consistency::{ConsistencyProfileRecord, ProfileType, ReferenceSetPurpose},
+    domain::consistency::{ConsistencyProfileRecord, ProfileType},
     error::AppError,
 };
 use chrono::{DateTime, Utc};
@@ -58,41 +54,6 @@ pub struct CostumeVariantView {
     pub active_revision_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetView {
-    pub id: String,
-    pub project_id: String,
-    pub name: String,
-    pub purpose: String,
-    pub description: String,
-    pub owner_profile_type: Option<String>,
-    pub owner_profile_id: Option<String>,
-    pub active_revision_id: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetItemView {
-    pub asset_id: String,
-    pub ordinal: i64,
-    pub role: Option<String>,
-    pub is_primary: bool,
-    pub asset_name: String,
-    pub thumbnail_available: bool,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetDetailViewDto {
-    pub reference_set: ReferenceSetView,
-    pub items: Vec<ReferenceSetItemView>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,59 +234,6 @@ pub struct CostumeVariantUpdateRequest {
     pub is_default: bool,
     #[serde(default)]
     pub ordinal: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetItemRequestDto {
-    pub asset_id: String,
-    pub ordinal: i64,
-    #[serde(default)]
-    pub role: Option<String>,
-    #[serde(default)]
-    pub is_primary: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetCreateRequest {
-    pub project_id: String,
-    pub name: String,
-    pub purpose: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub owner_profile_type: Option<String>,
-    #[serde(default)]
-    pub owner_profile_id: Option<String>,
-    #[serde(default)]
-    pub items: Vec<ReferenceSetItemRequestDto>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetUpdateRequest {
-    pub project_id: String,
-    pub reference_set_id: String,
-    pub name: String,
-    pub purpose: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub owner_profile_type: Option<String>,
-    #[serde(default)]
-    pub owner_profile_id: Option<String>,
-    #[serde(default)]
-    pub items: Vec<ReferenceSetItemRequestDto>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetCreateFromAnchorRequest {
-    pub project_id: String,
-    pub anchor_id: String,
-    #[serde(default)]
-    pub new_name: Option<String>,
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -671,126 +579,6 @@ pub async fn costume_variant_delete(
         .map_err(map_profile_error)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_list(
-    state: State<'_, AppState>,
-    project_id: String,
-    purpose: Option<String>,
-) -> Result<Vec<ReferenceSetView>, AppError> {
-    super::validate_project_id(&project_id)?;
-    let purpose = parse_optional_reference_set_purpose(purpose)?;
-    state
-        .shots
-        .reference_set
-        .list(&project_id, purpose)
-        .await
-        .map_err(map_reference_set_error)
-        .map(|sets| sets.into_iter().map(reference_set_view).collect())
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_detail_get(
-    state: State<'_, AppState>,
-    project_id: String,
-    reference_set_id: String,
-) -> Result<ReferenceSetDetailViewDto, AppError> {
-    super::validate_project_id(&project_id)?;
-    state
-        .shots
-        .reference_set
-        .get_detail(&project_id, &reference_set_id)
-        .await
-        .map_err(map_reference_set_error)
-        .map(reference_set_detail_view)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_create(
-    state: State<'_, AppState>,
-    request: ReferenceSetCreateRequest,
-) -> Result<ReferenceSetView, AppError> {
-    super::validate_project_id(&request.project_id)?;
-    let purpose = parse_reference_set_purpose(&request.purpose)?;
-    let owner_profile_type = parse_optional_profile_type(request.owner_profile_type)?;
-    state
-        .shots
-        .reference_set
-        .create(CreateReferenceSetRequest {
-            project_id: request.project_id,
-            name: request.name,
-            purpose,
-            description: request.description,
-            owner_profile_type,
-            owner_profile_id: request.owner_profile_id,
-            items: into_reference_set_items(request.items),
-        })
-        .await
-        .map_err(map_reference_set_error)
-        .map(|reference_set| reference_set_view(reference_set))
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_update(
-    state: State<'_, AppState>,
-    request: ReferenceSetUpdateRequest,
-) -> Result<ReferenceSetView, AppError> {
-    super::validate_project_id(&request.project_id)?;
-    let purpose = parse_reference_set_purpose(&request.purpose)?;
-    let owner_profile_type = parse_optional_profile_type(request.owner_profile_type)?;
-    state
-        .shots
-        .reference_set
-        .update(UpdateReferenceSetRequest {
-            project_id: request.project_id,
-            reference_set_id: request.reference_set_id,
-            name: request.name,
-            purpose,
-            description: request.description,
-            owner_profile_type,
-            owner_profile_id: request.owner_profile_id,
-            items: into_reference_set_items(request.items),
-        })
-        .await
-        .map_err(map_reference_set_error)
-        .map(reference_set_view)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_delete(
-    state: State<'_, AppState>,
-    project_id: String,
-    reference_set_id: String,
-) -> Result<(), AppError> {
-    super::validate_project_id(&project_id)?;
-    state
-        .assets
-        .usage
-        .ensure_reference_set_deletable(&project_id, &reference_set_id)
-        .await
-        .map_err(map_usage_error)?;
-    state
-        .shots
-        .reference_set
-        .delete(&project_id, &reference_set_id)
-        .await
-        .map_err(map_reference_set_error)
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_create_from_anchor(
-    state: State<'_, AppState>,
-    request: ReferenceSetCreateFromAnchorRequest,
-) -> Result<ReferenceSetView, AppError> {
-    super::validate_project_id(&request.project_id)?;
-    state
-        .shots
-        .reference_set
-        .create_from_anchor(&request.project_id, &request.anchor_id, request.new_name)
-        .await
-        .map_err(map_reference_set_error)
-        .map(reference_set_view)
-}
-
 fn default_metadata_json() -> String {
     "{}".to_owned()
 }
@@ -809,34 +597,7 @@ fn parse_optional_profile_type(value: Option<String>) -> Result<Option<ProfileTy
     }
 }
 
-fn parse_reference_set_purpose(value: &str) -> Result<ReferenceSetPurpose, AppError> {
-    let normalized = value.trim().to_ascii_uppercase();
-    ReferenceSetPurpose::try_from_db(&normalized)
-        .map_err(|error| AppError::invalid_input(format!("REFERENCE_SET_PURPOSE_INVALID: {error}")))
-}
 
-fn parse_optional_reference_set_purpose(
-    value: Option<String>,
-) -> Result<Option<ReferenceSetPurpose>, AppError> {
-    match value.as_deref().map(str::trim) {
-        None | Some("") | Some("ALL") => Ok(None),
-        Some(value) => parse_reference_set_purpose(value).map(Some),
-    }
-}
-
-fn into_reference_set_items(
-    items: Vec<ReferenceSetItemRequestDto>,
-) -> Vec<ReferenceSetItemRequest> {
-    items
-        .into_iter()
-        .map(|item| ReferenceSetItemRequest {
-            asset_id: item.asset_id,
-            ordinal: item.ordinal,
-            role: item.role,
-            is_primary: item.is_primary,
-        })
-        .collect()
-}
 
 fn profile_view(record: ConsistencyProfileRecord) -> ConsistencyProfileView {
     match record {
@@ -950,43 +711,6 @@ fn costume_view(costume: crate::domain::consistency::CostumeVariant) -> CostumeV
     }
 }
 
-fn reference_set_view(reference_set: crate::domain::consistency::ReferenceSet) -> ReferenceSetView {
-    ReferenceSetView {
-        id: reference_set.id,
-        project_id: reference_set.project_id,
-        name: reference_set.name,
-        purpose: reference_set.purpose.as_str().to_owned(),
-        description: reference_set.description,
-        owner_profile_type: reference_set
-            .owner_profile_type
-            .map(|profile_type| profile_type.as_str().to_owned()),
-        owner_profile_id: reference_set.owner_profile_id,
-        active_revision_id: reference_set.active_revision_id,
-        created_at: reference_set.created_at,
-        updated_at: reference_set.updated_at,
-    }
-}
-
-fn reference_set_detail_view(detail: ReferenceSetDetailView) -> ReferenceSetDetailViewDto {
-    ReferenceSetDetailViewDto {
-        reference_set: reference_set_view(detail.reference_set),
-        items: detail
-            .items
-            .into_iter()
-            .map(|item| ReferenceSetItemView {
-                asset_id: item.asset_id,
-                ordinal: item.ordinal,
-                role: item.role,
-                is_primary: item.is_primary,
-                asset_name: item.asset_name,
-                thumbnail_available: item.thumbnail_available,
-                width: item.width,
-                height: item.height,
-            })
-            .collect(),
-    }
-}
-
 fn map_profile_error(error: ConsistencyProfileError) -> AppError {
     match error {
         ConsistencyProfileError::InvalidInput(message) => AppError::invalid_input(message),
@@ -994,18 +718,6 @@ fn map_profile_error(error: ConsistencyProfileError) -> AppError {
         ConsistencyProfileError::ProjectMismatch(message) => AppError::invalid_input(message),
         ConsistencyProfileError::Conflict(message) => AppError::invalid_input(message),
         ConsistencyProfileError::Repository(error) => super::map_repository_error(&error),
-    }
-}
-
-fn map_reference_set_error(error: ReferenceSetError) -> AppError {
-    match error {
-        ReferenceSetError::InvalidInput(message) => AppError::invalid_input(message),
-        ReferenceSetError::NotFound(message) => map_consistency_not_found(message),
-        ReferenceSetError::ProjectMismatch(message) => AppError::invalid_input(message),
-        ReferenceSetError::AssetNotFound(message) => AppError::asset_not_found(message),
-        ReferenceSetError::ImageRequired(message) => AppError::invalid_input(message),
-        ReferenceSetError::Conflict(message) => AppError::invalid_input(message),
-        ReferenceSetError::Repository(error) => super::map_repository_error(&error),
     }
 }
 
@@ -1068,21 +780,6 @@ pub struct ProfileUsageSummaryView {
     pub items: Vec<AssetUsageItemView>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceSetUsageSummaryView {
-    pub reference_set_id: String,
-    pub total: usize,
-    pub blocking_count: usize,
-    pub profile_defaults: Vec<AssetUsageItemView>,
-    pub costume_variants: Vec<AssetUsageItemView>,
-    pub shot_bindings: Vec<AssetUsageItemView>,
-    pub scope_bindings: Vec<AssetUsageItemView>,
-    pub owner: Option<AssetUsageItemView>,
-    pub item_count: usize,
-    pub items: Vec<AssetUsageItemView>,
-}
-
 #[tauri::command(rename_all = "camelCase")]
 pub async fn asset_usage_get(
     state: State<'_, AppState>,
@@ -1117,22 +814,6 @@ pub async fn profile_usage_get(
     into_wire_profile_usage(usage)
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn reference_set_usage_get(
-    state: State<'_, AppState>,
-    project_id: String,
-    reference_set_id: String,
-) -> Result<ReferenceSetUsageSummaryView, AppError> {
-    super::validate_project_id(&project_id)?;
-    let usage = state
-        .assets
-        .usage
-        .reference_set_usage(&project_id, &reference_set_id)
-        .await
-        .map_err(map_usage_error)?;
-    into_wire_reference_set_usage(usage)
-}
-
 fn map_usage_error<E: std::fmt::Display>(error: E) -> AppError {
     let message = error.to_string();
     if message.contains("NOT_FOUND") {
@@ -1160,19 +841,4 @@ fn into_wire_profile_usage<T: Serialize>(usage: T) -> Result<ProfileUsageSummary
         ))
     })?)
     .map_err(|error| AppError::internal(format!("profile usage response shape invalid: {error}")))
-}
-
-fn into_wire_reference_set_usage<T: Serialize>(
-    usage: T,
-) -> Result<ReferenceSetUsageSummaryView, AppError> {
-    serde_json::from_value(serde_json::to_value(usage).map_err(|error| {
-        AppError::internal(format!(
-            "reference set usage response serialization failed: {error}"
-        ))
-    })?)
-    .map_err(|error| {
-        AppError::internal(format!(
-            "reference set usage response shape invalid: {error}"
-        ))
-    })
 }

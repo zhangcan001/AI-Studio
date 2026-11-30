@@ -16,7 +16,7 @@ it.each(["media","images","videos","audio"] as const)("media-only typed filters 
  await screen.findByText("first");expect(screen.getByRole("checkbox",{name:"仅收藏"})).toBeTruthy();expect(screen.getByLabelText("素材来源")).toBeTruthy();expect(screen.getByLabelText("标签")).toBeTruthy();
  expect(api.tagsList).toHaveBeenCalledWith("a");expect(screen.getByText("当前分类数据库分页结果。")).toBeTruthy();
 });
-it.each(["all","prompts","profiles","reference-sets"] as const)("non-media category %s hides asset filters",async filter=>{
+it.each(["all","prompts","profiles"] as const)("non-media category %s hides asset filters",async filter=>{
  render(<LibraryPage route={{kind:"library",projectId:"a",filter}} navigate={vi.fn()}/>);await screen.findByText("first");expect(screen.queryByRole("checkbox")).toBeNull();expect(screen.queryByLabelText("标签")).toBeNull();expect(screen.queryByLabelText("素材来源")).toBeNull();expect(api.tagsList).not.toHaveBeenCalled();
  if(filter==="all"){expect(screen.getByRole("button",{name:"近期资源"})).toBeTruthy();expect(screen.getByText(/切换到媒体/)).toBeTruthy();}
 });

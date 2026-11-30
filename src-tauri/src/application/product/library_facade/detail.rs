@@ -1,7 +1,7 @@
 use super::*;
 use crate::application::{
     asset_query_service::AssetQueryError, consistency_profile_service::ConsistencyProfileError,
-    prompt_library_service::PromptLibraryError, reference_set_service::ReferenceSetError,
+    prompt_library_service::PromptLibraryError,
 };
 use crate::domain::consistency::ProfileType;
 
@@ -124,42 +124,6 @@ impl LibraryServices<'_> {
                     }
                 }
                 Err(missing())
-            }
-            ResourceRef::ReferenceSet { id } => {
-                let view = self
-                    .reference_sets
-                    .get_detail(project_id, id)
-                    .await
-                    .map_err(|error| match error {
-                        ReferenceSetError::NotFound(_) => missing(),
-                        other => ProductError::internal(other),
-                    })?;
-                let set = view.reference_set;
-                Ok(LibraryDetail::ReferenceSet {
-                    reference_set: LibraryReferenceSet {
-                        id: set.id,
-                        name: set.name,
-                        description: set.description,
-                        purpose: set.purpose,
-                        owner_profile_type: set.owner_profile_type,
-                        owner_profile_id: set.owner_profile_id,
-                        active_revision_id: set.active_revision_id,
-                        items: view
-                            .items
-                            .into_iter()
-                            .map(|item| LibraryReferenceMember {
-                                asset_id: item.asset_id,
-                                ordinal: item.ordinal,
-                                role: item.role,
-                                is_primary: item.is_primary,
-                                asset_name: item.asset_name,
-                                thumbnail_available: item.thumbnail_available,
-                                width: item.width,
-                                height: item.height,
-                            })
-                            .collect(),
-                    },
-                })
             }
         }
     }

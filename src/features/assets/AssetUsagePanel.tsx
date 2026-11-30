@@ -11,10 +11,9 @@ interface Props {
   onOpenTask?: (taskId: string) => void;
 }
 
-type UsageBucket = "referenceSets" | "profiles" | "shots" | "legacyReferences" | "selectedKeyframes" | "productionHistory";
+type UsageBucket = "profiles" | "shots" | "legacyReferences" | "selectedKeyframes" | "productionHistory";
 
 const bucketLabels: Record<UsageBucket, string> = {
-  referenceSets: "参考集",
   profiles: "一致性档案",
   shots: "镜头",
   legacyReferences: "旧版参考锚点",
@@ -26,11 +25,44 @@ function relationKind(item: UsageRelation): string {
   return `${item.relationType ?? ""} ${item.entityType ?? ""}`.toLocaleLowerCase();
 }
 
+function isRetiredReferenceSetUsage(item: UsageRelation): boolean {
+  const kind = relationKind(item);
+  return (
+    (item.entityType ?? "").toUpperCase() === "REFERENCE_SET" ||
+    (item.relationType ?? "").toUpperCase().includes("REFERENCE_SET") ||
+    kind.includes("reference_set") ||
+    Boolean(item.referenceSetId)
+  );
+}
+
+function omitRetiredReferenceSetUsage(summary: AssetUsageSummary): AssetUsageSummary {
+  const keep = (items: UsageRelation[] = []) => items.filter((item) => !isRetiredReferenceSetUsage(item));
+  const items = keep(summary.items);
+  const profiles = keep(summary.profiles);
+  const shots = keep(summary.shots);
+  const legacyReferences = keep(summary.legacyReferences);
+  const productionHistory = keep(summary.productionHistory);
+  const selectedKeyframes = keep(summary.selectedKeyframes ?? []);
+  const visible = [...items, ...profiles, ...shots, ...legacyReferences, ...productionHistory, ...selectedKeyframes];
+  const uniqueBlocking = visible.filter((item) => item.blocking).length;
+  return {
+    ...summary,
+    referenceSets: [],
+    items,
+    profiles,
+    shots,
+    legacyReferences,
+    productionHistory,
+    selectedKeyframes,
+    total: items.length || visible.length,
+    blockingCount: items.length ? items.filter((item) => item.blocking).length : uniqueBlocking,
+  };
+}
+
 const selectedKeyframeTerms = ["selected", "keyframe", "selected_output"];
 
 function fallbackBucketItems(summary: AssetUsageSummary, bucket: UsageBucket): UsageRelation[] {
   const terms: Record<UsageBucket, string[]> = {
-    referenceSets: ["reference_set", "referenceset"],
     profiles: ["profile"],
     shots: ["shot"],
     legacyReferences: ["anchor", "legacy"],
@@ -62,11 +94,11 @@ export function usageBucketItems(summary: AssetUsageSummary, bucket: UsageBucket
 }
 
 function relationKey(item: UsageRelation, index: number): string {
-  return `${item.entityType ?? "relation"}:${item.entityId ?? item.referenceSetId ?? index}`;
+  return `${item.entityType ?? "relation"}:${item.entityId ?? index}`;
 }
 
 function relationTitle(item: UsageRelation): string {
-  return item.displayName || item.detail || item.entityId || item.referenceSetId || "未命名关系";
+  return item.displayName || item.detail || item.entityId || "未命名关系";
 }
 
 function relationSubtitle(item: UsageRelation): string | undefined {
@@ -95,21 +127,22 @@ export function AssetUsagePanel({ projectId, assetId, assetName, onOpenShot, onO
     return () => { active = false; };
   }, [assetId, projectId]);
 
-  const buckets = useMemo(() => summary
-    ? (Object.keys(bucketLabels) as UsageBucket[]).map((bucket) => ({ bucket, items: usageBucketItems(summary, bucket) }))
-    : [], [summary]);
+  const visibleSummary = useMemo(() => summary ? omitRetiredReferenceSetUsage(summary) : undefined, [summary]);
+  const buckets = useMemo(() => visibleSummary
+    ? (Object.keys(bucketLabels) as UsageBucket[]).map((bucket) => ({ bucket, items: usageBucketItems(visibleSummary, bucket) }))
+    : [], [visibleSummary]);
   const visibleBuckets = buckets.filter(({ items }) => items.length);
 
   return (
     <section className="asset-usage-panel" aria-label={`${assetName ?? "素材"} 使用情况`} style={{ display: "grid", gap: 10, marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--studio-border, rgba(255,255,255,.08))" }}>
       <div className="section-heading" style={{ marginBottom: 0 }}>
         <div><span className="section-label">资产使用情况</span><h3>使用情况</h3><p className="section-description">只在选中素材后读取当前项目的语义与生产引用。</p></div>
-        {summary && <span className="status-pill">{summary.total} 条关系 · {summary.blockingCount} 个阻塞</span>}
+        {visibleSummary && <span className="status-pill">{visibleSummary.total} 条关系 · {visibleSummary.blockingCount} 个阻塞</span>}
       </div>
       {loading && <p className="disabled-note" role="status">正在加载使用情况…</p>}
       {error && <p className="error-message" role="alert">使用情况加载失败：{error}</p>}
-      {summary && !visibleBuckets.length && <p className="empty-state">当前素材还没有一致性档案、参考集、镜头或历史引用。</p>}
-      {summary && visibleBuckets.map(({ bucket, items }) => (
+      {visibleSummary && !visibleBuckets.length && <p className="empty-state">当前素材还没有一致性档案、镜头或历史引用。</p>}
+      {visibleSummary && visibleBuckets.map(({ bucket, items }) => (
         <section key={bucket} aria-label={bucketLabels[bucket]} style={{ display: "grid", gap: 7 }}>
           <strong>{bucketLabels[bucket]}（{items.length}）</strong>
           <div style={{ display: "grid", gap: 6 }}>

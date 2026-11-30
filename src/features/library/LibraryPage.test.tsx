@@ -43,7 +43,7 @@ it("phase5_target12 canonical details search actual paging missing resource and 
  fireEvent.change(screen.getByLabelText("搜索资源名称"),{target:{value:"中文"}});await waitFor(()=>expect(api.list).toHaveBeenCalledWith("project-a",expect.objectContaining({keyword:"中文",cursor:null})));
  api.get.mockRejectedValue({code:"LIBRARY_RESOURCE_NOT_FOUND"});view.rerender(<LibraryPage route={{...route,resource:{kind:"profile",id:"missing"}}} navigate={navigate}/>);await waitFor(()=>expect(navigate).toHaveBeenCalledWith(expect.objectContaining({resource:undefined})));
  api.list.mockResolvedValue({...page,items:[]});view.rerender(<LibraryPage route={{kind:"library",projectId:"project-b"}} navigate={navigate}/>);expect(screen.queryByText("原始正文")).toBeNull();await screen.findByText("当前分类 / 搜索没有资源。");
- expect(parseRoute({...route,filter:"reference-sets"})).toEqual({...route,filter:"reference-sets"});
+ expect(parseRoute({...route,filter:"reference-sets"})).toEqual({...route,filter:undefined});
  expect(await validateResumeChildren(route,{shotIds:async()=>[],runExists:async()=>{},assetExists:async()=>{},resourceExists:async()=>{throw{code:"LIBRARY_RESOURCE_NOT_FOUND"};}})).toEqual({...route,resource:undefined});
 });
 it("phase5_target13 Library Create typed intents require explicit compatible slots and create no tasks",async()=>{

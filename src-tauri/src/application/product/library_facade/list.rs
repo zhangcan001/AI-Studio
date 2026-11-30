@@ -58,14 +58,14 @@ impl LibraryServices<'_> {
         if cursor.is_some()
             && matches!(
                 category,
-                LibraryCategory::All | LibraryCategory::Profiles | LibraryCategory::ReferenceSets
+                LibraryCategory::All | LibraryCategory::Profiles
             )
         {
             return Err(invalid_query());
         }
         let (items, next, coverage) = match category {
             LibraryCategory::All => {
-                // Bounded media/prompt pages + latest profile/set summaries are NOT
+                // Bounded media/prompt pages + latest profile summaries are NOT
                 // an exhaustive merged collection and expose no global cursor.
                 let mut items = self
                     .media(
@@ -89,10 +89,6 @@ impl LibraryServices<'_> {
                 sort(&mut profiles);
                 profiles.truncate(12);
                 items.extend(profiles);
-                let mut sets = self.set_list(project_id, keyword.as_deref()).await?;
-                sort(&mut sets);
-                sets.truncate(12);
-                items.extend(sets);
                 sort(&mut items);
                 (items, None, LibraryCoverage::RecentSummary)
             }
@@ -104,11 +100,6 @@ impl LibraryServices<'_> {
             }
             LibraryCategory::Profiles => (
                 self.profile_list(project_id, keyword.as_deref()).await?,
-                None,
-                LibraryCoverage::CompleteCategory,
-            ),
-            LibraryCategory::ReferenceSets => (
-                self.set_list(project_id, keyword.as_deref()).await?,
                 None,
                 LibraryCoverage::CompleteCategory,
             ),
@@ -265,33 +256,6 @@ impl LibraryServices<'_> {
                 subtype: p.profile_type().as_str().into(),
                 created_at: p.created_at(),
                 updated_at: p.updated_at(),
-                thumbnail_available: false,
-                tags: Vec::new(),
-                source_origin: None,
-            })
-            .collect();
-        sort(&mut items);
-        Ok(items)
-    }
-
-    async fn set_list(
-        &self,
-        project: &str,
-        keyword: Option<&str>,
-    ) -> Result<Vec<LibraryItem>, ProductError> {
-        let mut items = self
-            .reference_sets
-            .list(project, None)
-            .await
-            .map_err(ProductError::internal)?
-            .into_iter()
-            .filter(|s| matches_keyword(&s.name, keyword))
-            .map(|s| LibraryItem {
-                resource_ref: ResourceRef::ReferenceSet { id: s.id },
-                title: s.name,
-                subtype: s.purpose.as_str().into(),
-                created_at: s.created_at,
-                updated_at: s.updated_at,
                 thumbnail_available: false,
                 tags: Vec::new(),
                 source_origin: None,

@@ -642,7 +642,7 @@ async fn usage_and_deletion_blocker_fixtures_are_project_scoped() {
         deletion_references[0]
             .reference_set_ids
             .contains(&reference_set.id),
-        "live ReferenceSet relation must remain a deletion blocker"
+        "repository still reports leftover schema membership; product deletion no longer blocks on it"
     );
 }
 
@@ -812,19 +812,26 @@ fn command_contract_is_stable_camel_case_and_explicitly_wired_for_later_main_reg
         "costume_variant_create",
         "costume_variant_update",
         "costume_variant_delete",
+        "asset_usage_get",
+        "profile_usage_get",
+    ] {
+        assert!(
+            source.contains(&format!("pub async fn {command}")),
+            "missing command {command}"
+        );
+    }
+    for command in [
         "reference_set_list",
         "reference_set_detail_get",
         "reference_set_create",
         "reference_set_update",
         "reference_set_delete",
         "reference_set_create_from_anchor",
-        "asset_usage_get",
-        "profile_usage_get",
         "reference_set_usage_get",
     ] {
         assert!(
-            source.contains(&format!("pub async fn {command}")),
-            "missing command {command}"
+            !source.contains(&format!("pub async fn {command}")),
+            "retired command {command} must stay removed"
         );
     }
     for field in [
@@ -844,6 +851,4 @@ fn command_contract_is_stable_camel_case_and_explicitly_wired_for_later_main_reg
     }
     assert!(source.contains("pub struct ConsistencyProfileView"));
     assert!(!source.contains("pub enum ConsistencyProfileView"));
-    let normalized = source.split_whitespace().collect::<String>();
-    assert!(normalized.contains("state.shots.reference_set.create_from_anchor("));
 }

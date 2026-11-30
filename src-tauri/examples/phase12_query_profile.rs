@@ -13,7 +13,6 @@ use ai_studio_lib::application::{
     consistency_profile_service::ConsistencyProfileService,
     product::{library_facade::*, run_facade::*},
     prompt_library_service::PromptLibraryService,
-    reference_set_service::ReferenceSetService,
     shot_service::ShotService,
     task_history_service::TaskHistoryService,
     task_query_service::TaskQueryService,
@@ -93,14 +92,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         projects.clone(),
         Arc::new(SystemClock),
     );
-    let sets = ReferenceSetService::new(
-        set_repo,
-        profile_repo,
-        assets.clone(),
-        Arc::new(SqliteReferenceAnchorRepository::new(pool.clone())),
-        projects.clone(),
-        Arc::new(SystemClock),
-    );
     let tasks = Arc::new(SqliteTaskRepository::new(pool.clone()));
     let definitions = Arc::new(SqliteGenerationDefinitionRepository::new(pool.clone()));
     let history = TaskHistoryService::new(
@@ -137,7 +128,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         asset_detail: &detail,
         prompts: &prompts,
         profiles: &profiles,
-        reference_sets: &sets,
     };
     let usage = AssetUsageService::new(Arc::new(SqliteAssetUsageRepository::new(pool.clone())));
     let deletion = AssetDeletionService::new(

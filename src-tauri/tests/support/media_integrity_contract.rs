@@ -350,7 +350,6 @@ async fn integrity_rejects_foreign_project_traversal_outside_nonregular_and_nona
         ResourceRef::Profile {
             id: "profile".into(),
         },
-        ResourceRef::ReferenceSet { id: "set".into() },
     ] {
         assert!(f
             .facade()

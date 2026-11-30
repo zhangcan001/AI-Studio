@@ -9,18 +9,6 @@
 export const consistencyProfileTypes = ["CHARACTER", "SCENE", "PROP", "STYLE"] as const;
 export type ProfileType = (typeof consistencyProfileTypes)[number];
 
-export const referenceSetPurposes = [
-  "CHARACTER",
-  "COSTUME",
-  "SCENE",
-  "PROP",
-  "STYLE",
-  "SHOT",
-] as const;
-export type ReferenceSetPurpose = (typeof referenceSetPurposes)[number];
-
-export const MAX_REFERENCE_SET_ITEMS = 20;
-
 export interface ConsistencyProfileView {
   id: string;
   projectId: string;
@@ -156,65 +144,6 @@ export interface CostumeVariantUpdateRequest {
   ordinal: number;
 }
 
-export interface ReferenceSetView {
-  id: string;
-  projectId: string;
-  name: string;
-  purpose: ReferenceSetPurpose;
-  description: string;
-  ownerProfileType?: ProfileType | null;
-  ownerProfileId?: string | null;
-  ownerProfileName?: string | null;
-  activeRevisionId?: string | null;
-  itemCount?: number;
-  imageCount?: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type ReferenceSetSummary = ReferenceSetView;
-
-export interface ReferenceSetItemView {
-  referenceSetId?: string;
-  assetId: string;
-  ordinal: number;
-  role?: string | null;
-  isPrimary: boolean;
-  assetName?: string | null;
-  thumbnailAvailable?: boolean;
-  width?: number | null;
-  height?: number | null;
-}
-
-export interface ReferenceSetDetailView {
-  referenceSet: ReferenceSetView;
-  items: ReferenceSetItemView[];
-}
-
-export interface ReferenceSetItemInput {
-  assetId: string;
-  ordinal: number;
-  role?: string | null;
-  isPrimary: boolean;
-}
-
-export interface ReferenceSetDraft {
-  name: string;
-  purpose: ReferenceSetPurpose;
-  description: string;
-  ownerProfileType?: ProfileType | null;
-  ownerProfileId?: string | null;
-  items: ReferenceSetItemInput[];
-}
-
-export interface ReferenceSetRequest extends ReferenceSetDraft {
-  projectId: string;
-}
-
-export interface ReferenceSetUpdateRequest extends ReferenceSetRequest {
-  referenceSetId: string;
-}
-
 export interface UsageRelation {
   entityType?: string | null;
   entityId?: string | null;
@@ -257,23 +186,6 @@ export interface ProfileUsageSummary {
   items: UsageRelation[];
 }
 
-export interface ReferenceSetUsageSummary {
-  referenceSetId: string;
-  total: number;
-  blockingCount: number;
-  profileDefaults: UsageRelation[];
-  costumes: UsageRelation[];
-  shotBindings: UsageRelation[];
-  scopeBindings: UsageRelation[];
-  owner?: UsageRelation | null;
-  itemCount: number;
-  items: UsageRelation[];
-}
-
 export function isProfileType(value: string): value is ProfileType {
   return (consistencyProfileTypes as readonly string[]).includes(value);
-}
-
-export function isReferenceSetPurpose(value: string): value is ReferenceSetPurpose {
-  return (referenceSetPurposes as readonly string[]).includes(value);
 }

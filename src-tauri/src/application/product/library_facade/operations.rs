@@ -4,7 +4,6 @@ use crate::application::{
     asset_deletion_service::{AssetDeletionError, AssetDeletionService},
     asset_usage_service::AssetUsageService,
     consistency_profile_service::*,
-    reference_set_service::{ReferenceSetItemRequest, UpdateReferenceSetRequest},
 };
 use crate::domain::consistency::ConsistencyProfileRecord;
 
@@ -107,13 +106,6 @@ impl LibraryOperations<'_> {
                     .map_err(ProductError::internal)?,
                 Vec::new(),
             ),
-            LibraryDetail::ReferenceSet { reference_set } => (
-                self.usage
-                    .reference_set_delete_blockers(project, &reference_set.id)
-                    .await
-                    .map_err(ProductError::internal)?,
-                Vec::new(),
-            ),
             // Existing prompt delete cascades immutable versions / SET NULL Shot
             // provenance without an official guard. Fail closed, do not bypass it.
             LibraryDetail::Prompt { .. } => (
@@ -162,17 +154,6 @@ impl LibraryOperations<'_> {
                 self.library
                     .profiles
                     .delete(project, profile.profile_type(), profile.id())
-                    .await
-                    .map_err(ProductError::internal)?;
-            }
-            LibraryDetail::ReferenceSet { reference_set } => {
-                self.usage
-                    .ensure_reference_set_deletable(project, &reference_set.id)
-                    .await
-                    .map_err(usage_error)?;
-                self.library
-                    .reference_sets
-                    .delete(project, &reference_set.id)
                     .await
                     .map_err(ProductError::internal)?;
             }
@@ -286,42 +267,6 @@ impl LibraryOperations<'_> {
                     }
                 }
                 ResourceRef::Profile { id }
-            }
-            LibraryEditRequest::ReferenceSet {
-                id,
-                name,
-                description,
-                items,
-            } => {
-                let old = self
-                    .library
-                    .reference_sets
-                    .get(project, &id)
-                    .await
-                    .map_err(ProductError::internal)?;
-                self.library
-                    .reference_sets
-                    .update(UpdateReferenceSetRequest {
-                        project_id: project.into(),
-                        reference_set_id: id.clone(),
-                        name,
-                        description,
-                        purpose: old.purpose,
-                        owner_profile_type: old.owner_profile_type,
-                        owner_profile_id: old.owner_profile_id,
-                        items: items
-                            .into_iter()
-                            .map(|v| ReferenceSetItemRequest {
-                                asset_id: v.asset_id,
-                                ordinal: v.ordinal,
-                                role: v.role,
-                                is_primary: v.is_primary,
-                            })
-                            .collect(),
-                    })
-                    .await
-                    .map_err(edit_error)?;
-                ResourceRef::ReferenceSet { id }
             }
         };
         self.library.get(project, &resource).await

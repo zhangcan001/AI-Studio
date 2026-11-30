@@ -433,7 +433,7 @@ fn reference_gate(
             key,
             ReadinessCheckState::Pass,
             "REFERENCES_RESOLVED",
-            "参考集与参考图片上下文可用。",
+            "参考图片上下文可用。",
             "ResolvedShotContext",
         ));
     }

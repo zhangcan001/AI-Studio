@@ -588,11 +588,7 @@ use ai_studio_lib::application::{
     ports::{AssetRepository, ProjectRepository},
     product::library_facade::*,
     prompt_library_service::PromptLibraryService,
-    reference_set_service::{
-        CreateReferenceSetRequest, ReferenceSetItemRequest, ReferenceSetService,
-    },
 };
-use ai_studio_lib::domain::consistency::ReferenceSetPurpose;
 use ai_studio_lib::infrastructure::database::repositories::SqliteAssetUsageRepository;
 use ai_studio_lib::infrastructure::{
     database::*, filesystem::FileSystemAssetStore, time::SystemClock,
@@ -609,7 +605,6 @@ struct Fixture {
     asset_detail: AssetQueryService,
     prompts: PromptLibraryService,
     profiles: ConsistencyProfileService,
-    reference_sets: ReferenceSetService,
     usage: AssetUsageService,
     deletion: AssetDeletionService,
     data: AssetDataService,
@@ -653,16 +648,8 @@ impl Fixture {
                 Arc::new(SystemClock),
             ),
             profiles: ConsistencyProfileService::new(
-                profile_repo.clone(),
-                set_repo.clone(),
-                projects.clone(),
-                Arc::new(SystemClock),
-            ),
-            reference_sets: ReferenceSetService::new(
-                set_repo,
                 profile_repo,
-                asset_repo,
-                Arc::new(SqliteReferenceAnchorRepository::new(pool.clone())),
+                set_repo,
                 projects,
                 Arc::new(SystemClock),
             ),
@@ -676,7 +663,6 @@ impl Fixture {
             asset_detail: &self.asset_detail,
             prompts: &self.prompts,
             profiles: &self.profiles,
-            reference_sets: &self.reference_sets,
         }
     }
     fn operations(&self) -> LibraryOperations<'_> {
@@ -706,26 +692,6 @@ impl Fixture {
                 material_prompt: Some("oak".into()),
                 scale_prompt: None,
                 default_reference_set_id: None,
-            })
-            .await
-            .unwrap()
-            .id
-    }
-    async fn reference_set(&self, title: &str) -> String {
-        self.reference_sets
-            .create(CreateReferenceSetRequest {
-                project_id: "prj_default".into(),
-                name: title.into(),
-                purpose: ReferenceSetPurpose::Prop,
-                description: "ordered reference".into(),
-                owner_profile_type: None,
-                owner_profile_id: None,
-                items: vec![ReferenceSetItemRequest {
-                    asset_id: "ast_library_a".into(),
-                    ordinal: 0,
-                    role: Some("shape".into()),
-                    is_primary: true,
-                }],
             })
             .await
             .unwrap()
@@ -1025,63 +991,6 @@ async fn phase5_target5_profile_typed_edit_preserves_configuration_and_scope() {
 }
 
 #[tokio::test]
-async fn phase5_target6_reference_set_edit_members_roles_and_usage() {
-    let f = Fixture::new().await;
-    f.asset("ast_library_a", "prj_default", "image").await;
-    f.asset("ast_library_second", "prj_default", "image").await;
-    let id = f.reference_set("参考集").await;
-    f.operations()
-        .resource_edit(
-            "prj_default",
-            LibraryEditRequest::ReferenceSet {
-                id: id.clone(),
-                name: "新参考集".into(),
-                description: "ordered".into(),
-                items: vec![
-                    LibraryReferenceMemberEdit {
-                        asset_id: "ast_library_second".into(),
-                        ordinal: 0,
-                        role: Some("material".into()),
-                        is_primary: true,
-                    },
-                    LibraryReferenceMemberEdit {
-                        asset_id: "ast_library_a".into(),
-                        ordinal: 1,
-                        role: Some("shape".into()),
-                        is_primary: false,
-                    },
-                ],
-            },
-        )
-        .await
-        .unwrap();
-    let LibraryDetail::ReferenceSet { reference_set: s } = f
-        .facade()
-        .get("prj_default", &ResourceRef::ReferenceSet { id: id.clone() })
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
-    assert_eq!(s.items[0].asset_id, "ast_library_second");
-    assert_eq!(s.items[1].role.as_deref(), Some("shape"));
-    assert_eq!(s.purpose, ReferenceSetPurpose::Prop);
-    assert!(s.owner_profile_id.is_none());
-    let relations = f
-        .operations()
-        .relations_get("prj_default", &ResourceRef::ReferenceSet { id })
-        .await
-        .unwrap();
-    assert_eq!(
-        relations
-            .iter()
-            .filter(|r| r.kind == LibraryRelationKind::ReferenceSetMember)
-            .count(),
-        2
-    );
-}
-
-#[tokio::test]
 async fn phase5_target7_create_intents_do_not_create_tasks_or_queues() {
     let f = Fixture::new().await;
     for media in ["image", "video", "audio"] {
@@ -1124,15 +1033,6 @@ async fn phase5_target7_create_intents_do_not_create_tasks_or_queues() {
             .unwrap(),
         LibraryCreateIntent::Context { .. }
     ));
-    f.asset("ast_library_a", "prj_default", "image").await;
-    let set = f.reference_set("参考集").await;
-    assert!(matches!(
-        f.operations()
-            .use_in_creation("prj_default", &ResourceRef::ReferenceSet { id: set })
-            .await
-            .unwrap(),
-        LibraryCreateIntent::Context { .. }
-    ));
     for table in ["tasks", "production_batches", "production_batch_items"] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
@@ -1157,7 +1057,6 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
         f.snapshot(&task,serde_json::json!({}),serde_json::json!({"media":{"assetId":"ast_library_a","sha256":"sha","comfy":{"name":"uploaded.png"}}})).await;
     }
     f.shot("sht_relation", Some("ast_library_a")).await;
-    let set = f.reference_set("参考集").await;
     let relations = f
         .operations()
         .relations_get("prj_default", &asset_ref("ast_library_a"))
@@ -1177,9 +1076,6 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
     assert!(relations
         .iter()
         .any(|r| r.kind == LibraryRelationKind::ShotSelectedResult));
-    assert!(relations
-        .iter()
-        .any(|r| r.kind == LibraryRelationKind::ReferenceSetMember));
     let p = f
         .prompts
         .create("prj_default", "prompt", "精确提示词", &[], "draft")
@@ -1207,14 +1103,6 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
             .unwrap()
             .allowed
     );
-    assert!(f
-        .operations()
-        .relations_get(
-            "prj_11111111-1111-4111-8111-111111111111",
-            &ResourceRef::ReferenceSet { id: set }
-        )
-        .await
-        .is_err());
 }
 
 #[tokio::test]
@@ -1243,7 +1131,6 @@ async fn phase5_target10_delete_inspection_frozen_policy_and_no_side_effects() {
         .await
         .unwrap();
     f.shot("sht_selected", Some("ast_selected")).await;
-    f.reference_set("参考集").await;
     f.batch(
         "pb_live",
         "PENDING",
@@ -1273,7 +1160,6 @@ async fn phase5_target10_delete_inspection_frozen_policy_and_no_side_effects() {
         "ast_live",
         "ast_selected",
         "ast_queue",
-        "ast_library_a",
     ] {
         let i = f
             .operations()
@@ -1575,16 +1461,13 @@ async fn phase5_target1_typed_kinds_and_project_isolation() {
         ResourceRef::Profile {
             id: f.profile("道具").await,
         },
-        ResourceRef::ReferenceSet {
-            id: f.reference_set("参考集").await,
-        },
     ];
     let list = f
         .facade()
         .list("prj_default", query(LibraryCategory::All))
         .await
         .unwrap();
-    assert_eq!(list.items.len(), 4);
+    assert_eq!(list.items.len(), 3);
     assert_eq!(list.coverage, LibraryCoverage::RecentSummary);
     for r in refs {
         assert!(list.items.iter().any(|i| i.resource_ref == r));
@@ -1637,7 +1520,6 @@ async fn phase5_target2_pagination_search_and_honest_coverage() {
             .await
             .unwrap();
         f.profile(&format!("道具 {n:02}")).await;
-        f.reference_set(&format!("参考集 {n:02}")).await;
     }
     for (category, expected) in [
         (LibraryCategory::Media, 16),
@@ -1684,7 +1566,7 @@ async fn phase5_target2_pagination_search_and_honest_coverage() {
         }
         assert_eq!(seen.len(), expected);
     }
-    for category in [LibraryCategory::Profiles, LibraryCategory::ReferenceSets] {
+    for category in [LibraryCategory::Profiles] {
         let full = f
             .facade()
             .list("prj_default", query(category))
@@ -1711,7 +1593,7 @@ async fn phase5_target2_pagination_search_and_honest_coverage() {
         .await
         .unwrap();
     assert_eq!(all.coverage, LibraryCoverage::RecentSummary);
-    assert_eq!(all.items.len(), 48);
+    assert_eq!(all.items.len(), 36);
     assert!(all.next_cursor.is_none());
     let mut search = query(LibraryCategory::Prompts);
     search.keyword = Some("14".into());
@@ -1758,9 +1640,6 @@ async fn phase5_target8_typed_detail_preserves_versions_config_and_member_roles(
         ResourceRef::Profile {
             id: f.profile("道具").await,
         },
-        ResourceRef::ReferenceSet {
-            id: f.reference_set("参考集").await,
-        },
     ];
     for r in refs {
         let detail = f.facade().get("prj_default", &r).await.unwrap();
@@ -1778,12 +1657,6 @@ async fn phase5_target8_typed_detail_preserves_versions_config_and_member_roles(
             LibraryDetail::Profile { profile } => {
                 assert_eq!(wire["profile"]["Prop"]["material_prompt"], "oak");
                 assert_eq!(profile.name(), "道具");
-            }
-            LibraryDetail::ReferenceSet { reference_set } => {
-                assert_eq!(wire["kind"], "reference-set");
-                assert_eq!(reference_set.items[0].role.as_deref(), Some("shape"));
-                assert_eq!(reference_set.items[0].ordinal, 0);
-                assert!(reference_set.items[0].is_primary);
             }
         }
     }

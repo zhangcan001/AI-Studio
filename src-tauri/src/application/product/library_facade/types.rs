@@ -2,7 +2,7 @@ use crate::application::{
     asset_query_service::AssetSummaryView, pagination::PageCursor,
     prompt_library_service::PromptEntryView,
 };
-use crate::domain::consistency::{ConsistencyProfileRecord, ProfileType, ReferenceSetPurpose};
+use crate::domain::consistency::ConsistencyProfileRecord;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,6 @@ pub enum ResourceRef {
     Asset { id: String },
     Prompt { id: String },
     Profile { id: String },
-    ReferenceSet { id: String },
 }
 
 impl ResourceRef {
@@ -20,8 +19,7 @@ impl ResourceRef {
         match self {
             Self::Asset { id }
             | Self::Prompt { id }
-            | Self::Profile { id }
-            | Self::ReferenceSet { id } => id,
+            | Self::Profile { id } => id,
         }
     }
 }
@@ -36,7 +34,6 @@ pub enum LibraryCategory {
     Audio,
     Prompts,
     Profiles,
-    ReferenceSets,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -121,36 +118,6 @@ pub enum LibraryDetail {
     Profile {
         profile: ConsistencyProfileRecord,
     },
-    ReferenceSet {
-        #[serde(rename = "referenceSet")]
-        reference_set: LibraryReferenceSet,
-    },
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryReferenceSet {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub purpose: ReferenceSetPurpose,
-    pub owner_profile_type: Option<ProfileType>,
-    pub owner_profile_id: Option<String>,
-    pub active_revision_id: Option<String>,
-    pub items: Vec<LibraryReferenceMember>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LibraryReferenceMember {
-    pub asset_id: String,
-    pub ordinal: i64,
-    pub role: Option<String>,
-    pub is_primary: bool,
-    pub asset_name: String,
-    pub thumbnail_available: bool,
-    pub width: u32,
-    pub height: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -171,7 +138,6 @@ pub enum LibraryRelationKind {
     GenerationSnapshotInput,
     GenerationOutput,
     RunResult,
-    ReferenceSetMember,
     ProfileRelation,
     ActiveTask,
     ActiveProduction,
@@ -180,7 +146,6 @@ pub enum LibraryRelationKind {
     ArtifactReviewMeaningful,
     GenerationAssetVersionLineage,
     ProfileUsage,
-    ReferenceSetUsage,
     PromptVersionUsage,
 }
 
@@ -279,19 +244,4 @@ pub enum LibraryEditRequest {
         id: String,
         name: String,
     },
-    ReferenceSet {
-        id: String,
-        name: String,
-        description: String,
-        items: Vec<LibraryReferenceMemberEdit>,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LibraryReferenceMemberEdit {
-    pub asset_id: String,
-    pub ordinal: i64,
-    pub role: Option<String>,
-    pub is_primary: bool,
 }

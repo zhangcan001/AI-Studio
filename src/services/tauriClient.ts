@@ -45,13 +45,6 @@ import type {
   ProfileUsageSummary,
   PropProfileRequest,
   PropProfileUpdateRequest,
-  ReferenceSetDetailView,
-  ReferenceSetPurpose,
-  ReferenceSetRequest,
-  ReferenceSetSummary,
-  ReferenceSetUpdateRequest,
-  ReferenceSetView,
-  ReferenceSetUsageSummary,
   SceneProfileRequest,
   SceneProfileUpdateRequest,
   StyleProfileRequest,
@@ -274,40 +267,6 @@ export function deleteCostumeVariant(projectId: string, costumeVariantId: string
   return invoke<void>("costume_variant_delete", { projectId, costumeVariantId });
 }
 
-export function listReferenceSets(
-  projectId: string,
-  purpose?: ReferenceSetPurpose,
-): Promise<ReferenceSetSummary[]> {
-  const args = purpose ? { projectId, purpose } : { projectId };
-  return invoke<ReferenceSetSummary[]>("reference_set_list", args);
-}
-
-export function getReferenceSetDetail(projectId: string, referenceSetId: string): Promise<ReferenceSetDetailView> {
-  return invoke<ReferenceSetDetailView>("reference_set_detail_get", { projectId, referenceSetId });
-}
-
-export function createReferenceSet(request: ReferenceSetRequest): Promise<ReferenceSetView> {
-  return invoke<ReferenceSetView>("reference_set_create", { request });
-}
-
-export function updateReferenceSet(request: ReferenceSetUpdateRequest): Promise<ReferenceSetView> {
-  return invoke<ReferenceSetView>("reference_set_update", { request });
-}
-
-export function deleteReferenceSet(projectId: string, referenceSetId: string): Promise<void> {
-  return invoke<void>("reference_set_delete", { projectId, referenceSetId });
-}
-
-export function createReferenceSetFromAnchor(
-  projectId: string,
-  anchorId: string,
-  newName?: string,
-): Promise<ReferenceSetView> {
-  return invoke<ReferenceSetView>("reference_set_create_from_anchor", {
-    request: { projectId, anchorId, newName },
-  });
-}
-
 export function getAssetUsage(projectId: string, assetId: string): Promise<AssetUsageSummary> {
   return invoke<AssetUsageSummary>("asset_usage_get", { projectId, assetId });
 }
@@ -318,10 +277,6 @@ export function getProfileUsage(
   profileId: string,
 ): Promise<ProfileUsageSummary> {
   return invoke<ProfileUsageSummary>("profile_usage_get", { projectId, profileType, profileId });
-}
-
-export function getReferenceSetUsage(projectId: string, referenceSetId: string): Promise<ReferenceSetUsageSummary> {
-  return invoke<ReferenceSetUsageSummary>("reference_set_usage_get", { projectId, referenceSetId });
 }
 
 export function createShot(projectId: string): Promise<ShotView> {

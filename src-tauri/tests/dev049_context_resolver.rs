@@ -1596,7 +1596,7 @@ mod resolver_contract_tests {
     }
 
     #[tokio::test]
-    async fn resolver_expands_reference_sets_in_order_and_validates_assets() {
+    async fn resolver_ignores_leftover_reference_set_bindings() {
         let mut fixture = base_fixture();
         fixture.reference_sets.push(reference_set("refs-1"));
         fixture
@@ -1646,21 +1646,18 @@ mod resolver_contract_tests {
             .resolve_draft(PID, "shot-1", domain::ShotStage::Image)
             .await
             .unwrap();
-        assert_eq!(
-            context
-                .reference_assets
-                .iter()
-                .map(|a| a.asset_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["ast_aaaaa", "ast_bbbbb"]
+        assert!(
+            context.reference_assets.is_empty(),
+            "retired reference-set bindings must not inject assets"
         );
-        assert!(codes(&context).contains(&"CONTEXT_IMAGE_REQUIRED"));
-        assert!(codes(&context).contains(&"CONTEXT_ASSET_NOT_FOUND"));
-        assert!(context.partial);
-        assert!(context
+        assert!(!codes(&context).contains(&"CONTEXT_IMAGE_REQUIRED"));
+        assert!(!codes(&context).contains(&"CONTEXT_ASSET_NOT_FOUND"));
+        assert!(!context.partial);
+        assert!(!context
             .resolver_identity
             .reference_set_content_hashes
             .contains_key("refs-1"));
+        assert!(context.reference_pack.reference_sets.is_empty());
     }
 
     #[tokio::test]
@@ -1689,13 +1686,13 @@ mod resolver_contract_tests {
         assert_eq!(counts.structure.load(Ordering::SeqCst), 1);
         assert_eq!(counts.shots.load(Ordering::SeqCst), 1);
         assert_eq!(counts.scope_profiles.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.scope_references.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.scope_references.load(Ordering::SeqCst), 0);
         assert_eq!(counts.shot_profiles.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.shot_references.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.shot_references.load(Ordering::SeqCst), 0);
         assert_eq!(counts.profiles.load(Ordering::SeqCst), 4);
         assert_eq!(counts.costumes.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.references.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.items.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.references.load(Ordering::SeqCst), 0);
+        assert_eq!(counts.items.load(Ordering::SeqCst), 0);
         assert_eq!(counts.revisions.load(Ordering::SeqCst), 1);
         assert_eq!(counts.assets.load(Ordering::SeqCst), 1);
     }

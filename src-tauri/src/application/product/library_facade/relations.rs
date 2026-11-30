@@ -2,6 +2,13 @@ use super::*;
 use crate::application::ports::{prompt_library_repository::PromptUsageKind, AssetUsageItem};
 use crate::application::product::run_facade::{RunRef, RunSource};
 
+fn is_retired_reference_set_usage(item: &AssetUsageItem) -> bool {
+    item.entity_type == "REFERENCE_SET"
+        || item.relation_type == "REFERENCE_SET_ITEM"
+        || item.relation_type == "reference_set_item"
+        || item.reference_set_id.is_some()
+}
+
 impl LibraryOperations<'_> {
     pub async fn relations_get(
         &self,
@@ -18,6 +25,7 @@ impl LibraryOperations<'_> {
                     .map_err(ProductError::internal)?
                     .items
                     .into_iter()
+                    .filter(|item| !is_retired_reference_set_usage(item))
                     .map(usage_relation)
                     .collect();
                 let refs = self
@@ -101,15 +109,7 @@ impl LibraryOperations<'_> {
                 .map_err(ProductError::internal)?
                 .items
                 .into_iter()
-                .map(usage_relation)
-                .collect()),
-            LibraryDetail::ReferenceSet { reference_set } => Ok(self
-                .usage
-                .reference_set_usage(project, &reference_set.id)
-                .await
-                .map_err(ProductError::internal)?
-                .items
-                .into_iter()
+                .filter(|item| !is_retired_reference_set_usage(item))
                 .map(usage_relation)
                 .collect()),
             LibraryDetail::Prompt { prompt } => Ok(self
@@ -173,14 +173,7 @@ fn usage_relation(u: AssetUsageItem) -> LibraryRelation {
             }
         }
         "PRODUCTION_REVIEW_ASSET" => K::LegacyReviewHistory,
-        "REFERENCE_SET_ITEM" => K::ReferenceSetMember,
-        _ => {
-            if u.entity_type == "REFERENCE_SET" {
-                K::ReferenceSetUsage
-            } else {
-                K::ProfileRelation
-            }
-        }
+        _ => K::ProfileRelation,
     };
     let location = if u.entity_type == "SHOT" {
         Some(LibraryRelationLocation::Shot {
@@ -201,12 +194,6 @@ fn usage_relation(u: AssetUsageItem) -> LibraryRelation {
     } else if u.entity_type == "ASSET" {
         Some(LibraryRelationLocation::Resource {
             resource: ResourceRef::Asset {
-                id: u.entity_id.clone(),
-            },
-        })
-    } else if u.entity_type == "REFERENCE_SET" {
-        Some(LibraryRelationLocation::Resource {
-            resource: ResourceRef::ReferenceSet {
                 id: u.entity_id.clone(),
             },
         })

@@ -184,7 +184,7 @@ describe("ProductionAuditCenter", () => {
     );
     expect(container.textContent).toContain("冻结提示词");
     expect(container.textContent).toContain("workflow-v1");
-    expect(container.textContent).toContain("rs-1");
+    expect(container.textContent).not.toContain("rs-1");
 
     await user.click(screen.getByRole("button", { name: "复制 contextHash" }));
     expect(onCopyContextHash).toHaveBeenCalledWith(contextHash);

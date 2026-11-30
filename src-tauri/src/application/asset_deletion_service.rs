@@ -236,14 +236,6 @@ impl AssetDeletionService {
                 blocking_reasons
                     .push("该素材正被活动任务使用，请等待任务完成或取消后再删除。".to_owned());
             }
-            for reference_set_id in &reference.reference_set_ids {
-                push_unique_reason(
-                    &mut blocking_reasons,
-                    format!(
-                        "该素材仍被参考集“{reference_set_id}”使用，请先从该 ReferenceSet 移除素材。"
-                    ),
-                );
-            }
             if !reference.generation_asset_version_ids.is_empty() {
                 push_unique_reason(
                     &mut blocking_reasons,
@@ -874,7 +866,7 @@ mod tests {
             .await
             .expect("semantic usage should inspect");
         let reasons = &inspection.items[0].blocking_reasons;
-        assert_eq!(reasons.len(), 9);
+        assert_eq!(reasons.len(), 8);
         assert!(reasons
             .iter()
             .any(|reason| reason.contains("小明") && reason.contains("封面")));
@@ -882,7 +874,6 @@ mod tests {
             .iter()
             .any(|reason| reason.contains("客厅") && reason.contains("参考图片")));
         assert!(reasons.iter().any(|reason| reason.contains("gav_lineage")));
-        assert!(reasons.iter().any(|reason| reason.contains("rs_character")));
         assert!(reasons
             .iter()
             .any(|reason| reason.contains("anc_character")));

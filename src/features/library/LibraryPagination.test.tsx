@@ -52,7 +52,7 @@ it("pending next page cannot publish after query/project changes or a newer prev
  act(()=>view.result.current.nextPage());await drain();act(()=>view.result.current.nextPage());await drain();view.rerender({project:"b"});await drain();await act(async()=>resolveOld(page("a",{category:"images",keyword:null,favoriteOnly:false,tagId:null,cursor:{position:{id:"60"}}})));
  expect(view.result.current.pageIndex).toBe(0);expect(view.result.current.list?.items[0].title).toBe("b item 0");
 });
-it.each(["all","profiles","reference-sets"] as const)("%s summary/complete-category never shows navigation",async(filter)=>{
+it.each(["all","profiles"] as const)("%s summary/complete-category never shows navigation",async(filter)=>{
  api.list.mockResolvedValue({items:[],coverage:filter==="all"?"recent-summary":"complete-category",coverageMessage:"bounded",nextCursor:null});render(<LibraryPage route={{kind:"library",projectId:"a",filter}} navigate={vi.fn()}/>);await drain();expect(screen.queryByLabelText("资源分页")).toBeNull();
 });
 it("poll cannot cancel pending navigation; failed navigation never commits page history and retry recovers",async()=>{

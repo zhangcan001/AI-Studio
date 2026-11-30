@@ -77,6 +77,9 @@ pub struct ShotContextResolver {
     shot_repository: Arc<dyn ShotRepository>,
     scope_repository: Arc<dyn ConsistencyScopeRepository>,
     profile_repository: Arc<dyn ConsistencyProfileRepository>,
+    // Kept for constructor compatibility and backup/restore wiring; leftover
+    // bindings are no longer loaded into generation context.
+    #[allow(dead_code)]
     reference_set_repository: Arc<dyn ReferenceSetRepository>,
     shot_consistency_repository: Arc<dyn ShotConsistencyRepository>,
     asset_repository: Arc<dyn AssetRepository>,
@@ -173,19 +176,15 @@ impl ShotContextResolver {
             .scope_repository
             .list_profile_bindings_for_project(project_id)
             .await?;
-        let scope_reference_sets = self
-            .scope_repository
-            .list_reference_set_bindings_for_project(project_id)
-            .await?;
+        // Retired product surface: leftover reference-set bindings stay in the
+        // schema but must not enter generation context or suppress legacy refs.
+        let scope_reference_sets = Vec::new();
         let requested_ids = shot_ids.to_vec();
         let shot_profiles = self
             .shot_consistency_repository
             .list_profile_bindings_many(&requested_ids)
             .await?;
-        let shot_reference_sets = self
-            .shot_consistency_repository
-            .list_reference_set_bindings_many(&requested_ids)
-            .await?;
+        let shot_reference_sets = Vec::new();
 
         let mut profiles = HashMap::<(ProfileType, String), ConsistencyProfileRecord>::new();
         for profile_type in [
@@ -217,28 +216,8 @@ impl ShotContextResolver {
             .map(|value| (value.id.clone(), value))
             .collect::<HashMap<_, _>>();
 
-        let reference_sets = self
-            .reference_set_repository
-            .list_reference_sets(project_id, None)
-            .await?;
-        let reference_set_ids = reference_sets
-            .iter()
-            .map(|value| value.id.clone())
-            .collect::<Vec<_>>();
-        let items = self
-            .reference_set_repository
-            .list_items_many(&reference_set_ids)
-            .await?
-            .into_iter()
-            .fold(
-                HashMap::<String, Vec<ReferenceSetItem>>::new(),
-                |mut map, item| {
-                    map.entry(item.reference_set_id.clone())
-                        .or_default()
-                        .push(item);
-                    map
-                },
-            );
+        let reference_sets = Vec::new();
+        let items = HashMap::<String, Vec<ReferenceSetItem>>::new();
 
         let revision_ids = profiles
             .values()
@@ -557,16 +536,6 @@ fn build_context(
                             revision_id: value.active_revision_id.clone(),
                             ordinal: value.ordinal,
                         });
-                    }
-                    if let Some(reference_set_id) = &value.reference_set_id {
-                        profile_reference_ids.push((
-                            BindingRole::Character,
-                            reference_set_id.clone(),
-                            Some(binding.profile_id.clone()),
-                            binding.source.clone(),
-                            binding.ordinal,
-                            true,
-                        ));
                     }
                 }
                 _ => diagnostics.push(ContextDiagnostic::error(
@@ -963,12 +932,12 @@ fn profile_text(value: &ConsistencyProfileRecord) -> (String, Option<String>, Ve
         ConsistencyProfileRecord::Character(v) => (
             v.canonical_prompt.clone(),
             Some(v.negative_prompt.clone()),
-            v.default_reference_set_id.clone().into_iter().collect(),
+            Vec::new(),
         ),
         ConsistencyProfileRecord::Scene(v) => (
             v.environment_prompt.clone(),
             v.negative_prompt.clone(),
-            v.default_reference_set_id.clone().into_iter().collect(),
+            Vec::new(),
         ),
         ConsistencyProfileRecord::Prop(v) => {
             let text = [
@@ -984,7 +953,7 @@ fn profile_text(value: &ConsistencyProfileRecord) -> (String, Option<String>, Ve
             (
                 text,
                 None,
-                v.default_reference_set_id.clone().into_iter().collect(),
+                Vec::new(),
             )
         }
         ConsistencyProfileRecord::Style(v) => {

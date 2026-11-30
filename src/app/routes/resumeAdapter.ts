@@ -40,8 +40,8 @@ export function parseRoute(value: unknown, depth = 0): AppRoute | undefined {
     }
     case "library": {
       const r = v.resource as Record<string, unknown> | undefined;
-      if (r !== undefined && (!r || !["asset", "prompt", "profile", "reference-set"].includes(String(r.kind)) || !text(r.id))) return undefined;
-      return { kind: "library", projectId, resource: r ? { kind: r.kind as "asset" | "prompt" | "profile" | "reference-set", id: r.id as string } : undefined, filter: ["all","media","images","videos","audio","prompts","profiles","reference-sets","advanced-assets","advanced-prompts"].includes(String(v.filter)) ? String(v.filter) : undefined };
+      if (r !== undefined && (!r || !["asset", "prompt", "profile"].includes(String(r.kind)) || !text(r.id))) return undefined;
+      return { kind: "library", projectId, resource: r ? { kind: r.kind as "asset" | "prompt" | "profile", id: r.id as string } : undefined, filter: ["all","media","images","videos","audio","prompts","profiles","advanced-assets","advanced-prompts"].includes(String(v.filter)) ? String(v.filter) : undefined };
     }
     default: return undefined;
   }

@@ -12,7 +12,7 @@ use super::error::ProductError;
 use crate::application::{
     asset_library_service::AssetLibraryService, asset_query_service::AssetQueryService,
     consistency_profile_service::ConsistencyProfileService,
-    prompt_library_service::PromptLibraryService, reference_set_service::ReferenceSetService,
+    prompt_library_service::PromptLibraryService,
 };
 
 /// Borrow established authorities; no new persistence or store is introduced.
@@ -21,7 +21,6 @@ pub struct LibraryServices<'a> {
     pub asset_detail: &'a AssetQueryService,
     pub prompts: &'a PromptLibraryService,
     pub profiles: &'a ConsistencyProfileService,
-    pub reference_sets: &'a ReferenceSetService,
 }
 
 pub(super) fn missing() -> ProductError {

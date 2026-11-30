@@ -17,7 +17,6 @@ fn library(state: &AppState) -> LibraryServices<'_> {
         asset_detail: &state.assets.query,
         prompts: &state.catalog.prompt_library,
         profiles: &state.shots.consistency_profile,
-        reference_sets: &state.shots.reference_set,
     }
 }
 

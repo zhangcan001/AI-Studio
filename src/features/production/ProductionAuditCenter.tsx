@@ -434,7 +434,6 @@ function SnapshotDetail({ detail }: { detail: ProductionAuditSnapshotDetail }) {
       {detail.negativePrompt && <div><dt>负面提示</dt><dd>{detail.negativePrompt}</dd></div>}
       {detail.workflowVersionId && <div><dt>工作流</dt><dd>{detail.workflowVersionId}</dd></div>}
       {detail.recipeId && <div><dt>配方</dt><dd>{detail.recipeId}</dd></div>}
-      {detail.referenceSetIds.length ? <div><dt>参考集</dt><dd>{detail.referenceSetIds.join("、")}</dd></div> : null}
       {detail.assetChecksums.length ? <div><dt>素材校验</dt><dd>{detail.assetChecksums.join("、")}</dd></div> : null}
     </dl>
   );
