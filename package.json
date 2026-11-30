@@ -9,8 +9,7 @@
     "test": "vitest run",
     "test:architecture": "node scripts/dev088-architecture-guard.mjs",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "test:boundary": "node scripts/run-boundary-tests.mjs"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

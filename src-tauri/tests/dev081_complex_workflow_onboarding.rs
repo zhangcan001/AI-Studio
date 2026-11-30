@@ -13,9 +13,6 @@ use ai_studio_lib::application::{
         ComfyOutputData, ComfyOutputFile, PromptSubmission, RepositoryError, SystemStats,
         WorkflowRunRepository, WorkflowRuntimeRepository,
     },
-    production_package_inspector::{
-        ProductionPackageInspector, ProductionPackageItemStatus as InspectorItemStatus,
-    },
     workflow_library_service::WorkflowLibraryService,
     workflow_onboarding_service::{
         detect_comfy_workflow_format, CapabilityState, WorkflowAutoOnboardingPlanView,
@@ -891,38 +888,6 @@ async fn dev081_text_to_video_production_package_contract_remains_compatible() {
     assert!(package.items[0].reference_images.is_empty());
     assert!(package.items[0].reference_audios.is_empty());
     assert!(package.items[0].reference_videos.is_empty());
-
-    let directory = tempdir().expect("package root should exist");
-    let inspectable_package = json!({
-        "schemaVersion": 1,
-        "packageType": "AI_STUDIO_VIDEO_PRODUCTION",
-        "name": "DEV-081 inspectable text package",
-        "defaults": {
-            "durationSeconds": 5,
-            "width": 960,
-            "height": 544,
-            "mode": "FL2VA_TEXT_TO_VIDEO"
-        },
-        "items": [{
-            "id": "DEV081-SH001",
-            "name": "Test shot",
-            "videoPrompt": "A cinematic test prompt",
-            "mode": "FL2VA_TEXT_TO_VIDEO"
-        }]
-    });
-    fs::write(
-        directory.path().join("production-package.json"),
-        serde_json::to_vec(&inspectable_package).expect("package should serialize"),
-    )
-    .expect("package manifest should write");
-    let inspection = ProductionPackageInspector::new()
-        .inspect(directory.path())
-        .await
-        .expect("text-to-video package should pass package inspection");
-    assert_eq!(inspection.status, InspectorItemStatus::Ready);
-    assert_eq!(inspection.item_count, 1);
-    assert_eq!(inspection.ready_count, 1);
-    assert_eq!(inspection.items[0].mode, "FL2VA_TEXT_TO_VIDEO");
 }
 
 #[tokio::test]

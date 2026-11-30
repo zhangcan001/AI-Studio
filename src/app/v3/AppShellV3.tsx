@@ -5,6 +5,7 @@ import { productClient } from "../../product/client";
 import { subscribeRunInvalidation } from "../../product/runInvalidation";
 import type { CreationShotSummary, ProductRun } from "../../product/types";
 import { useTaskStore } from "../../stores/taskStore";
+import { onAppEvent } from "../../services/appEvents";
 import { ShellIcon, ShellNavigation, ShellTopbar, type TopbarQueueSummary } from "./ShellChrome";
 import "./AppShellV3.css";
 
@@ -106,22 +107,20 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
 
   useEffect(() => {
     const timers = new Map<number, ReturnType<typeof setTimeout>>();
-    const onToast = (event: Event) => {
-      const detail = (event as CustomEvent<{ message?: string; tone?: "info" | "success" | "warning" | "error" }>).detail;
-      const message = detail?.message?.trim();
+    const unsubscribe = onAppEvent("ai-studio:toast", (detail) => {
+      const message = detail.message?.trim();
       if (!message) return;
       const id = ++toastSeq.current;
-      const tone = detail?.tone ?? "info";
+      const tone = detail.tone ?? "info";
       setToasts(prev => [...prev.slice(-2), { id, message, tone }]);
       const timer = setTimeout(() => {
         timers.delete(id);
         setToasts(prev => prev.filter(t => t.id !== id));
       }, 3200);
       timers.set(id, timer);
-    };
-    window.addEventListener("ai-studio:toast", onToast);
+    });
     return () => {
-      window.removeEventListener("ai-studio:toast", onToast);
+      unsubscribe();
       timers.forEach(clearTimeout);
     };
   }, []);
@@ -293,9 +292,8 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
       <div className="v3-project-context" title={projectName ?? "选择项目"}><span className="v3-nav-label">当前项目</span><strong className="v3-nav-label">{projectName ?? "选择项目"}</strong></div>
       <ShellNavigation route={route} projectId={projectId} navigate={navigate} />
       <div className="v3-secondary">
-        {(route.kind === "system-settings" || route.kind === "project-settings") && <nav aria-label="设置上下文">
-          {projectId && <button type="button" title="项目设置" onClick={() => navigate({ kind: "project-settings", projectId, section: "general" })}>项目设置</button>}
-          <button type="button" title="高级工具" onClick={() => navigate({ kind: "system-settings", section: "advanced-tools", returnTo: settingsReturn })}>高级工具</button>
+        {(route.kind === "system-settings" || route.kind === "project-settings") && projectId && <nav aria-label="设置上下文">
+          <button type="button" title="项目设置" onClick={() => navigate({ kind: "project-settings", projectId, section: "general" })}>项目设置</button>
         </nav>}
       </div>
       <button type="button" className="v3-collapse" aria-label={collapsed ? "展开导航" : "折叠导航"} title={collapsed ? "展开导航" : "折叠导航"} aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}><ShellIcon name="collapse" /><span className="v3-nav-label">折叠导航</span></button>
@@ -306,9 +304,8 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
         <button type="button" aria-current={route.kind === "system-settings" && route.section === "general" ? "page" : undefined} onClick={() => navigate({ kind: "system-settings", section: "general", returnTo: settingsReturn })}>运行环境与诊断</button>
         {projectId && <button type="button" aria-current={route.kind === "project-settings" && route.section === "general" ? "page" : undefined} onClick={() => navigate({ kind: "project-settings", projectId, section: "general" })}>当前项目与备份</button>}
         {projectId && <button type="button" aria-current={route.kind === "project-settings" && route.section === "generators" ? "page" : undefined} onClick={() => navigate({ kind: "project-settings", projectId, section: "generators" })}>默认视频生成器</button>}
-        <button type="button" aria-current={route.kind === "system-settings" && route.section === "advanced-tools" ? "page" : undefined} onClick={() => navigate({ kind: "system-settings", section: "advanced-tools", returnTo: settingsReturn })}>本地工具中心</button>
         {projectId && (
-          <details ref={settingsMoreRef} className="v3-settings-more" data-active={route.kind === "project-settings" && (route.section === "advanced-tasks" || route.section === "advanced-project") ? "true" : undefined}>
+          <details ref={settingsMoreRef} className="v3-settings-more" data-active={route.kind === "project-settings" && route.section === "advanced-tasks" ? "true" : undefined}>
             <summary>更多 ▾</summary>
             <div className="v3-settings-more-menu">
               <button
@@ -317,13 +314,6 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
                 onClick={() => { if (settingsMoreRef.current) settingsMoreRef.current.open = false; navigate({ kind: "project-settings", projectId, section: "advanced-tasks" }); }}
               >
                 任务审计与诊断
-              </button>
-              <button
-                type="button"
-                aria-current={route.kind === "project-settings" && route.section === "advanced-project" ? "page" : undefined}
-                onClick={() => { if (settingsMoreRef.current) settingsMoreRef.current.open = false; navigate({ kind: "project-settings", projectId, section: "advanced-project" }); }}
-              >
-                外部交接包导入
               </button>
             </div>
           </details>

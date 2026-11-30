@@ -1,8 +1,11 @@
+import { emitToast } from "../../services/appEvents";
 import { useEffect, useRef, useState } from "react";
 import { productClient } from "../../product/client";
 import { invalidateRuns, subscribeRunInvalidation } from "../../product/runInvalidation";
 import { normalizeProductError } from "../../product/errors";
-import { GENERATOR_BINDINGS_CHANGED, LAST_GENERATOR_SESSION_KEY, type CreationAccepted, type CreationContext, type CreationReadiness, type GeneratorOption, type ProductRun, type RunRef, type CreationPromptChoice, type CreationPromptProvenance } from "../../product/types";
+import { LAST_GENERATOR_SESSION_KEY, type CreationAccepted, type CreationContext, type CreationReadiness, type GeneratorOption, type ProductRun, type RunRef, type CreationPromptChoice, type CreationPromptProvenance } from "../../product/types";
+import { onGeneratorBindingsChanged } from "../../services/appEvents";
+import { requestConfirm } from "../../services/confirmDialog";
 import type { GenerationValues, DraftValue } from "../../types/generation";
 import type { AppRoute } from "../../app/routes/types";
 import { useStudioStore } from "../../stores/studioStore";
@@ -201,9 +204,8 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     return () => { clearTimeout(timer); unsubscribe?.(); };
   }, [key]);
   useEffect(() => {
-    const onBindingsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
-      if (detail?.projectId && detail.projectId !== route.projectId) return;
+    return onGeneratorBindingsChanged((detail) => {
+      if (detail.projectId && detail.projectId !== route.projectId) return;
       const token = epoch.current;
       void Promise.resolve(productClient.creation.generatorsList(route.projectId, route.stage, route.shotId ?? null))
         .then(options => {
@@ -221,9 +223,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
           }
         })
         .catch(() => {});
-    };
-    window.addEventListener(GENERATOR_BINDINGS_CHANGED, onBindingsChanged);
-    return () => window.removeEventListener(GENERATOR_BINDINGS_CHANGED, onBindingsChanged);
+    });
   }, [key]);
   useEffect(() => {
     if (loading || !runRef) return;
@@ -396,10 +396,10 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     useStudioStore.getState().setCreationLabReturn({scope:key, route, selectionRef:selection, runRef, accepted});
     return navigate({kind:"library",projectId:route.projectId,filter});
   }
-  function chooseGenerator(ref: string) {
+  async function chooseGenerator(ref: string) {
     const option = generators.find(item => item.selectionRef === ref); if (!option || busy || videoInputs.busy || !option.availability) return;
     const stripsMedia = option.persistentInputs && Object.values(values).some(value => "assetId" in value || "assetIds" in value);
-    if ((videoInputs.dirty || stripsMedia) && typeof window !== "undefined" && !window.confirm("切换生成器会丢弃当前未保存的媒体输入草稿，已保存的正式输入仍按 Recipe 保留。确定继续？")) return;
+    if ((videoInputs.dirty || stripsMedia) && !(await requestConfirm({ title: "切换生成器", message: "切换生成器会丢弃当前未保存的媒体输入草稿，已保存的正式输入仍按 Recipe 保留。确定继续？", confirmLabel: "继续切换" }))) return;
     useStudioStore.getState().setPendingRunIntent(undefined);
     setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current = null; setSelection(ref); writeLastGenerator(route.projectId, route.stage, ref); setAccepted(null); setRestoredDraft(undefined);
     const previous = option.persistentInputs ? Object.fromEntries(Object.entries(values).filter(([,v]) => !("assetId" in v || "assetIds" in v))) : values;
@@ -469,9 +469,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
         : ack.startOutcome === "QUEUED"
           ? "已加入生产队列，将在当前任务结束后自动启动"
           : "已提交视频生成任务";
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", {
-        detail: { message: toastMsg, tone: ack.startOutcome === "FAILED_TO_START" ? "warning" : "success" },
-      }));
+      emitToast(toastMsg, ack.startOutcome === "FAILED_TO_START" ? "warning" : "success");
     }
     if (!mounted.current || token !== epoch.current || draft.key !== currentDraft.current.key) return;
     // A committed run belongs to this scope even if runtime/input evidence changed
@@ -522,7 +520,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
         return;
       }
       const stripsMedia = Boolean(standard.persistentInputs && Object.values(values).some(value => "assetId" in value || "assetIds" in value));
-      if ((videoInputs.dirty || stripsMedia) && typeof window !== "undefined" && !window.confirm("切换生成器会丢弃当前未保存的媒体输入草稿，已保存的正式输入仍按 Recipe 保留。确定继续？")) return;
+      if ((videoInputs.dirty || stripsMedia) && !(await requestConfirm({ title: "切换生成器", message: "切换生成器会丢弃当前未保存的媒体输入草稿，已保存的正式输入仍按 Recipe 保留。确定继续？", confirmLabel: "继续切换" }))) return;
       useStudioStore.getState().setPendingRunIntent(undefined);
       attempt.current = null; setSelection(standard.selectionRef); writeLastGenerator(route.projectId, route.stage, standard.selectionRef); setAccepted(null); setRestoredDraft(undefined);
       const previous = standard.persistentInputs ? Object.fromEntries(Object.entries(values).filter(([, v]) => !("assetId" in v || "assetIds" in v))) : values;
@@ -580,7 +578,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     openStoryboard: () => navigate({ kind: "create", projectId: route.projectId, stage: "video" }),
     openAdvanced: (section: "batch" | "production" | "generators") => {
       if (section === "generators") useStudioStore.getState().setCreationLabReturn({ scope: key, selectionRef: selection, runRef, accepted });
-      return navigate(section === "batch" ? { kind: "project-settings", projectId: route.projectId, section: "advanced-shots" } : section === "production" ? { kind: "runs", projectId: route.projectId, filter: "production" } : { kind: "project-settings", projectId: route.projectId, section: "generators" });
+      return navigate(section === "generators" ? { kind: "project-settings", projectId: route.projectId, section: "generators" } : { kind: "runs", projectId: route.projectId, filter: "production" });
     },
   };
 }

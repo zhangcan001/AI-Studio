@@ -37,8 +37,8 @@ it("Settings carries the exact return context and advanced/project entries remai
   expect(screen.getByRole("button",{name:"设置"}).getAttribute("aria-current")).toBe("page");
   expect(screen.getByRole("button",{name:"概览"}).hasAttribute("aria-current")).toBe(false);
   expect(screen.queryByRole("button",{name:"高级工作流"})).toBeNull();
-  fireEvent.click(screen.getByRole("button",{name:"高级工具"}));
-  expect(navigate).toHaveBeenLastCalledWith({kind:"system-settings",section:"advanced-tools",returnTo:create});
+  expect(screen.queryByRole("button",{name:"高级工具"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"本地工具中心"})).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:"项目设置"}));
   expect(navigate).toHaveBeenLastCalledWith({kind:"project-settings",projectId:"p",section:"general"});
 });

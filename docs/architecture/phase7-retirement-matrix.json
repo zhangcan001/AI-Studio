@@ -235,10 +235,10 @@
     {
       "entry": "studio",
       "file": "src/features/studio/GenerationStudio.tsx",
-      "decision": "KEEP_ADVANCED",
+      "decision": "DELETE_NOW",
       "replacement": "Create; create surface=batch image",
-      "compatibility": "Retain approved batch generation and production controls, never normal single Create.",
-      "reason": "Retain approved batch generation and production controls, never normal single Create.",
+      "compatibility": "Replaced by CreatePage and storyboard workbench; zero remaining callers.",
+      "reason": "Zero remaining production or test callers after V3 CreatePage consolidation.",
       "initialImporters": [
         {
           "from": "src/app/App.tsx",
@@ -249,7 +249,7 @@
       ],
       "routePolicy": "Create; create surface=batch image",
       "cssPolicy": "No global CSS deletion; component-local CSS only with zero remaining importers",
-      "status": "KEEP_ADVANCED"
+      "status": "DELETE_NOW"
     },
     {
       "entry": "video",

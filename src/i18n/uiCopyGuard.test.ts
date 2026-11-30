@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultOutputDraft } from "../features/workflows/hooks/useWorkflowAdvancedOnboardingController";
 
 const forbiddenExactCopy = [
   "Studio",
@@ -41,7 +40,7 @@ const productionUiCopyFixture = [
   "导入 API 工作流",
   "输出映射",
   "显示名称",
-  createDefaultOutputDraft().label,
+  "主输出",
   "图片输出",
   "视频输出",
   "预设",

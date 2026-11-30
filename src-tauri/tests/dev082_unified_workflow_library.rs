@@ -370,16 +370,6 @@ fn dev082_existing_production_regression_seams_are_reused() {
         ],
     );
 
-    let dev059 = read_repo("src-tauri/tests/dev059_production_package.rs");
-    assert_contains_all(
-        &dev059,
-        &[
-            "dev081_real_uat_regenerates_recipe_then_creates_three_items_and_reaches_fake_comfy",
-            "DEV078_EXACT_ADMISSION=PASS",
-            "AUTO_START_ON_CREATE=NO",
-        ],
-    );
-
     let dev081 = read_repo("src-tauri/tests/dev081_complex_workflow_onboarding.rs");
     assert_contains_all(
         &dev081,
@@ -456,16 +446,6 @@ fn dev082_deletion_restore_binding_and_legacy_contract_is_ready_for_integration(
     assert_contains_all(
         &binding_service,
         &["is_workflow_available_for_recipe", "archived", "enabled"],
-    );
-
-    let package_service = read_repo("src-tauri/src/application/production_package_service.rs");
-    assert_contains_all(
-        &package_service,
-        &[
-            "LEGACY_FALLBACK",
-            "is_workflow_available_for_recipe",
-            "legacy H3 workflow configuration points to an unavailable workflow",
-        ],
     );
 }
 

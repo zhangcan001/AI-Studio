@@ -14,11 +14,7 @@ export default defineConfig(async () => ({
   // Keep forks + fileParallelism=false + maxWorkers=1 so each file gets a
   // fresh child_process/RPC session, sequenced one at a time.
   test: {
-    setupFiles: ["./scripts/testing/boundary-rpc-yield.mjs"],
-    exclude: [...configDefaults.exclude, "**/.ai-bridge/**", "**/local-fixtures/**",
-      // Phase4 negative probes copy source into owned directories. A crashed
-      // probe may survive cleanup; its mirrored tests are never test entries.
-      "**/.codex-ui-phase4-probe-*/**"],
+    exclude: [...configDefaults.exclude, "**/.ai-bridge/**", "**/local-fixtures/**"],
     pool: "forks",
     fileParallelism: false,
     teardownTimeout: 120_000,

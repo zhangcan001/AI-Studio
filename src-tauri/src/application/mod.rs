@@ -6,7 +6,6 @@ pub mod asset_library_service;
 pub mod asset_query_service;
 pub mod asset_usage_service;
 pub mod asset_video_prompt_service;
-pub mod batch_workflow_preset_service;
 pub mod build_info;
 pub mod builtin_runtime_packages;
 #[cfg(test)]
@@ -16,7 +15,6 @@ pub mod comfy_memory_service;
 pub mod comfy_preflight_service;
 pub mod comfy_service;
 pub mod consistency_profile_service;
-pub mod consistency_scope_binding_service;
 #[cfg(test)]
 mod dev027_e2e;
 #[cfg(test)]
@@ -29,26 +27,20 @@ pub mod generation_catalog_service;
 mod generation_e2e;
 pub mod generation_input_preparer;
 pub mod generation_service;
-pub mod h3_local_import_service;
 pub(crate) mod image_inspection;
 pub mod media_probe;
 pub mod media_protocol;
 pub mod minimax_video_product_policy;
-pub mod model_service;
 pub(crate) mod ordered_reference_binding;
 pub mod organization_service;
 pub mod output_collector;
 pub mod pagination;
 pub mod ports;
-pub mod preset_service;
 pub mod product;
 pub mod product_runtime_scope;
 pub mod production_audit_service;
 pub mod production_batch_runbook_service;
 pub mod production_orchestrator_service;
-pub mod production_package_discovery_service;
-pub mod production_package_inspector;
-pub mod production_package_service;
 pub mod production_preparation_service;
 pub mod production_queue_service;
 pub mod production_start_admission_service;
@@ -64,7 +56,6 @@ pub mod prompt_context_builder;
 pub mod prompt_library_service;
 pub mod provenance_lineage_service;
 pub mod recipe_history_query_service;
-pub mod reference_anchor_service;
 pub mod reference_set_service;
 pub mod repair_jobs;
 pub mod scene_production_service;
@@ -73,7 +64,6 @@ pub mod series_production_service;
 pub mod settings_service;
 pub mod shot_batch_service;
 pub mod shot_bulk_service;
-pub mod shot_consistency_binding_service;
 pub mod shot_context_resolver;
 pub mod shot_readiness_evaluator;
 pub mod shot_readiness_service;
@@ -232,9 +222,7 @@ pub mod task_execution_registry;
 pub mod task_history_service;
 pub mod task_query_service;
 pub mod task_recovery_service;
-pub mod tool_service;
 pub mod workflow_analysis_service;
-pub mod workflow_benchmark_service;
 pub mod workflow_graph_analysis;
 pub mod workflow_library_service;
 pub mod workflow_lifecycle_coordinator;
@@ -976,7 +964,7 @@ pub mod folder_batch_import_service {
         resolution_preset: Option<String>,
         width: Option<i64>,
         height: Option<i64>,
-        mode: Option<Mode>,
+        ignored_mode_hint: bool,
         first_frame: Option<String>,
         last_frame: Option<String>,
         references: Vec<String>,
@@ -989,7 +977,7 @@ pub mod folder_batch_import_service {
                 || self.aspect_ratio.is_some()
                 || self.resolution_preset.is_some()
                 || self.width.is_some()
-                || self.mode.is_some()
+                || self.ignored_mode_hint
                 || self.first_frame.is_some()
                 || self.last_frame.is_some()
                 || !self.references.is_empty()
@@ -1015,8 +1003,8 @@ pub mod folder_batch_import_service {
                     self.height = None;
                 }
             }
-            if other.mode.is_some() {
-                self.mode = other.mode;
+            if other.ignored_mode_hint {
+                self.ignored_mode_hint = true;
             }
             if other.first_frame.is_some() {
                 self.first_frame = other.first_frame;
@@ -1245,11 +1233,7 @@ pub mod folder_batch_import_service {
                         .then(|| &stripped["image:".len()..])
                 })
             {
-                let is_explicit_ref = stripped.starts_with("参考") || lower.starts_with("ref");
                 let toks = split_media_tokens(val);
-                if is_explicit_ref && !toks.is_empty() && meta.mode.is_none() {
-                    meta.mode = Some(Mode::Reference);
-                }
                 for tok in toks {
                     if !meta.references.contains(&tok) {
                         meta.references.push(tok);
@@ -1286,9 +1270,6 @@ pub mod folder_batch_import_service {
                     .or_else(|| tl.starts_with("ref:").then(|| &token["ref:".len()..]))
                     .or_else(|| tl.starts_with("refs:").then(|| &token["refs:".len()..]))
                 {
-                    if token.starts_with("参考") || tl.starts_with("ref") {
-                        meta.mode.get_or_insert(Mode::Reference);
-                    }
                     for f in split_media_tokens(val) {
                         if !meta.references.contains(&f) {
                             meta.references.push(f);
@@ -1365,33 +1346,27 @@ pub mod folder_batch_import_service {
             }
         }
 
-        if meta.mode.is_none() {
-            if joined.contains("纯文生")
-                || joined.contains("文生")
-                || lower
-                    .split_whitespace()
-                    .any(|w| w == "t2v" || w == "mode:text")
-            {
-                meta.mode = Some(Mode::Text);
-            } else if joined.contains("首尾帧")
-                || lower
-                    .split_whitespace()
-                    .any(|w| w == "fl2v" || w == "firstlast")
-            {
-                meta.mode = Some(Mode::FirstLast);
-            } else if joined.contains("混合参考")
-                || joined.contains("参考模式")
-                || lower
-                    .split_whitespace()
-                    .any(|w| w == "ref2va" || w == "reference")
-            {
-                meta.mode = Some(Mode::Reference);
-            } else if joined.contains("单图")
-                || joined.contains("图生")
-                || lower.split_whitespace().any(|w| w == "i2v")
-            {
-                meta.mode = Some(Mode::Image);
-            }
+        // Video generator and mode are strictly controlled by the software UI / project
+        // binding, never by keywords inside prompts. Strip legacy mode hints if present
+        // and surface a clear note instead of switching generators.
+        if joined.contains("模式:")
+            || joined.contains("纯文生")
+            || joined.contains("文生")
+            || joined.contains("首尾帧")
+            || joined.contains("混合参考")
+            || joined.contains("参考模式")
+            || joined.contains("单图")
+            || joined.contains("图生")
+            || lower.split_whitespace().any(|w| {
+                matches!(
+                    w,
+                    "t2v" | "i2v" | "fl2v" | "firstlast" | "ref2va" | "reference"
+                ) || w.starts_with("mode:")
+            })
+        {
+            meta.ignored_mode_hint = true;
+            meta.notes
+                .push("已忽略提示词中的模式/生成器声明：视频生成器统一由软件控制".into());
         }
         meta
     }
@@ -1925,6 +1900,8 @@ pub mod folder_batch_import_service {
     pub struct FolderBatchImportService {
         sessions: Mutex<HashMap<String, Session>>,
         commit_services: Option<CommitServices>,
+        project_bindings:
+            Option<Arc<super::project_workflow_binding_service::ProjectWorkflowBindingService>>,
         project_locks: Arc<std::sync::Mutex<BTreeSet<String>>>,
         #[cfg(test)]
         faults: std::sync::Mutex<BTreeSet<&'static str>>,
@@ -1949,6 +1926,7 @@ pub mod folder_batch_import_service {
             Self {
                 sessions: Mutex::new(HashMap::new()),
                 commit_services: None,
+                project_bindings: None,
                 project_locks: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
                 #[cfg(test)]
                 faults: std::sync::Mutex::new(BTreeSet::new()),
@@ -1960,6 +1938,13 @@ pub mod folder_batch_import_service {
                 projects,
                 clock,
             }
+        }
+        pub fn with_project_workflow_bindings(
+            mut self,
+            bindings: Arc<super::project_workflow_binding_service::ProjectWorkflowBindingService>,
+        ) -> Self {
+            self.project_bindings = Some(bindings);
+            self
         }
         pub async fn pick(
             &self,
@@ -2119,10 +2104,104 @@ pub mod folder_batch_import_service {
             }
             Ok(false)
         }
-        async fn resolve_auto_generators(
-            &self,
-        ) -> Result<BTreeMap<Mode, Generator>, ImportFailure> {
+        fn classify_video_mode(workflow_id: &str, recipe_yaml: &str) -> Option<Mode> {
             use super::shot_workflow_compatibility::{classify_shot_recipe, ShotVideoInputMode};
+            let recipe = crate::compiler::RecipeParser::parse(recipe_yaml).ok()?;
+            let compat =
+                classify_shot_recipe(crate::domain::ShotStage::Video, workflow_id, &recipe).ok()?;
+            match compat.input_mode {
+                ShotVideoInputMode::TextOnly => Some(Mode::Text),
+                ShotVideoInputMode::SingleImage { ref key }
+                    if matches!(key.as_str(), "first_frame" | "image" | "reference_image") =>
+                {
+                    Some(Mode::Image)
+                }
+                ShotVideoInputMode::FirstLast => Some(Mode::FirstLast),
+                ShotVideoInputMode::ReferenceMedia => Some(Mode::Reference),
+                ShotVideoInputMode::ReferenceImages { ref key, .. }
+                    if key == "reference_images" =>
+                {
+                    Some(Mode::Reference)
+                }
+                _ => None,
+            }
+        }
+        async fn resolve_software_video_generator(
+            &self,
+            project_id: &str,
+            selected_ref: Option<&str>,
+        ) -> Result<Option<(Mode, Generator)>, ImportFailure> {
+            // 1) Explicit software UI selection always wins.
+            if let Some(raw_ref) = selected_ref.map(str::trim).filter(|s| !s.is_empty()) {
+                let pair = super::product::selection_ref::ExactGeneratorSelection::decode(raw_ref)
+                    .map_err(|_| {
+                        failure(
+                            "GENERATOR_UNAVAILABLE",
+                            "请选择正式生成器，不能由名称猜测身份",
+                        )
+                    })?;
+                let mut picked_mode = Mode::Image;
+                if let Some(def) = self
+                    .definitions
+                    .find_active(&pair.workflow_version_id, &pair.recipe_id)
+                    .await
+                    .map_err(|_| failure("GENERATOR_UNAVAILABLE", "无法读取生成器"))?
+                {
+                    if let Some(mode) =
+                        Self::classify_video_mode(&def.workflow_id, &def.recipe_yaml)
+                    {
+                        picked_mode = mode;
+                    }
+                }
+                return Ok(Some((
+                    picked_mode,
+                    Generator {
+                        workflow_version_id: pair.workflow_version_id,
+                        recipe_id: pair.recipe_id,
+                    },
+                )));
+            }
+
+            // 2) Project default video generator configured in software settings.
+            if let Some(bindings) = &self.project_bindings {
+                if let Ok(config) = bindings.get(project_id).await {
+                    if let Some(video_default) = config.video_default {
+                        let admitted = self
+                            .admission
+                            .is_available_for_new_generation(
+                                &video_default.workflow_version_id,
+                                &video_default.recipe_id,
+                            )
+                            .await
+                            .unwrap_or(false);
+                        if admitted {
+                            if let Ok(Some(def)) = self
+                                .definitions
+                                .find_active(
+                                    &video_default.workflow_version_id,
+                                    &video_default.recipe_id,
+                                )
+                                .await
+                            {
+                                if let Some(mode) =
+                                    Self::classify_video_mode(&def.workflow_id, &def.recipe_yaml)
+                                {
+                                    return Ok(Some((
+                                        mode,
+                                        Generator {
+                                            workflow_version_id: video_default.workflow_version_id,
+                                            recipe_id: video_default.recipe_id,
+                                        },
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) Deterministic single software fallback from admitted video generators
+            //    (Image -> Reference -> FirstLast -> Text), never prompt-selected.
             let available = self
                 .definitions
                 .list_available()
@@ -2138,41 +2217,25 @@ pub mod folder_batch_import_service {
                 if !admitted {
                     continue;
                 }
-                let Ok(recipe) = crate::compiler::RecipeParser::parse(&def.recipe_yaml) else {
+                let Some(mode) = Self::classify_video_mode(&def.workflow_id, &def.recipe_yaml)
+                else {
                     continue;
-                };
-                let Ok(compat) = classify_shot_recipe(
-                    crate::domain::ShotStage::Video,
-                    &def.workflow_id,
-                    &recipe,
-                ) else {
-                    continue;
-                };
-                let mode = match compat.input_mode {
-                    ShotVideoInputMode::TextOnly => Mode::Text,
-                    ShotVideoInputMode::SingleImage { ref key }
-                        if matches!(key.as_str(), "first_frame" | "image" | "reference_image") =>
-                    {
-                        Mode::Image
-                    }
-                    ShotVideoInputMode::FirstLast => Mode::FirstLast,
-                    ShotVideoInputMode::ReferenceMedia => Mode::Reference,
-                    ShotVideoInputMode::ReferenceImages { ref key, .. }
-                        if key == "reference_images" =>
-                    {
-                        Mode::Reference
-                    }
-                    _ => continue,
                 };
                 by_mode.entry(mode).or_insert_with(|| Generator {
                     workflow_version_id: def.workflow_version_id.clone(),
                     recipe_id: def.recipe_id.clone(),
                 });
             }
-            Ok(by_mode)
+            for preferred in [Mode::Image, Mode::Reference, Mode::FirstLast, Mode::Text] {
+                if let Some(generator) = by_mode.remove(&preferred) {
+                    return Ok(Some((preferred, generator)));
+                }
+            }
+            Ok(None)
         }
         async fn auto_folder_manifest(
             &self,
+            project_id: &str,
             root: &Path,
             scanned: &[String],
             options: &PreviewOptions,
@@ -2188,59 +2251,34 @@ pub mod folder_batch_import_service {
                 images.truncate(500);
             }
 
-            // Auto-discover admitted video generators for all supported modes (Text/Image/FirstLast/Reference)
-            let mut generators = self.resolve_auto_generators().await?;
-            let mut override_mode: Option<Mode> = None;
-            let mut override_legacy_params: Option<(i64, i64, i64)> = None;
-            if let Some(selected) = &options.legacy {
-                let pair = super::product::selection_ref::ExactGeneratorSelection::decode(
-                    &selected.selection_ref,
+            // Video generator is strictly controlled by the software (UI selection or
+            // project default binding), NEVER chosen or switched by prompt text.
+            let software_selection = self
+                .resolve_software_video_generator(
+                    project_id,
+                    options.legacy.as_ref().map(|l| l.selection_ref.as_str()),
                 )
-                .map_err(|_| {
-                    failure(
-                        "GENERATOR_UNAVAILABLE",
-                        "请选择正式生成器，不能由名称猜测身份",
-                    )
-                })?;
-                let mut picked_mode = Mode::Image;
-                if let Some(def) = self
-                    .definitions
-                    .find_active(&pair.workflow_version_id, &pair.recipe_id)
-                    .await
-                    .map_err(|_| failure("GENERATOR_UNAVAILABLE", "无法读取生成器"))?
-                {
-                    if let Ok(recipe) = crate::compiler::RecipeParser::parse(&def.recipe_yaml) {
-                        if let Ok(compat) = super::shot_workflow_compatibility::classify_shot_recipe(
-                            crate::domain::ShotStage::Video,
-                            &def.workflow_id,
-                            &recipe,
-                        ) {
-                            picked_mode = match compat.input_mode {
-                                super::shot_workflow_compatibility::ShotVideoInputMode::ReferenceMedia
-                                | super::shot_workflow_compatibility::ShotVideoInputMode::ReferenceImages { .. } => Mode::Reference,
-                                super::shot_workflow_compatibility::ShotVideoInputMode::FirstLast => Mode::FirstLast,
-                                super::shot_workflow_compatibility::ShotVideoInputMode::TextOnly => Mode::Text,
-                                _ => Mode::Image,
-                            };
-                        }
-                    }
-                }
-                generators.insert(
-                    picked_mode.clone(),
-                    Generator {
-                        workflow_version_id: pair.workflow_version_id,
-                        recipe_id: pair.recipe_id,
-                    },
-                );
-                override_mode = Some(picked_mode);
-                override_legacy_params =
-                    Some((selected.duration_seconds, selected.width, selected.height));
-            }
+                .await?;
+            let mut generators: BTreeMap<Mode, Generator> = BTreeMap::new();
+            let software_mode = if let Some((mode, generator)) = software_selection {
+                generators.insert(mode.clone(), generator);
+                mode
+            } else {
+                Mode::Image
+            };
+            let override_legacy_params = options
+                .legacy
+                .as_ref()
+                .map(|selected| (selected.duration_seconds, selected.width, selected.height));
 
             let mut fingerprint = Vec::new();
-            fingerprint.extend_from_slice(b"folder-auto:v2\n");
+            fingerprint.extend_from_slice(b"folder-auto:v3\n");
             fingerprint.extend_from_slice(
-                format!("{override_mode:?}:{override_legacy_params:?}\n").as_bytes(),
+                format!(
+                    "{software_mode:?}:{:?}:{override_legacy_params:?}\n",
+                    generators.get(&software_mode)
+                )
+                .as_bytes(),
             );
             for img in &images {
                 fingerprint.extend_from_slice(img.as_bytes());
@@ -2333,10 +2371,7 @@ pub mod folder_batch_import_service {
             }
             let mut specs: Vec<RawShotSpec> = Vec::new();
             let script_has_explicit_media = shared_entries.iter().any(|(_, _, m)| {
-                m.first_frame.is_some()
-                    || m.last_frame.is_some()
-                    || !m.references.is_empty()
-                    || m.mode == Some(Mode::Text)
+                m.first_frame.is_some() || m.last_frame.is_some() || !m.references.is_empty()
             });
 
             if !shared_entries.is_empty()
@@ -2376,9 +2411,8 @@ pub mod folder_batch_import_service {
                 for (i, (title, prompt, meta)) in resolved_entries.into_iter().enumerate() {
                     let has_explicit = meta.first_frame.is_some()
                         || meta.last_frame.is_some()
-                        || !meta.references.is_empty()
-                        || meta.mode == Some(Mode::Text);
-                    let auto_image = if has_explicit {
+                        || !meta.references.is_empty();
+                    let auto_image = if has_explicit || software_mode == Mode::Text {
                         None
                     } else {
                         remaining_imgs.next()
@@ -2462,10 +2496,30 @@ pub mod folder_batch_import_service {
 
             let mut defaults = Parameters::default();
             if let Some((dur, w, h)) = override_legacy_params {
-                defaults.duration_seconds = Some(dur);
+                defaults.duration_seconds = Some(if dur > 0 {
+                    dur
+                } else {
+                    global_meta.duration_seconds.unwrap_or(5)
+                });
                 if w > 0 && h > 0 {
                     defaults.width = Some(w);
                     defaults.height = Some(h);
+                } else if let (Some(gw), Some(gh)) = (global_meta.width, global_meta.height) {
+                    defaults.width = Some(gw);
+                    defaults.height = Some(gh);
+                } else {
+                    defaults.aspect_ratio = Some(
+                        global_meta
+                            .aspect_ratio
+                            .clone()
+                            .unwrap_or_else(|| "16:9".into()),
+                    );
+                    defaults.resolution_preset = Some(
+                        global_meta
+                            .resolution_preset
+                            .clone()
+                            .unwrap_or_else(|| "0.98".into()),
+                    );
                 }
             } else {
                 defaults.duration_seconds = Some(global_meta.duration_seconds.unwrap_or(5));
@@ -2508,108 +2562,60 @@ pub mod folder_batch_import_service {
                     extracted_meta_rows += 1;
                 }
 
-                // Determine shot mode + media slots
-                let has_at = spec.prompt.contains('@');
+                // Adapt media slots strictly to the software-controlled video generator mode.
                 let mut first_frame = spec.meta.first_frame.clone();
                 let mut last_frame = spec.meta.last_frame.clone();
                 let mut references = spec.meta.references.clone();
-
-                let shot_mode = if let Some(forced) = &override_mode {
-                    let single_img = first_frame
-                        .clone()
-                        .or_else(|| references.first().cloned())
-                        .or(spec.auto_image.clone());
-                    match forced {
-                        Mode::Reference => {
-                            if references.is_empty() {
-                                if let Some(img) = single_img {
-                                    references.push(img);
-                                }
+                let single_img = first_frame
+                    .clone()
+                    .or_else(|| references.first().cloned())
+                    .or(spec.auto_image.clone());
+                let shot_mode = match software_mode {
+                    Mode::Reference => {
+                        for extra in first_frame.take().into_iter().chain(last_frame.take()) {
+                            if !references.contains(&extra) {
+                                references.push(extra);
                             }
-                            first_frame = None;
-                            last_frame = None;
-                            Mode::Reference
                         }
-                        Mode::Image => {
-                            if first_frame.is_none() {
-                                first_frame = single_img;
+                        if references.is_empty() {
+                            if let Some(img) = single_img {
+                                references.push(img);
                             }
-                            last_frame = None;
-                            references.clear();
-                            Mode::Image
                         }
-                        Mode::FirstLast => {
-                            if first_frame.is_none() {
-                                first_frame = single_img;
-                            }
-                            references.clear();
-                            Mode::FirstLast
-                        }
-                        Mode::Text => {
-                            first_frame = None;
-                            last_frame = None;
-                            references.clear();
-                            Mode::Text
-                        }
-                    }
-                } else {
-                    let explicit_mode = spec.meta.mode.clone().or(global_meta.mode.clone());
-                    let chosen = if let Some(m) = explicit_mode {
-                        m
-                    } else if first_frame.is_some() && last_frame.is_some() {
-                        Mode::FirstLast
-                    } else if references.len() >= 2 || has_at {
                         Mode::Reference
-                    } else if first_frame.is_some()
-                        || !references.is_empty()
-                        || spec.auto_image.is_some()
-                    {
-                        if generators.contains_key(&Mode::Image) {
-                            Mode::Image
-                        } else if generators.contains_key(&Mode::Reference) {
-                            Mode::Reference
-                        } else {
-                            Mode::Image
-                        }
-                    } else {
-                        Mode::Text
-                    };
-                    match chosen {
-                        Mode::FirstLast => {
-                            if first_frame.is_none() {
-                                first_frame = spec.auto_image.clone();
-                            }
-                            references.clear();
-                        }
-                        Mode::Reference => {
-                            if references.is_empty() {
-                                if let Some(img) = first_frame.take().or(spec.auto_image.clone()) {
-                                    references.push(img);
-                                }
-                            }
-                            first_frame = None;
-                            last_frame = None;
-                        }
-                        Mode::Image => {
-                            if first_frame.is_none() {
-                                first_frame =
-                                    references.first().cloned().or(spec.auto_image.clone());
-                            }
-                            last_frame = None;
-                            references.clear();
-                        }
-                        Mode::Text => {
-                            first_frame = None;
-                            last_frame = None;
-                            references.clear();
-                        }
                     }
-                    chosen
+                    Mode::Image => {
+                        if first_frame.is_none() {
+                            first_frame = single_img;
+                        }
+                        last_frame = None;
+                        references.clear();
+                        Mode::Image
+                    }
+                    Mode::FirstLast => {
+                        if first_frame.is_none() {
+                            first_frame = single_img;
+                        }
+                        if last_frame.is_none() {
+                            last_frame = references
+                                .iter()
+                                .find(|r| first_frame.as_deref() != Some(r.as_str()))
+                                .cloned();
+                        }
+                        references.clear();
+                        Mode::FirstLast
+                    }
+                    Mode::Text => {
+                        first_frame = None;
+                        last_frame = None;
+                        references.clear();
+                        Mode::Text
+                    }
                 };
 
-                let (shot_w, shot_h, shot_ar, shot_rp) = if override_legacy_params.is_some() {
-                    (None, None, None, None)
-                } else if let (Some(w), Some(h)) = (spec.meta.width, spec.meta.height) {
+                let (shot_w, shot_h, shot_ar, shot_rp) = if let (Some(w), Some(h)) =
+                    (spec.meta.width, spec.meta.height)
+                {
                     (Some(w), Some(h), None, None)
                 } else if spec.meta.aspect_ratio.is_some() || spec.meta.resolution_preset.is_some()
                 {
@@ -2650,11 +2656,7 @@ pub mod folder_batch_import_service {
                     characters: vec![],
                     opening_composition: None,
                     ending_composition: None,
-                    duration_seconds: if override_legacy_params.is_some() {
-                        None
-                    } else {
-                        spec.meta.duration_seconds
-                    },
+                    duration_seconds: spec.meta.duration_seconds,
                     aspect_ratio: shot_ar,
                     resolution_preset: shot_rp,
                     width: shot_w,
@@ -2667,7 +2669,7 @@ pub mod folder_batch_import_service {
                 auto_warnings.insert(
                     0,
                     format!(
-                        "已从「{}」自动识别 {} 个镜头（配对 {} 条提示词，{} 镜含自定义时长/画幅参数，并自动匹配可用视频生成器）。",
+                        "已从「{}」识别 {} 个镜头（配对 {} 条提示词，{} 镜含自定义时长/画幅参数），并统一使用软件选定的视频生成器。",
                         src,
                         shots.len(),
                         matched_prompts,
@@ -2678,7 +2680,7 @@ pub mod folder_batch_import_service {
                 auto_warnings.insert(
                     0,
                     format!(
-                        "已自动识别 {} 张分镜图与 {} 个同名 .txt 提示词文件，并自动匹配可用视频生成器。",
+                        "已识别 {} 张分镜图与 {} 个同名 .txt 提示词文件，并统一使用软件选定的视频生成器。",
                         images.len(),
                         sidecar_matched
                     ),
@@ -2774,8 +2776,9 @@ pub mod folder_batch_import_service {
                 };
                 (bytes, manifest)
             } else {
-                let (manifest, fingerprint, warnings) =
-                    self.auto_folder_manifest(root, &scanned, options).await?;
+                let (manifest, fingerprint, warnings) = self
+                    .auto_folder_manifest(project, root, &scanned, options)
+                    .await?;
                 auto_warnings = warnings;
                 (fingerprint, manifest)
             };
@@ -6819,7 +6822,7 @@ pub mod folder_batch_import_service {
             f.pool.close().await;
         }
         #[tokio::test]
-        async fn folder_auto_parses_inline_duration_resolution_and_mixed_modes_without_rescan() {
+        async fn folder_auto_keeps_video_generator_software_controlled_and_preserves_shot_params() {
             let f = preview_fixture().await;
             let script_dir = f.root.parent().unwrap().join("smart_script_folder");
             std::fs::create_dir_all(&script_dir).unwrap();
@@ -6833,46 +6836,69 @@ pub mod folder_batch_import_service {
                  ## 镜01 多图参考\n\
                  参数: 6s | 9:16 | 参考图: 1.png, 2.png\n\
                  A woman walks through neon rain.\n\n\
-                 ## 镜02 首尾帧\n\
-                 [4s 1280x720 首帧:1.png 尾帧:2.png] Smooth camera glide.\n\n\
+                 ## 镜02 尝试用提示词切模式\n\
+                 [4s 1280x720 文生 首帧:1.png 尾帧:2.png] Smooth camera glide.\n\n\
                  ## 镜03 标清顺配\n\
                  参数: 8秒 | 标清\n\
                  Wide scenic mountain vista.",
             )
             .unwrap();
 
-            // Zero manual rescan needed: initial pick() auto-extracts duration, resolution, mode, images & admitted generators!
+            // Initial pick() uses ONE software-controlled video generator (Image fallback)
+            // — prompt keywords ("参考图", "文生", "尾帧") NEVER switch the video generator.
             let p = f.service.pick(TEST_PROJECT, script_dir).await.unwrap();
             assert_eq!(p.format_source, "folder-auto");
             assert_eq!(p.shot_count, 3);
             assert_eq!(p.valid_count, 3, "{:?}", p.rows);
+            assert!(p.rows.iter().all(|r| r.mode == Mode::Image), "{:?}", p.rows);
+            assert!(
+                p.warnings
+                    .iter()
+                    .any(|w| w.contains("视频生成器统一由软件控制")),
+                "{:?}",
+                p.warnings
+            );
 
-            // Shot 1: Reference mode, 6s, 9:16 0.98 (768x1344), 2 references, clean prompt
+            // Per-shot duration & resolution hints from prompts.txt are still honored.
             assert_eq!(p.rows[0].name, "镜01 多图参考");
-            assert_eq!(p.rows[0].mode, Mode::Reference);
             assert_eq!(p.rows[0].duration_seconds, 6);
             assert_eq!((p.rows[0].width, p.rows[0].height), (768, 1344));
-            assert_eq!(p.rows[0].reference_count, 2);
+            assert_eq!(p.rows[0].first_frame.as_deref(), Some("1.png"));
             assert_eq!(p.rows[0].prompt, "A woman walks through neon rain.");
 
-            // Shot 2: FirstLast mode, 4s, snapped 1280x720 -> 1280x736 (preserving 16:9), clean prompt without bracket tag
-            assert_eq!(p.rows[1].name, "镜02 首尾帧");
-            assert_eq!(p.rows[1].mode, Mode::FirstLast);
+            assert_eq!(p.rows[1].name, "镜02 尝试用提示词切模式");
             assert_eq!(p.rows[1].duration_seconds, 4);
             assert_eq!((p.rows[1].width, p.rows[1].height), (1280, 736));
             assert_eq!(p.rows[1].first_frame.as_deref(), Some("1.png"));
-            assert_eq!(p.rows[1].last_frame.as_deref(), Some("2.png"));
             assert_eq!(p.rows[1].prompt, "Smooth camera glide.");
 
-            // Shot 3: Auto-paired remaining unused image 10.png, 8s, 0.5 16:9 (960x544)
             assert_eq!(p.rows[2].name, "镜03 标清顺配");
             assert_eq!(p.rows[2].duration_seconds, 8);
             assert_eq!((p.rows[2].width, p.rows[2].height), (960, 544));
             assert_eq!(p.rows[2].first_frame.as_deref(), Some("10.png"));
             assert_eq!(p.rows[2].prompt, "Wide scenic mountain vista.");
 
-            // One-click commit with queue creation works right out of pick()
-            let committed = f.service.commit(request(&p, true)).await.unwrap();
+            // Switching the video generator in software switches ALL rows to Reference mode
+            // while preserving per-shot duration/resolution hints and multi-image references!
+            let fixture_manifest: Manifest =
+                serde_json::from_slice(&std::fs::read(f.root.join("manifest.json")).unwrap())
+                    .unwrap();
+            let ref_gen = &fixture_manifest.generators[&Mode::Reference];
+            let p_ref = f
+                .service
+                .rescan(&p.session_id, legacy_options(ref_gen, 1344, 768))
+                .await
+                .unwrap();
+            assert_eq!(p_ref.valid_count, 3, "{:?}", p_ref.rows);
+            assert!(p_ref.rows.iter().all(|r| r.mode == Mode::Reference));
+            assert_eq!(p_ref.rows[0].reference_count, 2);
+            assert_eq!(p_ref.rows[0].duration_seconds, 6);
+            assert_eq!((p_ref.rows[0].width, p_ref.rows[0].height), (768, 1344));
+            assert_eq!(p_ref.rows[1].reference_count, 2);
+            assert_eq!(p_ref.rows[1].duration_seconds, 4);
+            assert_eq!((p_ref.rows[1].width, p_ref.rows[1].height), (1280, 736));
+
+            let committed = f.service.commit(request(&p_ref, true)).await.unwrap();
             assert_eq!(committed.outcome, "completed", "{committed:?}");
             assert_eq!(committed.created_shot_ids.len(), 3);
             assert!(committed.batch_id.is_some());

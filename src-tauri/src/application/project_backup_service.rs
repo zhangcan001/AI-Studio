@@ -2091,48 +2091,6 @@ pub(crate) struct ConsistencyRestoreIds {
     pub(crate) scope_reference_set_bindings: HashMap<String, String>,
 }
 
-fn consistency_required_id<'a>(
-    ids: &'a HashMap<String, String>,
-    old_id: &str,
-    label: &str,
-) -> Result<&'a str, AppError> {
-    ids.get(old_id)
-        .map(String::as_str)
-        .ok_or_else(|| AppError::backup_invalid(format!("{} ID 映射缺失", label)))
-}
-
-fn consistency_optional_id(
-    ids: &HashMap<String, String>,
-    old_id: Option<&String>,
-) -> Option<String> {
-    old_id.map(|id| ids.get(id).cloned().unwrap_or_else(|| id.clone()))
-}
-
-fn remap_consistency_scope_id(
-    scope_type: &str,
-    scope_id: &str,
-    source_project_id: &str,
-    restored_project_id: &str,
-    structure_ids: &ProductionStructureIds,
-) -> Result<String, AppError> {
-    match scope_type {
-        "PROJECT" => {
-            if scope_id == source_project_id {
-                Ok(restored_project_id.to_owned())
-            } else {
-                Err(AppError::backup_invalid("一致性 Scope 项目 ID 不匹配"))
-            }
-        }
-        "SERIES" => consistency_required_id(&structure_ids.series, scope_id, "Scope Series")
-            .map(str::to_owned),
-        "EPISODE" => consistency_required_id(&structure_ids.episodes, scope_id, "Scope Episode")
-            .map(str::to_owned),
-        "SCENE" => consistency_required_id(&structure_ids.scenes, scope_id, "Scope Scene")
-            .map(str::to_owned),
-        _ => Err(AppError::backup_invalid("一致性 Scope 类型无效")),
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BackupTask {
@@ -2639,6 +2597,7 @@ pub(crate) struct RestoredAsset {
     pub(crate) thumbnail_path: Option<String>,
 }
 
+#[cfg(test)]
 fn remap_reference_anchor_assets(
     anchor: &BackupReferenceAnchor,
     asset_ids: &HashMap<String, String>,
@@ -2678,30 +2637,6 @@ fn parse_value(value: Option<&str>, label: &str) -> Result<Value, AppError> {
         })
 }
 
-fn parse_optional_value(value: Option<&str>, label: &str) -> Result<Option<Value>, AppError> {
-    value
-        .map(|value| parse_value(Some(value), label))
-        .transpose()
-}
-
-fn parse_string_array(value: Option<&str>, label: &str) -> Result<Vec<String>, AppError> {
-    let value = parse_value(value, label)?;
-    let Some(values) = value.as_array() else {
-        return Err(AppError::backup_invalid(format!(
-            "{label} 必须是字符串数组"
-        )));
-    };
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| AppError::backup_invalid(format!("{label} 必须只包含字符串")))
-        })
-        .collect()
-}
-
 fn extension_for_path(path: &str) -> String {
     Path::new(path)
         .extension()
@@ -2714,20 +2649,6 @@ fn extension_for_path(path: &str) -> String {
 fn hash_bytes(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn collect_workflow_refs(tasks: &[BackupTask]) -> Vec<WorkflowReference> {
-    let mut refs = tasks
-        .iter()
-        .map(|task| WorkflowReference {
-            workflow_id: task.workflow_id.clone(),
-            workflow_version_id: task.workflow_version_id.clone(),
-            recipe_id: task.recipe_id.clone(),
-        })
-        .collect::<Vec<_>>();
-    refs.sort_by(|a, b| a.workflow_id.cmp(&b.workflow_id));
-    refs.dedup();
-    refs
 }
 
 const STREAM_CHUNK_BYTES: usize = 1024 * 1024;
@@ -3541,27 +3462,6 @@ fn is_lower_hex_64(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn remap_exact_string_ids(value: &mut Value, ids: &HashMap<String, String>) {
-    match value {
-        Value::String(text) => {
-            if let Some(restored) = ids.get(text) {
-                *text = restored.clone();
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                remap_exact_string_ids(value, ids);
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values_mut() {
-                remap_exact_string_ids(value, ids);
-            }
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
 fn validate_production_preparation_snapshot_document(
     document: &BackupDocument,
     version: u32,
@@ -4005,9 +3905,8 @@ fn validate_benchmark_document(document: &BackupDocument) -> Result<(), AppError
             .iter()
             .filter(|candidate| candidate.experiment_id == experiment.id)
             .count();
-        if !(2..=crate::application::workflow_benchmark_service::MAX_BENCHMARK_CANDIDATES)
-            .contains(&count)
-        {
+        const MAX_BENCHMARK_CANDIDATES: usize = 8;
+        if !(2..=MAX_BENCHMARK_CANDIDATES).contains(&count) {
             return Err(AppError::backup_invalid("Benchmark 候选数量必须为 2–8"));
         }
     }

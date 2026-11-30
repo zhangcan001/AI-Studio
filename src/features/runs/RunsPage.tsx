@@ -79,7 +79,6 @@ export function RunsPage(props: RunsProps) {
             <summary>高级</summary>
             <div className="runs-advanced-menu">
               <button type="button" onClick={() => { if (advancedRef.current) advancedRef.current.open = false; props.navigate({ kind: "project-settings", projectId: props.route.projectId, section: "advanced-tasks" }); }}>任务审计与诊断</button>
-              <button type="button" onClick={() => { if (advancedRef.current) advancedRef.current.open = false; props.navigate({ kind: "project-settings", projectId: props.route.projectId, section: "advanced-project" }); }}>生产分析与导入</button>
             </div>
           </details>
         </div>

@@ -1,3 +1,4 @@
+import { emitToast } from "../../services/appEvents";
 import { useEffect, useState } from "react";
 import type { RunsProps, RunsController } from "./RunsController";
 import { actionLabel, friendlyGenerator, inputText, runStatusLabel, sourceLabels } from "./runsModel";
@@ -15,7 +16,7 @@ function formatRunElapsed(startedAt?: string, nowMs = Date.now()): string | unde
 
 function copyPromptText(text: string) {
   void navigator.clipboard?.writeText(text).then(() => {
-    window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "已复制提示词", tone: "info" } }));
+    emitToast("已复制提示词", "info");
   }).catch(() => {});
 }
 

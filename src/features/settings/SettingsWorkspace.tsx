@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   applyComfyEnvironmentProfile,
+  cancelPendingDataRootMigration,
   checkpointDatabaseWal,
   cleanupRejectedVideos,
   deleteComfyEnvironmentProfile,
@@ -17,8 +18,10 @@ import {
   saveComfyEnvironmentProfile,
   saveDesktopPreferences,
   testComfyConnection,
+  testComfyEnvironmentProfile,
 } from "../../services/tauriClient";
 import { diagnosticsClient } from "../../services/diagnosticsClient";
+import { emitAppEvent, emitToast } from "../../services/appEvents";
 import { ThemedConfirmDialog } from "../../app/WorkspaceErrorBoundary";
 import type { DiagnosticsSummary } from "../../types/diagnostics";
 import type { ComfyStatus } from "../../types/comfy";
@@ -31,16 +34,17 @@ import type {
   StorageSummaryView,
 } from "../../types/settings";
 import { UiErrorNotice } from "../../i18n/UiErrorNotice";
-import { formatFileSize, formatDateTime } from "../../i18n/statusLabels";
+import { formatFileSize } from "../../i18n/statusLabels";
 import { formatUiError } from "../../i18n/errorMessages";
 import { ComfyStatus as ComfyStatusCard } from "../comfy/ComfyStatus";
 import { RepairJobsStatusSection } from "./RepairJobsStatusSection";
 import { DiagnosticsExecutionPanel, type DiagnosticsExecutionProps } from "./DiagnosticsExecutionPanel";
+import { formatVram, PreflightReportView } from "./PreflightReportSection";
+import { SettingsStorageSection } from "./SettingsStorageSection";
 
 interface Props extends DiagnosticsExecutionProps {
   onOpenWorkflowDiagnostics?: () => void;
   onOpenProjectGenerators?: (projectId: string) => void;
-  onOpenToolHub?: () => void;
   showWorkflowRepairStatus?: boolean;
   comfy?: ComfyStatus;
   connectionLoading: boolean;
@@ -63,7 +67,6 @@ export function SettingsWorkspace({
   onOpenRun,
   onOpenAudit,
   onOpenProjectGenerators,
-  onOpenToolHub,
 }: Props) {
   const [summary, setSummary] = useState<DiagnosticsSummary>();
   const [loading, setLoading] = useState(true);
@@ -100,6 +103,7 @@ export function SettingsWorkspace({
   const [profileNameDraft, setProfileNameDraft] = useState("");
   const [profileEndpointDraft, setProfileEndpointDraft] = useState("");
   const [profileAuthDraft, setProfileAuthDraft] = useState("");
+  const [profileClearAuthDraft, setProfileClearAuthDraft] = useState(false);
   const [profileProxyDraft, setProfileProxyDraft] = useState(false);
   const [migrateConfirmOpen, setMigrateConfirmOpen] = useState(false);
   const [preflight, setPreflight] = useState<ComfyPreflightReport>();
@@ -211,7 +215,7 @@ export function SettingsWorkspace({
       setAuthTokenDraft("");
       setEndpointTest(undefined);
       setNotice(clearAuth ? "已清除认证令牌并保存 ComfyUI 配置。" : "ComfyUI 地址已保存并应用。");
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "ComfyUI 连接配置已保存并应用", tone: "success" } }));
+      emitToast("ComfyUI 连接配置已保存并应用", "success");
       onEndpointApplied?.();
     } catch (applyError: unknown) {
       setError(applyError);
@@ -228,8 +232,8 @@ export function SettingsWorkspace({
     try {
       const saved = await saveDesktopPreferences(next);
       setDesktopPrefs(saved);
-      window.dispatchEvent(new CustomEvent("ai-studio:desktop-prefs-changed", { detail: saved }));
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "单机运行偏好已保存并实时生效", tone: "success" } }));
+      emitAppEvent("ai-studio:desktop-prefs-changed", saved);
+      emitToast("单机运行偏好已保存并实时生效", "success");
     } catch (saveError: unknown) {
       setError(saveError);
     } finally {
@@ -258,11 +262,26 @@ export function SettingsWorkspace({
         setNotice(
           `已安排迁移到 ${report.targetPath}。当前仍使用原目录，关闭应用后，下次启动前会复制最新数据并切换；原目录完整保留。`,
         );
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "已安排下次启动前迁移数据", tone: "success" } }));
+        emitToast("已安排下次启动前迁移数据", "success");
         await refreshStorageSummary();
       }
     } catch (pickError: unknown) {
       setError(pickError);
+    } finally {
+      setStorageBusy(false);
+    }
+  }
+
+  async function handleCancelPendingMigration() {
+    setStorageBusy(true);
+    setError(undefined);
+    try {
+      await cancelPendingDataRootMigration();
+      setNotice("已取消待执行的数据目录迁移，应用将继续使用当前数据目录。");
+      emitToast("已取消待迁移任务", "success");
+      await refreshStorageSummary();
+    } catch (cancelError: unknown) {
+      setError(cancelError);
     } finally {
       setStorageBusy(false);
     }
@@ -322,13 +341,7 @@ export function SettingsWorkspace({
     setProfileTestingId(profile.id);
     setProfileTestErrors((current) => ({ ...current, [profile.id]: "" }));
     try {
-      const profileOptions = profile.authHeader || profile.allowSystemProxy
-        ? { ...(profile.authHeader ? { authHeader: profile.authHeader } : {}), allowSystemProxy: Boolean(profile.allowSystemProxy) }
-        : undefined;
-      const result = profileOptions ? await testComfyConnection(
-        profile.endpoint,
-        profileOptions,
-      ) : await testComfyConnection(profile.endpoint);
+      const result = await testComfyEnvironmentProfile(profile.id);
       setProfileTests((current) => ({ ...current, [profile.id]: result }));
     } catch (testError: unknown) {
       setProfileTests((current) => ({ ...current, [profile.id]: undefined }));
@@ -354,6 +367,7 @@ export function SettingsWorkspace({
     setNotice(undefined);
     try {
       const now = new Date().toISOString();
+      const clearAuth = Boolean(editingProfileId && profileClearAuthDraft && !profileAuthDraft.trim());
       const saved = await saveComfyEnvironmentProfile({
         id: editingProfileId ?? newProfileId(),
         name,
@@ -362,12 +376,13 @@ export function SettingsWorkspace({
         allowSystemProxy: profileProxyDraft,
         createdAt: environmentProfiles.find((profile) => profile.id === editingProfileId)?.createdAt ?? now,
         updatedAt: now,
-      });
+      }, clearAuth || undefined);
       setEnvironmentProfiles((current) => [saved, ...current.filter((profile) => profile.id !== saved.id)]);
       setEditingProfileId(saved.id);
       setProfileNameDraft(saved.name);
       setProfileEndpointDraft(saved.endpoint);
       setProfileAuthDraft("");
+      setProfileClearAuthDraft(false);
       setProfileProxyDraft(Boolean(saved.allowSystemProxy));
       setNotice("ComfyUI 环境已保存。");
     } catch (saveError: unknown) {
@@ -412,7 +427,7 @@ export function SettingsWorkspace({
       setAllowSystemProxyDraft(Boolean(next.allowSystemProxy));
       setEndpointTest(undefined);
       setNotice(`已切换到 ${profile.name}。`);
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `已切换到 ${profile.name}`, tone: "success" } }));
+      emitToast(`已切换到 ${profile.name}`, "success");
       onEndpointApplied?.();
       void runPreflight();
     } catch (applyError: unknown) {
@@ -439,6 +454,7 @@ export function SettingsWorkspace({
     setProfileNameDraft(profile.name);
     setProfileEndpointDraft(profile.endpoint);
     setProfileAuthDraft("");
+    setProfileClearAuthDraft(false);
     setProfileProxyDraft(Boolean(profile.allowSystemProxy));
     setNotice(undefined);
   }
@@ -448,6 +464,7 @@ export function SettingsWorkspace({
     setProfileNameDraft("");
     setProfileEndpointDraft("");
     setProfileAuthDraft("");
+    setProfileClearAuthDraft(false);
     setProfileProxyDraft(false);
   }
 
@@ -659,44 +676,18 @@ export function SettingsWorkspace({
         </div>
       </section>
 
-      <section className="settings-card" aria-labelledby="settings-storage-title">
-        <div className="settings-card-heading">
-          <div>
-            <h3 id="settings-storage-title">存储与数据管理</h3>
-            <p>所有项目、提示词、参考图与视频均保存在本机数据目录；可随时迁移到非系统盘或清理已退回废片。</p>
-          </div>
-          <button type="button" className="quiet-button" onClick={() => void refreshStorageSummary()} disabled={storageBusy}>
-            {storageBusy ? "统计中……" : "刷新空间统计"}
-          </button>
-        </div>
-        {storageSummary && (
-          <dl className="settings-list settings-storage-grid">
-            <div><dt>当前数据目录</dt><dd>{storageSummary.currentDataRoot}</dd></div>
-            <div><dt>磁盘可用空间</dt><dd>{storageSummary.freeBytes != null ? `${formatFileSize(storageSummary.freeBytes)} 可用${storageSummary.totalBytes != null ? ` / ${formatFileSize(storageSummary.totalBytes)}` : ""}` : "--"}</dd></div>
-            <div><dt>项目素材总计</dt><dd>{formatFileSize(storageSummary.projectsTotalBytes)}（{storageSummary.projects.length} 个项目）</dd></div>
-            <div><dt>数据库 / 日志</dt><dd>{formatFileSize(storageSummary.databaseBytes)} / {formatFileSize(storageSummary.logsBytes)}</dd></div>
-          </dl>
-        )}
-        {storageSummary?.pendingMigrationTarget && <p className="settings-notice" role="status">待迁移目录：{storageSummary.pendingMigrationTarget}。关闭应用后，下次启动前执行迁移，原目录保留。</p>}
-        {storageSummary?.persistedCustomRoot && !storageSummary.envOverrideActive && (
-          <p className="settings-notice" role="status">当前自定义数据目录：{storageSummary.persistedCustomRoot}</p>
-        )}
-        <div className="settings-actions">
-          <button type="button" onClick={() => void openStorageDirectory("data")}>打开数据目录</button>
-          <button type="button" onClick={() => void openStorageDirectory("logs")}>打开日志目录</button>
-          <button type="button" onClick={() => void openStorageDirectory("backups")}>打开数据库备份目录</button>
-          <button type="button" onClick={() => setMigrateConfirmOpen(true)} disabled={storageBusy || Boolean(storageSummary?.envOverrideActive)}>一键迁移数据目录（迁出 C 盘）</button>
-          {storageSummary?.persistedCustomRoot && !storageSummary.envOverrideActive && (
-            <button type="button" className="quiet-button" onClick={() => void handleResetDataRoot()} disabled={storageBusy}>恢复默认目录</button>
-          )}
-          <button type="button" className="quiet-button" onClick={() => void handleWalCheckpoint()} disabled={storageBusy}>整理数据库日志</button>
-          {projectId && (
-            <button type="button" className="danger-button" onClick={() => setCleanupConfirmOpen(true)} disabled={storageBusy}>
-              清理当前项目已退回废片
-            </button>
-          )}
-        </div>
-      </section>
+      <SettingsStorageSection
+        projectId={projectId}
+        storageSummary={storageSummary}
+        storageBusy={storageBusy}
+        onRefresh={() => void refreshStorageSummary()}
+        onOpenDirectory={(target) => void openStorageDirectory(target)}
+        onRequestMigrate={() => setMigrateConfirmOpen(true)}
+        onCancelPendingMigration={() => void handleCancelPendingMigration()}
+        onResetDataRoot={() => void handleResetDataRoot()}
+        onWalCheckpoint={() => void handleWalCheckpoint()}
+        onRequestCleanupRejected={() => setCleanupConfirmOpen(true)}
+      />
 
       <div className="settings-grid">
         <section className="settings-card" aria-labelledby="settings-app-info">
@@ -724,11 +715,6 @@ export function SettingsWorkspace({
       <DiagnosticsExecutionPanel key={`${projectId ?? "none"}:${initialTaskId ?? ""}`} projectId={projectId} initialTaskId={initialTaskId} onOpenRun={onOpenRun} onOpenAudit={onOpenAudit} />
       <p role="note">生成工作流由软件内置提供；节点、模型和连接问题可在本页检查。已有运行与任务诊断不受影响。</p>
 
-      <section className="settings-card" aria-label="本地工具登记说明">
-        <p>本地工具中心显示已登记的工具、实例、版本和最近健康记录；不会自动发现、安装、启动或连接工具。</p>
-        {onOpenToolHub && <button type="button" onClick={onOpenToolHub}>查看本地工具登记（高级）</button>}
-      </section>
-
       <section className="settings-card" aria-label="运行环境高级操作">
         <section className="settings-endpoint-form" aria-labelledby="settings-environment-profiles-title">
           <div className="settings-card-heading">
@@ -750,7 +736,7 @@ export function SettingsWorkspace({
                         <h4>{profile.name}</h4>
                         <p>
                           {profile.endpoint}
-                          {profile.authHeader ? " · 已配令牌" : ""}
+                          {profile.authConfigured || profile.authHeader ? " · 已配令牌" : ""}
                           {profile.allowSystemProxy ? " · 使用代理" : ""}
                         </p>
                       </div>
@@ -779,7 +765,36 @@ export function SettingsWorkspace({
           <div className="settings-endpoint-row">
             <input aria-label="环境名称" value={profileNameDraft} onChange={(event) => setProfileNameDraft(event.target.value)} maxLength={80} placeholder="环境名称，例如：云端 4090 / 本地 H3" disabled={profileSaving} />
             <input aria-label="环境 ComfyUI 地址" value={profileEndpointDraft} onChange={(event) => setProfileEndpointDraft(event.target.value)} placeholder="http://127.0.0.1:8188 或 https://gpu.example.com/comfy" spellCheck={false} disabled={profileSaving} />
-            <input aria-label="环境认证令牌（可选）" type="password" value={profileAuthDraft} onChange={(event) => setProfileAuthDraft(event.target.value)} placeholder="认证令牌（可选）" spellCheck={false} disabled={profileSaving} />
+            <input
+              aria-label="环境认证令牌（可选）"
+              type="password"
+              value={profileAuthDraft}
+              onChange={(event) => {
+                setProfileAuthDraft(event.target.value);
+                if (event.target.value.trim()) setProfileClearAuthDraft(false);
+              }}
+              placeholder={
+                editingProfileId && environmentProfiles.find((p) => p.id === editingProfileId)?.authConfigured && !profileClearAuthDraft
+                  ? "已保存令牌（留空不变，输入可覆盖）"
+                  : "认证令牌（可选）"
+              }
+              spellCheck={false}
+              disabled={profileSaving}
+            />
+            {editingProfileId && environmentProfiles.find((p) => p.id === editingProfileId)?.authConfigured && (
+              <label className="settings-inline-check">
+                <input
+                  type="checkbox"
+                  checked={profileClearAuthDraft}
+                  onChange={(event) => {
+                    setProfileClearAuthDraft(event.target.checked);
+                    if (event.target.checked) setProfileAuthDraft("");
+                  }}
+                  disabled={profileSaving}
+                />
+                清除令牌
+              </label>
+            )}
             <label className="settings-inline-check">
               <input type="checkbox" checked={profileProxyDraft} onChange={(event) => setProfileProxyDraft(event.target.checked)} disabled={profileSaving} />
               代理
@@ -842,60 +857,6 @@ export function SettingsWorkspace({
   );
 }
 
-function PreflightReportView({ report }: { report: ComfyPreflightReport }) {
-  const workflowSummary = report.workflowSummary;
-  return (
-    <div>
-      <p className="settings-notice" role="status">
-        <span className={`status-pill ${preflightStatusClass(report.status)}`}>{preflightStatusLabel(report.status)}</span>{" "}
-        {preflightStatusDescription(report.status)} · 检查于 {formatDateTime(report.checkedAt)}
-      </p>
-      <dl className="settings-list settings-comfy-summary">
-        <div><dt>环境</dt><dd>{report.endpoint}</dd></div>
-        <div><dt>ComfyUI</dt><dd>{report.comfyuiVersion ?? "--"}</dd></div>
-        <div><dt>解释器版本</dt><dd>{report.pythonVersion ?? "--"}</dd></div>
-        <div><dt>连接</dt><dd>{report.connection}</dd></div>
-        <div><dt>GPU</dt><dd>{report.gpu ?? "不可用"}</dd></div>
-        <div><dt>VRAM</dt><dd>{formatVram(report.vramFree, report.vramTotal)}</dd></div>
-        <div><dt>节点数量</dt><dd>{report.nodeCount ?? "--"}</dd></div>
-        <div><dt>活动任务</dt><dd>{report.activeTaskCount}</dd></div>
-        <div><dt>生产队列</dt><dd>{report.productionBusy ? "运行中" : "空闲"}</dd></div>
-        <div><dt>运行时</dt><dd>{report.runtimeBusy ? "忙碌" : "空闲"}</dd></div>
-        <div><dt>工作流</dt><dd>{workflowSummary.workflowReady} 可用 / {workflowSummary.workflowBlocked} 不可用 / {workflowSummary.workflowTotal} 总计</dd></div>
-      </dl>
-      {workflowSummary.items?.length ? (
-        <div className="settings-endpoint-form settings-preflight-workflows">
-          <h4>工作流明细</h4>
-          {workflowSummary.items.map((workflow) => (
-            <p key={`${workflow.name}-${workflow.version ?? ""}`} className={workflow.status === "READY" ? "settings-notice" : "settings-warning"}>
-              {workflow.name}{workflow.version ? ` · ${workflow.version}` : ""} · {workflow.status === "READY" ? "可用" : workflow.status === "DISABLED" ? "已禁用" : "不可用"}
-              {workflow.missingNodes?.length ? ` · 缺少：${workflow.missingNodes.join("、")}` : ""}
-              {workflow.reason ? ` · ${workflow.reason}` : ""}
-            </p>
-          ))}
-        </div>
-      ) : null}
-      <div className="settings-endpoint-form">
-        <h4>问题</h4>
-        {!report.issues.length && <p className="settings-notice">未发现阻塞问题。</p>}
-        {report.issues.map((issue, index) => (
-          <div className={issue.severity === "ERROR" ? "settings-warning" : issue.severity === "WARNING" ? "settings-warning" : "settings-notice"} key={`${issue.code}-${index}`}>
-            <strong>{issue.title}</strong>
-            <p>{issue.detail}</p>
-            {issue.missingNodes?.length ? <p>缺少：{issue.missingNodes.join("、")}</p> : null}
-            {issue.suggestedAction && <p>建议：{issue.suggestedAction}</p>}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function formatVram(free?: number | null, total?: number | null): string {
-  if (free == null && total == null) return "--";
-  return `${free == null ? "--" : formatFileSize(free)} 空闲 / ${total == null ? "--" : formatFileSize(total)} 总量`;
-}
-
 function newProfileId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `comfy-environment-${Date.now()}`;
 }
@@ -907,24 +868,6 @@ function normalizeEndpoint(endpoint: string | undefined): string {
   } catch {
     return endpoint.trim().replace(/\/+$/, "").toLowerCase();
   }
-}
-
-function preflightStatusClass(status: ComfyPreflightReport["status"]): string {
-  if (status === "READY") return "comfy-connected";
-  if (status === "WARNING") return "comfy-incompatible";
-  return "comfy-offline";
-}
-
-function preflightStatusLabel(status: ComfyPreflightReport["status"]): string {
-  if (status === "READY") return "通过 · 当前预检通过";
-  if (status === "WARNING") return "警告 · 存在警告";
-  return "已阻断 · 预检发现阻断问题";
-}
-
-function preflightStatusDescription(status: ComfyPreflightReport["status"]): string {
-  if (status === "READY") return "当前已知依赖可用";
-  if (status === "WARNING") return "预检有警告，请检查已知依赖";
-  return "请先处理预检发现的阻断问题";
 }
 
 function comfyStatusLabel(status: DiagnosticsSummary["comfyStatus"]): string {

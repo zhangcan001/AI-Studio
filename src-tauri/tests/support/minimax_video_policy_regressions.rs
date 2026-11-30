@@ -12,9 +12,6 @@ use ai_studio_lib::application::{
     },
     production_queue_service::{CreateProductionBatchItem, CreateProductionBatchRequest},
     shot_batch_service::{CreateShotBatchRequest, ShotBatchService},
-    workflow_benchmark_service::{
-        WorkflowBenchmarkCandidateRequest, WorkflowBenchmarkCreateRequest, WorkflowBenchmarkService,
-    },
     workflow_manifest::WorkflowManifest,
     workflow_registry_service::WorkflowRegistryService,
 };
@@ -22,11 +19,10 @@ use ai_studio_lib::compiler::{RecipeParser, WorkflowCompiler};
 use ai_studio_lib::domain::{CompileRequest, InputDefinition, SeedValue, WorkflowDocument};
 use ai_studio_lib::infrastructure::{
     database::{
-        SqlitePresetRepository, SqliteProjectWorkflowBindingRepository, SqliteShotRepository,
-        SqliteWorkflowBenchmarkRepository, SqliteWorkflowLibraryRepository,
-        SqliteWorkflowRecipeRuntimeStateRepository, SqliteWorkflowRegistryRepository,
-        SqliteWorkflowRuntimeArtifactRepository, SqliteWorkflowRuntimeRepository,
-        SqliteWorkflowRuntimeStateRepository,
+        SqliteProjectWorkflowBindingRepository, SqliteShotRepository,
+        SqliteWorkflowLibraryRepository, SqliteWorkflowRecipeRuntimeStateRepository,
+        SqliteWorkflowRegistryRepository, SqliteWorkflowRuntimeArtifactRepository,
+        SqliteWorkflowRuntimeRepository, SqliteWorkflowRuntimeStateRepository,
     },
     filesystem::FileSystemWorkflowPackageStore,
 };
@@ -675,62 +671,6 @@ async fn shot_and_preparation_direct_writes_benchmark_and_package_import_fail_be
         .await
         .unwrap_err();
     assert!(error.to_string().contains("MINIMAX_VIDEO_PRODUCT_REQUIRED"));
-    let benchmark = WorkflowBenchmarkService::new(
-        Arc::new(SqliteWorkflowBenchmarkRepository::new(f.pool.clone())),
-        Arc::new(SqliteGenerationDefinitionRepository::new(f.pool.clone())),
-        Arc::new(SqlitePresetRepository::new(f.pool.clone())),
-        f.services.queue.clone(),
-        Arc::new(SystemClock),
-    );
-    let error = benchmark
-        .create(WorkflowBenchmarkCreateRequest {
-            project_id: PROJECT_ID.into(),
-            name: "Rejected".into(),
-            media_type: "VIDEO".into(),
-            base_values: values(),
-            candidates: vec![
-                WorkflowBenchmarkCandidateRequest {
-                    workflow_version_id: WORKFLOW_VERSION_ID.into(),
-                    recipe_id: RECIPE_ID.into(),
-                    preset_id: None,
-                    label: None,
-                },
-                WorkflowBenchmarkCandidateRequest {
-                    workflow_version_id: f.pairs[0].0.clone(),
-                    recipe_id: f.pairs[0].1.clone(),
-                    preset_id: None,
-                    label: None,
-                },
-            ],
-            seed_mode: "FIXED".into(),
-            fixed_seed: Some(42),
-            repeat_count: 1,
-            auto_start: false,
-        })
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("MINIMAX_VIDEO_PRODUCT_REQUIRED"));
-    let package_root = f._owned.path().join("rejected-package");
-    write_package(&package_root, &png_bytes([4, 5, 6, 255])).await;
-    let (session, inspection) = f
-        .services
-        .package
-        .inspect_session(PROJECT_ID, package_root)
-        .await
-        .unwrap();
-    let assets_before = count(&f.pool, "assets").await;
-    let error = f
-        .services
-        .package
-        .create_batches(&session, &[inspection.items[0].id.clone()])
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("MINIMAX_VIDEO_PRODUCT_REQUIRED"));
-    assert_eq!(
-        count(&f.pool, "assets").await,
-        assets_before,
-        "rejected imports cannot create source Assets"
-    );
     assert_eq!(count(&f.pool, "production_batches").await, 1);
     assert_eq!(count(&f.pool, "tasks").await, 0);
     assert_eq!(f.comfy.submit_calls.load(Ordering::SeqCst), 0);

@@ -1,3 +1,5 @@
+import { emitToast } from "../../services/appEvents";
+import { requestConfirm } from "../../services/confirmDialog";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   admitProjectProduction,
@@ -305,7 +307,7 @@ function ScopedShotBulkConfigPanel({
       reportError("请输入要批量应用的提示词。清除来源标记请使用后端批量命令。" );
       return;
     }
-    if(confirmPromptOverwrite && !window.confirm(`将覆盖所选 ${selectedCount} 个镜头的视频提示词；不修改旧批次，也不启动生成。是否应用？`))return;
+    if(confirmPromptOverwrite && !(await requestConfirm({ title: "应用批量提示词", message: `将覆盖所选 ${selectedCount} 个镜头的视频提示词；不修改旧批次，也不启动生成。是否应用？`, confirmLabel: "确认应用" })))return;
     await runAction(
       "prompt",
       async (shotIds) => { await onBulkPrompt(stage, shotIds, promptText); setPromptText(""); },
@@ -350,7 +352,7 @@ function ScopedShotBulkConfigPanel({
         const noticeText = `${stageLabel(nextStage)}已准备 ${result.createdCount} 个镜头；不会启动 GPU，请前往生产队列明确启动。`;
         reportNotice(noticeText);
         if (result.createdCount > 0) {
-          window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `已准备 ${result.createdCount} 个镜头，可在生产队列启动`, tone: "success" } }));
+          emitToast(`已准备 ${result.createdCount} 个镜头，可在生产队列启动`, "success");
         }
       },
       `${stageLabel(nextStage)}准备操作已完成；批次仍为待启动状态。`,

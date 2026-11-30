@@ -1,3 +1,4 @@
+import { emitToast } from "../../services/appEvents";
 import { FormEvent, useEffect, useState } from "react";
 import {
   createProject,
@@ -149,7 +150,7 @@ export function ProjectWorkspace({ projects, activeProjectId, catalog, onOpen, o
       if (exported) {
         const msg = `项目归档已保存：${exported.fileName}（${exported.entries} 个文件）`;
         setBackupNotice(msg);
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: msg, tone: "success" } }));
+        emitToast(msg, "success");
       }
     } catch (backupError: unknown) {
       setError(toUserMessage(backupError));
@@ -188,7 +189,7 @@ export function ProjectWorkspace({ projects, activeProjectId, catalog, onOpen, o
       setBackupPreview(undefined);
       setRestoreReport(restored);
       setBackupNotice(`项目已恢复：${restored.name}`);
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `项目已恢复：${restored.name}`, tone: "success" } }));
+      emitToast(`项目已恢复：${restored.name}`, "success");
       onProjectRestored(restored);
     } catch (backupError: unknown) {
       setBackupPreview(undefined);

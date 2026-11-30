@@ -976,6 +976,7 @@ fn shots_mentioning(body: &str, label: &str) -> Vec<String> {
     found
 }
 
+#[cfg(test)]
 fn compile_entity_prompt_with_usage(
     prompt: &str,
     project_id: &str,
@@ -1410,7 +1411,6 @@ pub(crate) fn reject_ungeneratable_combination(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{media_values, reject_ungeneratable_combination};
-    use crate::application::generation_input_preparer::GenerationInputValue;
     use crate::application::ports::ShotVideoInputAsset;
     use crate::domain::{AssetId, InputDefinition, Recipe};
     use std::collections::BTreeMap;

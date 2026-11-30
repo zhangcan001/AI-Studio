@@ -181,11 +181,11 @@ async fn complete_migration_at(current: &Path, pointer: &Path) -> Result<PathBuf
     let staging = request
         .target
         .parent()
-        .unwrap()
+        .ok_or_else(|| AppError::filesystem("目标迁移目录路径无效"))?
         .join(format!(".ai-studio-migration-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging).map_err(|e| AppError::filesystem(e.to_string()))?;
     let _owned_staging = OwnedMigrationStaging(staging.clone());
-    for name in ["projects", "workflow_library", "config"] {
+    for name in ["projects", "workflow_library", "config", "backups"] {
         let source = current.join(name);
         if source.exists() {
             copy_migration_directory(&source, &staging.join(name))?;
@@ -239,6 +239,16 @@ fn copy_migration_directory(source: &Path, target: &Path) -> Result<(), AppError
         } else if kind.is_file() {
             fs::copy(entry.path(), target.join(entry.file_name()))
                 .map_err(|e| AppError::filesystem(e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn cancel_pending_data_root_migration() -> Result<(), AppError> {
+    if let Some(pending) = migration_pointer() {
+        if pending.exists() {
+            fs::remove_file(&pending)
+                .map_err(|error| AppError::filesystem(format!("取消待迁移任务失败：{error}")))?;
         }
     }
     Ok(())

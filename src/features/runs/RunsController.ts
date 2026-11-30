@@ -1,3 +1,5 @@
+import { emitToast } from "../../services/appEvents";
+import { requestConfirm } from "../../services/confirmDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppRoute } from "../../app/routes/types";
 import { productClient } from "../../product/client";
@@ -8,9 +10,6 @@ import type { ProductRun, RunInput, RunList, RunResult } from "../../product/typ
 import { useStudioStore } from "../../stores/studioStore";
 import { filterFor, type RunsRoute } from "./runsModel";
 export interface RunsProps { route: RunsRoute; navigate: (route: AppRoute) => unknown }
-function emitToast(message: string, tone: "info" | "success" | "warning" | "error" = "info") {
-  window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message, tone } }));
-}
 export function useRunsController({ route, navigate }: RunsProps) {
   const [list, setList] = useState<RunList>();
   const [detail, setDetail] = useState<ProductRun>();
@@ -104,10 +103,10 @@ export function useRunsController({ route, navigate }: RunsProps) {
   }
   const action = (kind: "START" | "PAUSE" | "CANCEL" | "RETRY") => mutate(async () => {
     if (!detail?.availableActions.includes(kind)) return;
-    if (kind === "CANCEL" && detail.status === "RUNNING" && !window.confirm("确定取消这个运行吗？正在生成的视频会被中断，未开始的镜头不会再生成；已生成的视频和素材会保留。")) return;
+    if (kind === "CANCEL" && detail.status === "RUNNING" && !(await requestConfirm({ title: "取消运行", message: "确定取消这个运行吗？正在生成的视频会被中断，未开始的镜头不会再生成；已生成的视频和素材会保留。", confirmLabel: "取消运行", tone: "danger" }))) return;
     if (kind === "RETRY") {
       const confirm = runRecoveryPresentation(detail).retry?.confirm;
-      if (confirm && !window.confirm(confirm)) return;
+      if (confirm && !(await requestConfirm({ title: "重试失败项", message: confirm, confirmLabel: "确认重试" }))) return;
       const prepared = await productClient.run.retry(route.projectId, { ref: detail.ref, selectedItemIds: detail.recoverability.retryItemIds });
       emitToast("已将可恢复失败项重新放入队列", "success");
       if (mounted.current && scope === liveScope.current && prepared.projectId === route.projectId
@@ -123,7 +122,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
   });
   const remove = () => mutate(async () => {
     if (!detail || !["SUCCEEDED", "FAILED", "PARTIAL", "CANCELLED"].includes(detail.status) || detail.ref.source === "production-run") return;
-    if (!window.confirm("确定删除这条运行记录吗？已生成的视频和素材会保留。")) return;
+    if (!(await requestConfirm({ title: "删除运行记录", message: "确定删除这条运行记录吗？已生成的视频和素材会保留。", confirmLabel: "确认删除", tone: "danger" }))) return;
     await productClient.run.delete(route.projectId, detail.ref);
     emitToast("已删除运行记录", "info");
     if (mounted.current && scope === liveScope.current) navigate({ ...route, run: undefined });
@@ -147,7 +146,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
       : scopeRun.status === "PAUSED"
         ? `将按原快照重新准备失败项并恢复启动${isParentBatch ? "所属批次" : "当前批次"}（批次内如有其他待执行项也会继续派发），已完成结果会保留。确定重试并立即启动？`
         : "将按原快照重新准备失败项并立即启动生产队列，已完成结果会保留。确定重试并立即启动？";
-    if (!window.confirm(msg)) return;
+    if (!(await requestConfirm({ title: "重试并启动", message: msg, confirmLabel: "重试并启动" }))) return;
     const prepared = await productClient.run.retry(route.projectId, { ref: detail.ref, selectedItemIds: detail.recoverability.retryItemIds });
     if (!mounted.current || scope !== liveScope.current || prepared.projectId !== route.projectId) return;
     if (prepared.ref.source !== detail.ref.source || prepared.ref.id !== detail.ref.id) {
@@ -163,7 +162,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
       || !detail.recoverability.retryItemIds.includes(input.itemId)
       || !detail.detail?.inputs.some(item => item.itemId === input.itemId && item.taskId === input.taskId)) return;
     const confirm = runRecoveryPresentation(detail).retry?.confirm;
-    if (confirm && !window.confirm(confirm)) return;
+    if (confirm && !(await requestConfirm({ title: "重试镜头", message: confirm, confirmLabel: "确认重试" }))) return;
     await productClient.run.retry(route.projectId, { ref: detail.ref, selectedItemIds: [input.itemId] });
     emitToast("已将该镜头重新放入待启动队列", "success");
   });
@@ -179,7 +178,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
       : detail.status === "PAUSED"
         ? "将准备此镜头的原快照重试并恢复启动当前队列批次（批次内如有其他待执行项也会继续派发），已完成结果保持不变。确定继续？"
         : "将准备此镜头的原快照重试并立即启动当前队列批次，已完成结果保持不变。确定继续？";
-    if (!window.confirm(confirmMessage)) return;
+    if (!(await requestConfirm({ title: "重试并启动批次", message: confirmMessage, confirmLabel: "确定继续" }))) return;
     const prepared = await productClient.run.retry(route.projectId, { ref: detail.ref, selectedItemIds: [input.itemId] });
     if (!mounted.current || scope !== liveScope.current || prepared.projectId !== route.projectId) return;
     await productClient.run.start(route.projectId, prepared.ref);
@@ -267,7 +266,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
     });
   };
   const reopenReview = (result: RunResult) => mutate(async () => {
-    if (!detail || result.reviewRevision === null || !window.confirm("重新打开审核？原审核记录保留。")) return;
+    if (!detail || result.reviewRevision === null || !(await requestConfirm({ title: "重新打开审核", message: "重新打开审核？原审核记录保留。", confirmLabel: "重新审核" }))) return;
     await productClient.run.resultReviewReset(route.projectId, detail.ref, result.assetId, result.reviewRevision);
     emitToast("已重新打开审核", "info");
   });

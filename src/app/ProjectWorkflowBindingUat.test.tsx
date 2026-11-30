@@ -58,15 +58,20 @@ vi.mock("./v3/ProjectOverviewPage", () => ({
   ),
 }));
 vi.mock("../features/projects/ProjectWorkspace", () => ({ ProjectWorkspace: () => null }));
-vi.mock("../features/assets/AssetWorkspace", () => ({ AssetWorkspace: () => null }));
-vi.mock("../features/assets/AssetVideoBatchWorkspace", () => ({ AssetVideoBatchWorkspace: () => null }));
 vi.mock("../features/tasks/TaskHistory", () => ({ TaskHistory: () => null }));
 vi.mock("../features/create/CreatePage", () => ({
   CreatePage: ({ route }: { route: Extract<import("./routes/types").AppRoute, { kind: "create" }> }) => (
     <output data-testid="shot-workspace-target">{route.projectId}:{route.shotId ?? "none"}:creation</output>
   ),
 }));
-vi.mock("../features/settings/SettingsWorkspace", () => ({ SettingsWorkspace: () => null }));
+vi.mock("../features/settings/SettingsWorkspace", () => ({
+  SettingsWorkspace: ({ projectId }: { projectId?: string }) => (
+    <section>
+      <h2>运行环境设置</h2>
+      <output data-testid="settings-project-id">{projectId ?? "none"}</output>
+    </section>
+  ),
+}));
 
 const project = {
   id: "project-1",
@@ -98,7 +103,7 @@ function recipe(outputTypes?: Array<"image" | "video">): RecipeViewModel {
 async function openWorkflowAction() {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "工作流" }));
-  await screen.findByRole("heading", { name: "工作流导入与编辑已停用" });
+  await screen.findByRole("heading", { name: "运行环境设置" });
 }
 
 function prepareApp(catalog: RecipeViewModel[], hasProject = true, projectList = hasProject ? [project] : []) {
@@ -152,12 +157,12 @@ describe("Retired workflow route real-page UAT", () => {
     expect(mocks.upsertProjectWorkflowBinding).not.toHaveBeenCalled();
     expect(mocks.removeProjectWorkflowBinding).not.toHaveBeenCalled();
     expect(mocks.listGenerationCatalog).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "选择项目生成器" })).toBeTruthy();
+    expect(screen.getByTestId("settings-project-id").textContent).toBe("project-1");
   });
   it("an absent active project has navigation only and cannot mutate bindings", async () => {
     prepareApp([], false);
     await openWorkflowAction();
-    expect(screen.getByRole("button", { name: "选择项目" })).toBeTruthy();
+    expect(screen.getByTestId("settings-project-id").textContent).toBe("none");
     expect(mocks.getProjectWorkflowConfig).not.toHaveBeenCalled();
     expect(mocks.upsertProjectWorkflowBinding).not.toHaveBeenCalled();
   });

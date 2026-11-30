@@ -396,9 +396,7 @@ impl AssetImportService {
         }
         if file_size == 0
             || !(if audio {
-                crate::application::production_package_inspector::valid_audio_signature(
-                    extension, &signature,
-                )
+                valid_audio_signature(extension, &signature)
             } else {
                 valid_video_signature(extension, &signature)
             })
@@ -595,7 +593,7 @@ fn validate_audio_output(
         "m4a" => "m4a",
         _ => return Err(invalid_image("unsupported generated audio format")),
     };
-    let mime = crate::application::production_package_inspector::audio_mime(ext);
+    let mime = audio_mime(ext);
     if let Some(actual) = content_type.map(|s| s.split(';').next().unwrap_or(s).trim()) {
         if actual != mime
             && actual != "application/octet-stream"
@@ -607,6 +605,32 @@ fn validate_audio_output(
         }
     }
     Ok((ext, mime))
+}
+
+fn valid_audio_signature(extension: &str, bytes: &[u8]) -> bool {
+    match extension {
+        "wav" => bytes.get(0..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
+        "flac" => bytes.starts_with(b"fLaC"),
+        "mp3" => {
+            bytes.starts_with(b"ID3")
+                || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
+        }
+        "ogg" | "opus" => bytes.starts_with(b"OggS"),
+        "m4a" => bytes.get(4..8) == Some(b"ftyp"),
+        _ => false,
+    }
+}
+
+fn audio_mime(extension: &str) -> &'static str {
+    match extension {
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "opus" => "audio/opus",
+        "m4a" => "audio/mp4",
+        _ => "application/octet-stream",
+    }
 }
 
 fn valid_video_signature(extension: &str, bytes: &[u8]) -> bool {
@@ -1172,17 +1196,7 @@ mod pr_e_audio_validation_tests {
         );
         assert!(validate_audio_output("sound.wav", Some("video/mp4")).is_err());
         assert!(validate_audio_output("sound.exe", Some("audio/wav")).is_err());
-        assert!(
-            crate::application::production_package_inspector::valid_audio_signature(
-                "wav",
-                b"RIFF0000WAVEdata"
-            )
-        );
-        assert!(
-            !crate::application::production_package_inspector::valid_audio_signature(
-                "wav",
-                b"not an audio file"
-            )
-        );
+        assert!(valid_audio_signature("wav", b"RIFF0000WAVEdata"));
+        assert!(!valid_audio_signature("wav", b"not an audio file"));
     }
 }

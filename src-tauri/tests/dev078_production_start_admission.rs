@@ -36,11 +36,9 @@ fn production_queue_start_delegates_to_runtime_admission_service() {
 
 #[test]
 fn formal_backend_start_call_sites_do_not_bypass_runtime_admission() {
-    for (relative_path, requires_start_facade) in [
-        ("src/application/h3_local_import_service.rs", true),
-        ("src/application/production_orchestrator_service.rs", true),
-        ("src/application/workflow_benchmark_service.rs", true),
-    ] {
+    for (relative_path, requires_start_facade) in
+        [("src/application/production_orchestrator_service.rs", true)]
+    {
         let source = fs::read_to_string(Path::new(ROOT).join(relative_path))
             .expect("formal production service source should be readable");
         let normalized = source.split_whitespace().collect::<Vec<_>>().join(" ");

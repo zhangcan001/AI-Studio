@@ -554,7 +554,11 @@ fn dev041_existing_runtime_has_no_parallel_episode_queue_or_gpu_path() {
         );
     }
 
-    let lib = read_repo("src-tauri/src/lib.rs");
+    let lib = format!(
+        "{}\n{}",
+        read_repo("src-tauri/src/lib.rs"),
+        read_repo("src-tauri/src/composition/wiring.rs")
+    );
     assert_eq!(lib.matches("ProductionQueueService::new").count(), 1);
     assert!(!lib.contains("EpisodeQueue"));
     assert!(!lib.contains("EpisodeExecutor"));
@@ -563,12 +567,18 @@ fn dev041_existing_runtime_has_no_parallel_episode_queue_or_gpu_path() {
 #[test]
 fn dev041_episode_implementation_contract_gate() {
     let service = read_repo("src-tauri/src/application/episode_production_service.rs");
-    let panel = read_repo("src/features/shots/EpisodeProductionPanel.tsx");
+    let panel = read_repo("src/features/shots/ShotBulkConfigPanel.tsx");
     assert!(service.contains("ProductionStructureService"));
     assert!(service.contains("SceneProductionService"));
     assert!(service.contains("production_queue_start") || !service.contains("start_all"));
     assert!(panel.contains("allowPartial"));
     assert!(panel.contains("生产队列"));
+    assert!(
+        !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/features/shots/EpisodeProductionPanel.tsx")
+            .exists(),
+        "retired EpisodeProductionPanel.tsx should stay removed"
+    );
     for forbidden in [
         "EpisodeQueue",
         "EpisodeExecutor",

@@ -1,3 +1,4 @@
+import { emitToast } from "../../services/appEvents";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { shotDurationIssue, shotDurationMax } from "../../product/shotDuration";
 import type { RecipeField } from "../../types/generation";
@@ -12,7 +13,9 @@ import { ReadinessStatus } from "./CreateResults";
 import { useStudioStore } from "../../stores/studioStore";
 import { productClient } from "../../product/client";
 import type { StoryEntity } from "../../types/storyEntity";
-import { STORY_ENTITIES_CHANGED, entityAvatarAssetId } from "../../types/storyEntity";
+import { entityAvatarAssetId } from "../../types/storyEntity";
+import { onStoryEntitiesChanged } from "../../services/appEvents";
+import { withConfirm } from "../../services/confirmDialog";
 import { explicitEntityMentions, parseShotPrompt, resolvePromptSettings } from "./shotPromptParser";
 
 type Kind = "image" | "video" | "audio";
@@ -135,8 +138,9 @@ export function CreateComposer({ controller: c }: { controller: CreateController
   // All project entities (not only bound ones); refetched when the Library saves one or the window regains focus.
   useEffect(() => {
     const bump = () => setEntityRev(v => v + 1);
-    window.addEventListener(STORY_ENTITIES_CHANGED, bump); window.addEventListener("focus", bump);
-    return () => { window.removeEventListener(STORY_ENTITIES_CHANGED, bump); window.removeEventListener("focus", bump); };
+    const offEntities = onStoryEntitiesChanged(bump);
+    window.addEventListener("focus", bump);
+    return () => { offEntities(); window.removeEventListener("focus", bump); };
   }, []);
   useEffect(() => {
     const list = productClient.storyEntities?.list;
@@ -451,8 +455,18 @@ export function CreateComposer({ controller: c }: { controller: CreateController
                   return;
                 }
               }
-              if (kind === "video" && payload.sourceOrigin === "generated" && typeof window !== "undefined"
-                && !window.confirm("生成视频仅可作为视频参考绑定（不会抽帧作为首帧）。确定将其添加到当前参考视频槽？")) {
+              if (kind === "video" && payload.sourceOrigin === "generated") {
+                withConfirm(
+                  {
+                    title: "添加生成视频参考",
+                    message: "生成视频仅可作为视频参考绑定（不会抽帧作为首帧）。确定将其添加到当前参考视频槽？",
+                    confirmLabel: "确定添加",
+                  },
+                  () => {
+                    if (plural(field)) { if (capacity(field, ids)) add(field, payload.assetId!); }
+                    else setField(field, [payload.assetId!]);
+                  },
+                );
                 return;
               }
               if (plural(field)) { if (capacity(field, ids)) add(field, payload.assetId); }
@@ -488,7 +502,7 @@ export function CreateComposer({ controller: c }: { controller: CreateController
           else if (e.key === "Escape") { setPicker(null); setEntityPicker(false); }
         }}
         onPaste={e => { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); const sel = window.getSelection(); if (sel?.rangeCount) { const r = sel.getRangeAt(0); r.deleteContents(); const node = document.createTextNode(text); r.insertNode(node); r.setStartAfter(node); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); } emit(); }} />
-      <span className="composer-count">{prompt.length} 字{prompt.trim().length > 0 && <button type="button" className="composer-copy-btn" onClick={() => { void Promise.resolve().then(() => navigator.clipboard.writeText(prompt)).then(() => { setRecognitionNote("提示词已复制"); window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "提示词已复制", tone: "success" } })); }); }}>复制提示词</button>}</span>
+      <span className="composer-count">{prompt.length} 字{prompt.trim().length > 0 && <button type="button" className="composer-copy-btn" onClick={() => { void Promise.resolve().then(() => navigator.clipboard.writeText(prompt)).then(() => { setRecognitionNote("提示词已复制"); emitToast("提示词已复制", "success"); }); }}>复制提示词</button>}</span>
     </div>}
     {promptWarnings.length > 0 && <p role="status" aria-label="提示词识别提示">{promptWarnings.join(" ")}</p>}
     {recognitionNote && <p role="status">{recognitionNote}</p>}

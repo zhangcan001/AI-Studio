@@ -8,6 +8,7 @@ import { productClient } from "../../product/client";
 import type { ShotView } from "../../types/shot";
 import { normalizeProductError } from "../../product/errors";
 import { ShotBulkConfigPanel } from "./ShotBulkConfigPanel";
+import { requestConfirm, withConfirm } from "../../services/confirmDialog";
 type Props={projectId:string;onClose:()=>void;onQueue:(id?:string)=>void;onShot:(id:string)=>void};
 export function StoryboardBatchDialog(props:Props){return <ScopedStoryboardBatchDialog key={props.projectId} {...props}/>;}
 function ScopedStoryboardBatchDialog({projectId,onClose,onQueue,onShot}:Props) {
@@ -18,7 +19,7 @@ function ScopedStoryboardBatchDialog({projectId,onClose,onQueue,onShot}:Props) {
   const generator=generators.find(g=>g.selectionRef===selection&&g.availability);
   const durationField=generator?.fields.find(f=>f.key==="duration_seconds"&&(f.type==="integer"||f.type==="number"));
   const dirty=useRef(false);const reportDirty=useCallback((next:boolean)=>{dirty.current=next;},[]);
-  const leave=(fn:()=>void)=>{if(!busy&&(!(dirty.current||selection)||window.confirm("批量提示词或参数尚未应用，确定放弃并离开？")))fn();};
+  const leave=(fn:()=>void)=>{if(busy)return;if(!(dirty.current||selection)){fn();return;}withConfirm({ title: "放弃批量配置", message: "批量提示词或参数尚未应用，确定放弃并离开？", confirmLabel: "放弃并离开", tone: "danger" },fn);};
   const [shots,setShots]=useState<ShotView[]>(),[error,setError]=useState<string>();
   const mounted=useRef(true),loading=useRef(0);
   const reload=async()=>{const token=++loading.current;try{const next=await productClient.creation.shotsList(projectId);if(mounted.current&&token===loading.current){setShots(next.filter(s=>s.projectId===projectId));setError(undefined);}}catch(cause){if(mounted.current&&token===loading.current)setError(normalizeProductError(cause).message);}};
@@ -35,7 +36,7 @@ function ScopedStoryboardBatchDialog({projectId,onClose,onQueue,onShot}:Props) {
     }
     if(generator.resolutionPresets?.length&&!preset){setError("请选择分辨率。");throw new Error("INVALID_INPUT");}
     if(preset){values.width={type:"integer",value:preset.width};values.height={type:"integer",value:preset.height};}
-    if(!window.confirm(`将覆盖所选 ${shotIds.length} 个镜头的生成器及标量参数；已有自定义种子会被所选生成器的默认种子覆盖。保留各 Recipe 的媒体输入、提示词和旧批次。不会启动生成。是否应用？`))return false;
+    if(!(await requestConfirm({ title: "应用批量配置", message: `将覆盖所选 ${shotIds.length} 个镜头的生成器及标量参数；已有自定义种子会被所选生成器的默认种子覆盖。保留各 Recipe 的媒体输入、提示词和旧批次。不会启动生成。是否应用？`, confirmLabel: "确认应用" })))return false;
     await productClient.creation.shotsConfigure(projectId,{shotIds,selectionRef:generator.selectionRef,values});
     setSelection("");setError(undefined);
   };

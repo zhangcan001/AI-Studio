@@ -792,8 +792,8 @@ fn dev042_architecture_audit_keeps_series_and_runbook_out_of_the_production_run_
         }
     }
 
-    let production_run_panel = read_repo("src/features/production/ProductionRunPanel.tsx");
-    assert!(production_run_panel.contains("ProductionRunPanel"));
+    let runs_page = read_repo("src/features/runs/RunsPage.tsx");
+    assert!(runs_page.contains("RunsPage"));
     for forbidden in [
         "SeriesProductionPanel",
         "ProductionBatchRunbookPanel",
@@ -803,10 +803,16 @@ fn dev042_architecture_audit_keeps_series_and_runbook_out_of_the_production_run_
         "Scheduler",
     ] {
         assert!(
-            !production_run_panel.contains(forbidden),
-            "ProductionRunPanel must remain independent: {forbidden}"
+            !runs_page.contains(forbidden),
+            "RunsPage must remain independent: {forbidden}"
         );
     }
+    assert!(
+        !Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/features/production/ProductionRunPanel.tsx")
+            .exists(),
+        "retired ProductionRunPanel.tsx should stay removed"
+    );
 
     let queue_command = read_repo("src-tauri/src/commands/production_queue.rs");
     assert!(queue_command.contains("pub async fn production_queue_start"));

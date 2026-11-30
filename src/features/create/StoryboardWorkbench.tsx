@@ -1,3 +1,4 @@
+import { emitToast } from "../../services/appEvents";
 import { ShotReviewDialog } from "./ShotReviewDialog";
 import { ShotEntityChips } from "./ShotEntityChips";
 import { STORYBOARD_FILTERS, StoryboardShotRows } from "./StoryboardShotRows";
@@ -13,7 +14,8 @@ import { CreatePage } from "./CreatePage";
 import type { CreateProps } from "./CreateController";
 import { storyboardDraftKeys, useStudioStore } from "../../stores/studioStore";
 import { useProjectSessionState } from "../../hooks/useProjectSessionState";
-import { STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
+import { onStoryEntitiesChanged } from "../../services/appEvents";
+import { confirmAction, requestConfirm } from "../../services/confirmDialog";
 import type { CreationShotSummary, ProductRun } from "../../product/types";
 
 /** Bounded per-shot reads keep the workbench responsive on large projects. */
@@ -216,17 +218,14 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
     return () => window.clearInterval(timer);
   }, [anyGenerating, queueActive, statusUncertain, hasRunReadErrors, load]);
   useEffect(() => {
-    const onEntitiesChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
-      if (detail?.projectId && detail.projectId !== projectId) return;
+    return onStoryEntitiesChanged((detail) => {
+      if (detail.projectId && detail.projectId !== projectId) return;
       if (inFlight.current) {
         pendingRefresh.current = true;
         return;
       }
       void load(true, false);
-    };
-    window.addEventListener(STORY_ENTITIES_CHANGED, onEntitiesChanged);
-    return () => window.removeEventListener(STORY_ENTITIES_CHANGED, onEntitiesChanged);
+    });
   }, [projectId, load]);
 
   const allItems=overview?.projectId===projectId?overview.items:items??[];
@@ -273,7 +272,10 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
   const openShot = async (shotId: string) => {
     const store=useStudioStore.getState(),keys=storyboardDraftKeys(store,projectId,shotId);
     const drafts=keys.map(key=>({key,prompt:store.storyboardPrompts[key],fields:store.storyboardFields[key]}));
-    if(keys.length&&!window.confirm("此镜头有未保存的分镜草稿。请取消并先在分镜行保存；确定则放弃此镜头各生成器的分镜草稿，进入已保存的设置与生成。不会自动生成。"))return false;
+    if (keys.length) {
+      const decision = confirmAction({ title: "未保存的分镜草稿", message: "此镜头有未保存的分镜草稿。请取消并先在分镜行保存；确定则放弃此镜头各生成器的分镜草稿，进入已保存的设置与生成。不会自动生成。", confirmLabel: "放弃并进入", tone: "danger" });
+      if (!(decision instanceof Promise ? await decision : decision)) return false;
+    }
     // The sidebar replaces CreatePage's selector, so it must also assign the
     // explicit destination of a mixed-batch reuse intent before navigation.
     const intent=store.pendingRunIntent;
@@ -310,7 +312,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
     // Use the existing explicit-discard convention before approving that reuse.
     if (next.kind === "create" && next.projectId === projectId && next.shotId === route.shotId && next.stage === route.stage
       && intent?.target?.approved === false && store.draftDirty
-      && !window.confirm("当前镜头有未保存的草稿。用历史运行输入替换该草稿？此操作不会启动生成。")) return false;
+      && !(await requestConfirm({ title: "替换未保存草稿", message: "当前镜头有未保存的草稿。用历史运行输入替换该草稿？此操作不会启动生成。", confirmLabel: "替换草稿" }))) return false;
     // All scope changes still go through the application's existing draft guard.
     const result = await navigate(next);
     if (result !== false && mounted.current && scope.current === projectId) setRunRoute(undefined);
@@ -325,7 +327,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
       catch (cause) {
         const error = normalizeProductError(cause), ids = error.details.rejectedAssetIds;
         if (error.code !== "EXPORT_REJECTED_CONFIRMATION_REQUIRED" || !ids?.length) throw cause;
-        if (!mounted.current || scope.current !== projectId || !window.confirm(`全项目已选用视频中有 ${ids.length} 个已退回候选。选用不等于审核通过。仍要将这些视频包含在交付导出中吗？`)) return;
+        if (!mounted.current || scope.current !== projectId || !(await requestConfirm({ title: "包含已退回候选", message: `全项目已选用视频中有 ${ids.length} 个已退回候选。选用不等于审核通过。仍要将这些视频包含在交付导出中吗？`, confirmLabel: "继续导出" }))) return;
         result = extraOpts ? await productClient.creation.exportSelected(projectId,openExport,ids,extraOpts) : await productClient.creation.exportSelected(projectId,openExport,ids);
       }
       if(mounted.current&&scope.current===projectId&&result)setDelivery(result);
@@ -345,7 +347,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
     const nextPage=Math.floor(position/STORYBOARD_MAX_DETAIL_SHOTS);
     const notice = `${message}：第 ${position+1} 镜，第 ${nextPage+1} 页。若被筛选隐藏，请清除筛选查看。`;
     pendingScroll.current=id;setFocusId(id);setSelectedId(id);setOrderNotice(notice);
-    window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `${message}（第 ${position + 1} 镜）`, tone: "success" } }));
+    emitToast(`${message}（第 ${position + 1} 镜）`, "success");
     if(nextPage!==page)setPage(nextPage);else void load();
   };
   const moveShot = async (id: string, delta: -1 | 1) => {
@@ -446,7 +448,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
         </details>
       </div>
     </header>
-    {delivery && <section aria-label="导出回执" className="storyboard-export-receipt"><div className="storyboard-export-receipt-head"><p role="status">已导出 {delivery.exported} 项，失败 {delivery.failed} 项。目录：{delivery.directory}</p><div className="storyboard-export-receipt-actions"><button type="button" onClick={()=>{void Promise.resolve().then(()=>navigator.clipboard.writeText(delivery.directory)).then(()=>{setCopyNotice("导出路径已复制。");window.dispatchEvent(new CustomEvent("ai-studio:toast",{detail:{message:"导出路径已复制",tone:"success"}}));},()=>setCopyNotice("复制失败，可手动选择目录文本复制。"));}}>复制导出路径</button><button type="button" className="banner-dismiss-btn" aria-label="关闭导出回执" title="关闭" onClick={() => { setDelivery(undefined); setCopyNotice(undefined); }}>×</button></div></div>{delivery.mergedVideo&&<p role="status">已拼接完整样片：{delivery.mergedVideo}</p>}{delivery.mergedError&&<p role="alert">{delivery.mergedError}</p>}{(delivery.edlFile||delivery.fcpxmlFile)&&<p role="status">已同步生成剪辑时间线：{[delivery.edlFile,delivery.fcpxmlFile].filter(Boolean).join(" / ")}（支持 Premiere / DaVinci / FCP 导入）</p>}{copyNotice&&<p role="status">{copyNotice}</p>}{delivery.timelineError&&<p role="alert">{delivery.timelineError}</p>}{delivery.manifestError&&<p role="alert">{delivery.manifestError}</p>}{delivery.openError&&<p role="alert">{delivery.openError}</p>}<ul>{delivery.entries?.filter(e=>e.error).map(e=><li key={e.shotId}>第 {e.ordinal+1} 镜 · {e.shotName}：{e.error}</li>)}</ul><small>export-manifest.json 保留镜头、素材和文件名对应关系，不包含绝对源路径。</small></section>}
+    {delivery && <section aria-label="导出回执" className="storyboard-export-receipt"><div className="storyboard-export-receipt-head"><p role="status">已导出 {delivery.exported} 项，失败 {delivery.failed} 项。目录：{delivery.directory}</p><div className="storyboard-export-receipt-actions"><button type="button" onClick={()=>{void Promise.resolve().then(()=>navigator.clipboard.writeText(delivery.directory)).then(()=>{setCopyNotice("导出路径已复制。");emitToast("导出路径已复制", "success");},()=>setCopyNotice("复制失败，可手动选择目录文本复制。"));}}>复制导出路径</button><button type="button" className="banner-dismiss-btn" aria-label="关闭导出回执" title="关闭" onClick={() => { setDelivery(undefined); setCopyNotice(undefined); }}>×</button></div></div>{delivery.mergedVideo&&<p role="status">已拼接完整样片：{delivery.mergedVideo}</p>}{delivery.mergedError&&<p role="alert">{delivery.mergedError}</p>}{(delivery.edlFile||delivery.fcpxmlFile)&&<p role="status">已同步生成剪辑时间线：{[delivery.edlFile,delivery.fcpxmlFile].filter(Boolean).join(" / ")}（支持 Premiere / DaVinci / FCP 导入）</p>}{copyNotice&&<p role="status">{copyNotice}</p>}{delivery.timelineError&&<p role="alert">{delivery.timelineError}</p>}{delivery.manifestError&&<p role="alert">{delivery.manifestError}</p>}{delivery.openError&&<p role="alert">{delivery.openError}</p>}<ul>{delivery.entries?.filter(e=>e.error).map(e=><li key={e.shotId}>第 {e.ordinal+1} 镜 · {e.shotName}：{e.error}</li>)}</ul><small>export-manifest.json 保留镜头、素材和文件名对应关系，不包含绝对源路径。</small></section>}
     {orderError && <p role="alert">{orderError}</p>}{orderNotice&&<p role="status">{orderNotice}</p>}
     {error && <p role="alert" className="storyboard-error">{error}</p>}
     {editing ? <div className="storyboard-editing-body">
@@ -563,7 +565,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
       return truncated>0?"本页后面没有待审核候选；可关闭窗口，翻到下一页继续。":"已到本页末尾，后面没有待审核候选。不会循环跳回，也不会自动选用或审核。";
     }} />}
     {batchOpen && renderBatch?.({projectId,onClose:()=>setBatchOpen(false),onQueue:id=>{setBatchOpen(false);setRunRoute({kind:"runs",projectId,run:id?{source:"queue-batch",id}:undefined});},onShot:id=>{void Promise.resolve(openShot(id)).then(ok=>{if(ok!==false&&mounted.current&&scope.current===projectId)setBatchOpen(false);});}})}
-    {folderImportOpen && renderFolderImport?.({projectId,initialTab:"folder",onImported:()=>load(),onCancel:()=>setFolderImportOpen(false),onOpenBatch:()=>{setFolderImportOpen(false);setBatchOpen(true);},onOpenShot:async(id)=>{const owner=projectId;try{const accepted=await openShot(id);if(accepted!==false&&mounted.current&&scope.current===owner)setFolderImportOpen(false);}catch(cause){if(mounted.current&&scope.current===owner)setError(`无法打开镜头：${normalizeProductError(cause).message}`);}},onOpenQueue:(id)=>{setFolderImportOpen(false);setRunRoute({kind:"runs",projectId,run:{source:"queue-batch",id}});},onOpenLegacy:()=>{setFolderImportOpen(false);void navigate({kind:"project-settings",projectId,section:"advanced-production"});}})}
+    {folderImportOpen && renderFolderImport?.({projectId,initialTab:"folder",onImported:()=>load(),onCancel:()=>setFolderImportOpen(false),onOpenBatch:()=>{setFolderImportOpen(false);setBatchOpen(true);},onOpenShot:async(id)=>{const owner=projectId;try{const accepted=await openShot(id);if(accepted!==false&&mounted.current&&scope.current===owner)setFolderImportOpen(false);}catch(cause){if(mounted.current&&scope.current===owner)setError(`无法打开镜头：${normalizeProductError(cause).message}`);}},onOpenQueue:(id)=>{setFolderImportOpen(false);setRunRoute({kind:"runs",projectId,run:{source:"queue-batch",id}});},onOpenLegacy:()=>{setFolderImportOpen(false);void navigate({kind:"runs",projectId,filter:"production"});}})}
     {runRoute && <WorkbenchRuns route={runRoute} navigate={navigateInline} renderRuns={renderRuns} onClose={() => setRunRoute(undefined)} />}
   </div></ThumbnailProjectContext.Provider></MediaLightboxScope>;
 }
@@ -804,7 +806,7 @@ function ShotDetail({ item }: { item: StoryboardShot }) {
         <p className={`storyboard-detail-prompt${promptExpanded ? " expanded" : ""}`}>{promptText || "尚未填写"}</p>
         {promptText && <div className="storyboard-detail-prompt-actions">
           {isLongPrompt && <button type="button" className="storyboard-inline-link" onClick={() => setPromptExpanded(v => !v)}>{promptExpanded ? "收起" : "展开全文"}</button>}
-          <button type="button" className="storyboard-inline-link" onClick={() => { void Promise.resolve().then(() => navigator.clipboard.writeText(promptText)).then(() => window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "提示词已复制", tone: "success" } }))); }}>复制</button>
+          <button type="button" className="storyboard-inline-link" onClick={() => { void Promise.resolve().then(() => navigator.clipboard.writeText(promptText)).then(() => emitToast("提示词已复制", "success")); }}>复制</button>
         </div>}
       </dd></div>
       <div><dt>角色与场景</dt><dd>{projectId && <ShotEntityChips projectId={projectId} shotId={item.id} editable />}</dd></div>

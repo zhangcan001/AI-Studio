@@ -1,10 +1,10 @@
+import { emitStoryEntitiesChanged, emitToast } from "../../services/appEvents";
 import { useEffect, useRef, useState } from "react";
 import type { GeneratorOption } from "../../product/types";
 import type { FolderImportLegacyDefaults } from "../../types/folderBatchImport";
 import { productClient } from "../../product/client";
 import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
-import { STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
 import { IpcError } from "../../services/ipc";
 import { toUserMessage } from "../../i18n/errorMessages";
 function importError(e:unknown):string {if(e instanceof IpcError && typeof e.details==="object" && e.details!==null && "code" in e.details && typeof e.details.code==="string")return e.message || toUserMessage(e);return toUserMessage(e);}
@@ -42,7 +42,7 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
   const ownsPreview=Boolean(preview && session.current?.project===projectId && uiProject===projectId);
   const legacyMode=Boolean(ownsPreview && preview?.formatSource!=="manifest");
   const autoFolderMode=Boolean(ownsPreview && (preview?.formatSource as string | undefined)==="folder-auto");
-  useEffect(()=>{let cancelled=false;if(!legacyMode)return;const project=projectId;void productClient.creation.generatorsList(project,"video").then(options=>{if(!cancelled && scope.current===project)setGenerators(options.filter(o=>o.mediaKind==="video"));}).catch(e=>{if(!cancelled && scope.current===project)setError(importError(e));});return()=>{cancelled=true;};},[projectId,legacyMode]);
+  useEffect(()=>{let cancelled=false;const project=projectId;void productClient.creation.generatorsList(project,"video").then(options=>{if(!cancelled && scope.current===project)setGenerators(options.filter(o=>o.mediaKind==="video"));}).catch(e=>{if(!cancelled && scope.current===project && legacyMode)setError(importError(e));});return()=>{cancelled=true;};},[projectId,legacyMode]);
   const current = (project: string, ticket: number) => mounted.current && scope.current === project && operation.current === ticket;
   const accept = (p: FolderImportPreview, revalidate = false, selectAllValid = false) => {
     const wasBlocked = new Set(preview?.rows.filter(row => row.errors.length > 0).map(row => row.rowKey));
@@ -90,17 +90,15 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
   useEffect(() => {
     if (!autoFolderMode || !preview || result || busy || !generators.length) return;
     if (autoInitSession.current === preview.sessionId || legacyRef.current.selectionRef) return;
-    const needsGenerator = preview.rows.some(r => r.errors.some(e => e.code === "GENERATOR_UNAVAILABLE"));
-    if (!needsGenerator) {
+    const available = generators.filter(g => g.availability);
+    const preferred =
+      available.find(g => g.recommended)
+      ?? available.find(g => ["I2V", "REF2VA"].includes((g.mode ?? "").toUpperCase()))
+      ?? available[0];
+    if (!preferred) {
       autoInitSession.current = preview.sessionId;
       return;
     }
-    const available = generators.filter(g => g.availability);
-    const preferred =
-      available.find(g => g.recommended && ["I2V", "REF2VA"].includes((g.mode ?? "").toUpperCase()))
-      ?? available.find(g => ["I2V", "REF2VA"].includes((g.mode ?? "").toUpperCase()))
-      ?? available[0];
-    if (!preferred) return;
     autoInitSession.current = preview.sessionId;
     const preset = preferred.resolutionPresets?.[0];
     const durField = preferred.fields.find(f => f.key === "duration_seconds" && (f.type === "integer" || f.type === "number"));
@@ -111,7 +109,14 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
       width: preset?.width ?? 1344,
       height: preset?.height ?? 768,
     };
-    void rescan(nextLegacy, true);
+    const needsGenerator = preview.rows.some(r => r.errors.some(e => e.code === "GENERATOR_UNAVAILABLE"));
+    if (needsGenerator) {
+      void rescan(nextLegacy, true);
+    } else {
+      legacyRef.current = nextLegacy;
+      setLegacy(nextLegacy);
+      setValidatedLegacy(JSON.stringify(nextLegacy));
+    }
   }, [autoFolderMode, preview?.sessionId, result, busy, generators]);
   const dirty = Boolean(preview && ((preview.nameSuffix ?? "") !== suffix || (legacyMode && JSON.stringify(legacy)!==validatedLegacy)));
   const overQueueLimit = Boolean(preview && createQueue && selected.size > preview.maxQueueItems);
@@ -123,7 +128,7 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
       const r = await productClient.folderImport.commit({ sessionId: preview.sessionId, previewVersion: preview.previewVersion, manifestSha256: preview.manifestSha256, includeRowKeys: preview.rows.filter(row => selected.has(row.rowKey) && !row.errors.length).map(row => row.rowKey), createQueue, autoStart: createQueue && autoStart, nameSuffix: preview.nameSuffix });
       if (r.outcome !== "compensated") {
         if (r.createdEntityIds.length > 0 || r.residual.entityIds.length > 0) {
-          window.dispatchEvent(new CustomEvent(STORY_ENTITIES_CHANGED, { detail: { projectId: project } }));
+          emitStoryEntitiesChanged(project);
         }
         if (r.importedAssetIds.length > 0 || r.residual.assetIds.length > 0) {
           invalidateVideoInputs(project);
@@ -139,16 +144,9 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
       if (!current(project, ticket)) return;
       setResult(r);
       if (r.outcome === "completed") {
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", {
-          detail: {
-            message: `已导入 ${r.createdShotIds.length} 个镜头${r.importedAssetIds.length ? `、${r.importedAssetIds.length} 项素材` : ""}`,
-            tone: "success",
-          },
-        }));
+        emitToast(`已导入 ${r.createdShotIds.length} 个镜头${r.importedAssetIds.length ? `、${r.importedAssetIds.length} 项素材` : ""}`, "success");
       } else {
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", {
-          detail: { message: "批量导入未完全成功，请查看回执详情", tone: "warning" },
-        }));
+        emitToast("批量导入未完全成功，请查看回执详情", "warning");
       }
       // Refresh failures must not turn a completed write into a retryable commit.
       try { await imported.current(); } catch { if (current(project, ticket)) setError("导入结果已保存，但列表刷新失败，请手动刷新；不要重复提交。"); }

@@ -241,17 +241,36 @@ pub fn copy_selected_videos_with_options(
             }
         })
         .collect();
+    let probed_infos =
+        if (options.export_nle_timeline || options.concat_video) && !exported_files.is_empty() {
+            Some(
+                exported_files
+                    .iter()
+                    .map(|(_, name)| probe_clip_stream_info(&directory.join(name)))
+                    .collect::<Result<Vec<_>, _>>(),
+            )
+        } else {
+            None
+        };
     let (edl_file, fcpxml_file, timeline_error) =
         if options.export_nle_timeline && !exported_files.is_empty() {
-            match write_nle_timelines(&directory, &exported_files) {
-                Ok((edl, xml)) => (edl, xml, None),
-                Err(error) => (None, None, Some(error)),
+            match probed_infos.as_ref() {
+                Some(Ok(infos)) => match write_nle_timelines(&directory, &exported_files, infos) {
+                    Ok((edl, xml)) => (edl, xml, None),
+                    Err(error) => (None, None, Some(error)),
+                },
+                Some(Err(error)) => (None, None, Some(error.clone())),
+                None => (None, None, None),
             }
         } else {
             (None, None, None)
         };
     let (merged_video, merged_error) = if options.concat_video && !exported_files.is_empty() {
-        concat_exported_videos(&directory, &exported_files)
+        match probed_infos.as_ref() {
+            Some(Ok(infos)) => concat_exported_videos(&directory, &exported_files, infos),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
+        }
     } else {
         (None, None)
     };
@@ -289,9 +308,38 @@ fn configure_no_window(command: &mut std::process::Command) {
 struct ClipStreamInfo {
     width: u32,
     height: u32,
+    fps: u32,
     has_audio: bool,
     duration: f64,
     copy_signature: Option<serde_json::Value>,
+}
+
+fn parse_ffprobe_fps(video: &serde_json::Value) -> u32 {
+    for key in ["avg_frame_rate", "r_frame_rate"] {
+        let Some(raw) = video[key].as_str() else {
+            continue;
+        };
+        let parsed = if let Some((num, den)) = raw.split_once('/') {
+            match (num.trim().parse::<f64>(), den.trim().parse::<f64>()) {
+                (Ok(n), Ok(d)) if n.is_finite() && d.is_finite() && n > 0.0 && d > 0.0 => {
+                    Some(n / d)
+                }
+                _ => None,
+            }
+        } else {
+            raw.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+        };
+        if let Some(fps) = parsed {
+            let rounded = fps.round() as u32;
+            if (1..=120).contains(&rounded) {
+                return rounded;
+            }
+        }
+    }
+    24
 }
 
 fn parse_clip_stream_info(value: &serde_json::Value) -> Result<ClipStreamInfo, String> {
@@ -355,6 +403,7 @@ fn parse_clip_stream_info(value: &serde_json::Value) -> Result<ClipStreamInfo, S
     Ok(ClipStreamInfo {
         width: width & !1,
         height: height & !1,
+        fps: parse_ffprobe_fps(video),
         has_audio: streams.iter().any(|v| v["codec_type"] == "audio"),
         duration,
         copy_signature,
@@ -397,10 +446,10 @@ fn streams_allow_copy(infos: &[ClipStreamInfo]) -> bool {
     })
 }
 
-fn format_edl_tc(seconds: f64, fps: u32) -> String {
-    let total_frames = (seconds.max(0.0) * f64::from(fps)).round() as u64;
-    let f = total_frames % u64::from(fps);
-    let total_secs = total_frames / u64::from(fps);
+fn format_edl_tc_frames(total_frames: u64, fps: u32) -> String {
+    let fps = u64::from(fps.max(1));
+    let f = total_frames % fps;
+    let total_secs = total_frames / fps;
     let s = total_secs % 60;
     let m = (total_secs / 60) % 60;
     let h = total_secs / 3600;
@@ -419,12 +468,9 @@ fn xml_escape(input: &str) -> String {
 fn write_nle_timelines(
     directory: &Path,
     exported_files: &[(&ExportEntry, String)],
+    infos: &[ClipStreamInfo],
 ) -> Result<(Option<String>, Option<String>), String> {
-    let infos = exported_files
-        .iter()
-        .map(|(_, name)| probe_clip_stream_info(&directory.join(name)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (edl, fcpxml) = nle_documents(directory, exported_files, &infos)?;
+    let (edl, fcpxml) = nle_documents(directory, exported_files, infos)?;
     publish_new_file(directory, "timeline.edl", |file| {
         use std::io::Write;
         file.write_all(edl.as_bytes())
@@ -443,33 +489,58 @@ fn nle_documents(
     exported_files: &[(&ExportEntry, String)],
     infos: &[ClipStreamInfo],
 ) -> Result<(String, String), String> {
-    let fps = 24u32;
-    let durations: Vec<f64> = infos.iter().map(|info| info.duration).collect();
+    let fps = infos
+        .first()
+        .map(|info| info.fps)
+        .filter(|fps| (1..=120).contains(fps))
+        .unwrap_or(24);
+    let format_w = infos
+        .first()
+        .map(|info| info.width)
+        .filter(|w| *w >= 2)
+        .unwrap_or(1920);
+    let format_h = infos
+        .first()
+        .map(|info| info.height)
+        .filter(|h| *h >= 2)
+        .unwrap_or(1080);
+    let format_name = if format_w == 1920 && format_h == 1080 && fps == 24 {
+        "FFVideoFormat1080p24".to_owned()
+    } else {
+        format!("FFVideoFormat{format_w}x{format_h}p{fps}")
+    };
+    let clip_frame_counts: Vec<u64> = infos
+        .iter()
+        .map(|info| (info.duration * f64::from(fps)).round().max(1.0) as u64)
+        .collect();
     let mut edl = String::from("TITLE: AI Studio Timeline\nFCM: NON-DROP FRAME\n\n");
-    let mut rec_cursor = 0.0f64;
-    for (idx, ((entry, file_name), duration)) in
-        exported_files.iter().zip(durations.iter()).enumerate()
+    let mut rec_cursor_frames = 0u64;
+    for (idx, ((entry, file_name), clip_frames)) in exported_files
+        .iter()
+        .zip(clip_frame_counts.iter())
+        .enumerate()
     {
         let event_num = idx + 1;
-        let src_in = format_edl_tc(0.0, fps);
-        let src_out = format_edl_tc(*duration, fps);
-        let rec_in = format_edl_tc(rec_cursor, fps);
-        rec_cursor += *duration;
-        let rec_out = format_edl_tc(rec_cursor, fps);
+        let src_in = format_edl_tc_frames(0, fps);
+        let src_out = format_edl_tc_frames(*clip_frames, fps);
+        let rec_in = format_edl_tc_frames(rec_cursor_frames, fps);
+        rec_cursor_frames = rec_cursor_frames.saturating_add(*clip_frames);
+        let rec_out = format_edl_tc_frames(rec_cursor_frames, fps);
         edl.push_str(&format!(
             "{event_num:03}  AX       V     C        {src_in} {src_out} {rec_in} {rec_out}\n* FROM CLIP NAME: {file_name}\n* COMMENT: {}\n\n",
             entry.shot_name.replace(['\r', '\n'], " ")
         ));
     }
-    let total_frames = (rec_cursor * f64::from(fps)).round() as u64;
     let mut assets_xml = String::new();
     let mut clips_xml = String::new();
     let mut offset_frames = 0u64;
-    for (idx, ((entry, file_name), duration)) in
-        exported_files.iter().zip(durations.iter()).enumerate()
+    for (idx, ((entry, file_name), clip_frames)) in exported_files
+        .iter()
+        .zip(clip_frame_counts.iter())
+        .enumerate()
     {
         let asset_id = format!("r{}", idx + 2);
-        let clip_frames = (*duration * f64::from(fps)).round().max(1.0) as u64;
+        let clip_frames = *clip_frames;
         let abs_src = directory.join(file_name);
         let file_url = url::Url::from_file_path(&abs_src)
             .map_err(|_| "剪辑媒体路径不是有效的绝对路径".to_owned())?;
@@ -483,10 +554,10 @@ fn nle_documents(
             "                        <asset-clip name=\"{}\" ref=\"{asset_id}\" offset=\"{offset_frames}/{fps}s\" duration=\"{clip_frames}/{fps}s\" start=\"0s\"/>\n",
             xml_escape(&entry.shot_name)
         ));
-        offset_frames += clip_frames;
+        offset_frames = offset_frames.saturating_add(clip_frames);
     }
     let fcpxml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n    <resources>\n        <format id=\"r1\" name=\"FFVideoFormat1080p24\" frameDuration=\"1/{fps}s\" width=\"1920\" height=\"1080\"/>\n{assets_xml}    </resources>\n    <library>\n        <event name=\"AI Studio Export\">\n            <project name=\"AI Studio Timeline\">\n                <sequence format=\"r1\" duration=\"{total_frames}/{fps}s\" tcStart=\"0s\" tcFormat=\"NDF\">\n                    <spine>\n{clips_xml}                    </spine>\n                </sequence>\n            </project>\n        </event>\n    </library>\n</fcpxml>\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n    <resources>\n        <format id=\"r1\" name=\"{format_name}\" frameDuration=\"1/{fps}s\" width=\"{format_w}\" height=\"{format_h}\"/>\n{assets_xml}    </resources>\n    <library>\n        <event name=\"AI Studio Export\">\n            <project name=\"AI Studio Timeline\">\n                <sequence format=\"r1\" duration=\"{offset_frames}/{fps}s\" tcStart=\"0s\" tcFormat=\"NDF\">\n                    <spine>\n{clips_xml}                    </spine>\n                </sequence>\n            </project>\n        </event>\n    </library>\n</fcpxml>\n"
     );
     Ok((edl, fcpxml))
 }
@@ -494,6 +565,7 @@ fn nle_documents(
 fn concat_exported_videos(
     directory: &Path,
     exported_files: &[(&ExportEntry, String)],
+    infos: &[ClipStreamInfo],
 ) -> (Option<String>, Option<String>) {
     let list_path = directory.join(".concat-list.txt");
     let mut list_content = String::new();
@@ -506,18 +578,7 @@ fn concat_exported_videos(
     }
     let merged_name = "AI-Studio-merged.mp4";
     let merged_path = directory.join(merged_name);
-    let infos = exported_files
-        .iter()
-        .map(|(_, file_name)| probe_clip_stream_info(&directory.join(file_name)))
-        .collect::<Result<Vec<_>, _>>();
-    let infos = match infos {
-        Ok(infos) => infos,
-        Err(error) => {
-            let _ = fs::remove_file(&list_path);
-            return (None, Some(error));
-        }
-    };
-    let uniform_streams = streams_allow_copy(&infos);
+    let uniform_streams = streams_allow_copy(infos);
 
     if uniform_streams {
         let mut copy_cmd = std::process::Command::new("ffmpeg");
@@ -564,6 +625,11 @@ fn concat_exported_videos(
     // and synthesize silence for silent clips whenever any clip in the timeline has audio.
     let target_w = infos.first().map(|i| i.width).unwrap_or(1280);
     let target_h = infos.first().map(|i| i.height).unwrap_or(720);
+    let target_fps = infos
+        .first()
+        .map(|i| i.fps)
+        .filter(|fps| (1..=120).contains(fps))
+        .unwrap_or(24);
     let any_audio = infos.iter().any(|i| i.has_audio);
     let mut cmd = std::process::Command::new("ffmpeg");
     configure_no_window(&mut cmd);
@@ -582,7 +648,7 @@ fn concat_exported_videos(
     let mut concat_inputs = String::new();
     for (idx, info) in infos.iter().enumerate() {
         filter.push_str(&format!(
-            "[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p[v{idx}];"
+            "[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={target_fps},format=yuv420p[v{idx}];"
         ));
         if any_audio {
             if info.has_audio {
@@ -703,7 +769,7 @@ mod tests {
     }
     #[test]
     fn export_command_uses_nonblocking_native_picker_and_revalidates_before_copy() {
-        let source = include_str!("../../commands/product.rs");
+        let source = include_str!("../../commands/product/creation.rs");
         let command = source
             .split("pub async fn product_selected_videos_export(")
             .nth(1)
@@ -894,6 +960,7 @@ mod tests {
                 .map(|(i, duration)| ClipStreamInfo {
                     width: 128,
                     height: 72,
+                    fps: 24,
                     has_audio: i == 1,
                     duration,
                     copy_signature: None,
@@ -907,5 +974,39 @@ mod tests {
         assert!(edl.contains("00:00:18:00"));
         assert!(xml.contains("hasAudio=\"1\""));
         assert!(xml.contains("hasAudio=\"0\""));
+    }
+    #[test]
+    fn nle_documents_preserve_clip_format_and_exact_frame_totals_without_drift() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = ExportEntry {
+            ordinal: 0,
+            shot_id: "s".into(),
+            shot_name: "vertical".into(),
+            asset_id: "a".into(),
+            file_name: None,
+            error: None,
+        };
+        let files = vec![
+            (&entry, "c1.mp4".into()),
+            (&entry, "c2.mp4".into()),
+            (&entry, "c3.mp4".into()),
+        ];
+        // 3 * (2.016 * 30 = 60.48 -> 60 frames each = 180 frames), whereas round(6.048 * 30) = 181.
+        let infos: Vec<ClipStreamInfo> = (0..3)
+            .map(|_| ClipStreamInfo {
+                width: 720,
+                height: 1280,
+                fps: 30,
+                has_audio: false,
+                duration: 2.016,
+                copy_signature: None,
+            })
+            .collect();
+        let (edl, xml) = nle_documents(temp.path(), &files, &infos).unwrap();
+        assert!(xml.contains("width=\"720\" height=\"1280\""));
+        assert!(xml.contains("frameDuration=\"1/30s\""));
+        assert!(xml.contains("<sequence format=\"r1\" duration=\"180/30s\""));
+        assert!(xml.contains("offset=\"120/30s\" duration=\"60/30s\""));
+        assert!(edl.contains("00:00:00:00 00:00:02:00 00:00:04:00 00:00:06:00"));
     }
 }

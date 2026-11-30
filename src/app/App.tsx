@@ -2,21 +2,11 @@ import { useProjectTaskRecovery } from "../features/tasks/useProjectTaskRecovery
 import { NormalProductPages } from "./NormalProductPages";
 import { useRuntimeStatusMonitor } from "./useRuntimeStatusMonitor";
 import type { ComfyStatus } from "../types/comfy";
-import { useShotConsistencyController } from "../features/shots/useShotConsistencyController";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getComfyStatus,
   getDesktopPreferences,
   listRecentTasks,
-  getConsistencyScopeBinding,
-  getShotConsistencyBinding,
-  getShotContextDraft,
-  listConsistencyProfiles,
-  listCostumeVariants,
-  listReferenceSets,
-  replaceConsistencyScopeBinding,
-  replaceShotConsistencyBinding,
-
   getAsset,
   getRuntimeActivityStatus,
   getProductionAdmissionStatus,
@@ -29,18 +19,16 @@ import {
   setAppUnsavedDraft,
 } from "../services/tauriClient";
 import { subscribeTaskUpdates } from "../services/taskEvents";
+import { emitToast, onAppEvent } from "../services/appEvents";
 import { useTaskStore } from "../stores/taskStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useWorkspaceResumeStore } from "../stores/workspaceResumeStore";
 import type { RecipeViewModel } from "../types/generation";
-import type { AssetView } from "../types/asset";
 import type { TemplateProjectResult } from "../types/organization";
-import type { ProjectCommandCenterNavigationRequest } from "../features/projects/ProjectCommandCenter";
 import { bootstrap, type BootstrapState } from "./bootstrap";
 import { WorkspaceErrorBoundary } from "./WorkspaceErrorBoundary";
 import { storyboardDraftKeys, studioHasUnsavedDraft, useStudioStore } from "../stores/studioStore";
 import type { ReusableGenerationDraft } from "../types/history";
-import type { StudioAssetType } from "../types/generation";
 import type { ProjectView } from "../types/project";
 import type { ProductionAdmissionStatus } from "../types/productionQueue";
 import { type Workspace } from "../types/workspaceResume";
@@ -57,6 +45,7 @@ import {
 } from "./studioNavigation";
 import { useAppRoute } from "./routes/useAppRoute";
 import { useDraftConfirmation } from "./routes/useDraftConfirmation";
+import { GlobalConfirmHost } from "../components/GlobalConfirmHost";
 import { fromLegacyLocation, toLegacyLocation, type LegacyLocation } from "./routes/legacyAdapter";
 import { readRouteResume, resolveResume, validateResumeChildren } from "./routes/resumeAdapter";
 import { productClient } from "../product/client";
@@ -66,20 +55,10 @@ import "../styles/studioTokens.css";
 import "../styles/uiPolish.css";
 import "../styles/studioQuality.css";
 
-const AssetWorkspace = lazy(() => import("../features/assets/AssetWorkspace").then(({ AssetWorkspace }) => ({ default: AssetWorkspace })));
-const PromptStudio = lazy(() => import("../features/prompts/PromptStudio").then(({ PromptStudio }) => ({ default: PromptStudio })));
-const LocalToolHub = lazy(() => import("../features/tools/LocalToolHub").then(({ LocalToolHub }) => ({ default: LocalToolHub })));
-const AssetVideoBatchWorkspace = lazy(() => import("../features/assets/AssetVideoBatchWorkspace").then(({ AssetVideoBatchWorkspace }) => ({ default: AssetVideoBatchWorkspace })));
 const TaskHistory = lazy(() => import("../features/tasks/TaskHistory").then(({ TaskHistory }) => ({ default: TaskHistory })));
 const ProjectWorkspace = lazy(() => import("../features/projects/ProjectWorkspace").then(({ ProjectWorkspace }) => ({ default: ProjectWorkspace })));
-const ProjectCommandCenter = lazy(() => import("../features/projects/ProjectCommandCenter").then(({ ProjectCommandCenter }) => ({ default: ProjectCommandCenter })));
-const WorkflowLabPage = lazy(() => import("../features/workflow-lab/WorkflowLabPage").then(({ WorkflowLabPage }) => ({ default: WorkflowLabPage })));
 const GeneratorSettingsPage = lazy(() => import("../features/generators/GeneratorSettingsPage").then(({ GeneratorSettingsPage }) => ({ default: GeneratorSettingsPage })));
 const SettingsWorkspace = lazy(() => import("../features/settings/SettingsWorkspace").then(({ SettingsWorkspace }) => ({ default: SettingsWorkspace })));
-const ShotWorkspace = lazy(() => import("../features/shots/ShotWorkspace").then(({ ShotWorkspace }) => ({ default: ShotWorkspace })));
-
-export { resolveProjectCommandCenterNavigation } from "./routes/commandCenterAdapter";
-import { resolveProjectCommandCenterNavigation } from "./routes/commandCenterAdapter";
 
 function keepsNativeContextMenu(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -92,7 +71,6 @@ function keepsNativeContextMenu(target: EventTarget | null): boolean {
 // Reuse the existing compatibility facade at its established application importer.
 // Stable use-case ports are composition dependencies, not a new IPC/client layer.
 const taskRecoveryServices = { listRecentTasks, reconcileActiveTasks };
-const shotConsistencyServices = { getConsistencyScopeBinding, getShotConsistencyBinding, getShotContextDraft, listConsistencyProfiles, listCostumeVariants, listReferenceSets, replaceConsistencyScopeBinding, replaceShotConsistencyBinding };
 
 export function preservesCreateDraftForSettings(current: AppRoute, next: AppRoute, savedScope?: string) {
   if (current.kind === "create" && next.kind === "project-settings" && next.section === "generators") return next.projectId === current.projectId
@@ -121,8 +99,6 @@ function App() {
   const activeStudioSection = location.section ?? defaultStudioSectionForWorkspace(workspace);
   const resumeShotId = location.shotId;
   const focusedTaskId = location.taskId;
-  const focusedProductionBatchId = location.batchId;
-  const focusedAssetId = location.assetId;
   const focusedCollectionFilter = location.collectionFilter;
   const [shotDraftDirty, setShotDraftDirty] = useState(false);
   const storeDraftDirty = useStudioStore(studioHasUnsavedDraft);
@@ -135,14 +111,10 @@ function App() {
         setDesktopPrefs(prefs);
       })
       .catch(() => { /* fallback default */ });
-    const onPrefsChanged = (event: Event) => {
-      const next = (event as CustomEvent<import("../types/settings").DesktopPreferences>).detail;
-      if (!next) return;
+    return onAppEvent("ai-studio:desktop-prefs-changed", (next) => {
       desktopNotificationsRef.current = next.desktopNotifications;
       setDesktopPrefs(next);
-    };
-    window.addEventListener("ai-studio:desktop-prefs-changed", onPrefsChanged);
-    return () => window.removeEventListener("ai-studio:desktop-prefs-changed", onPrefsChanged);
+    });
   }, []);
   const dismissOnboarding = useCallback(() => {
     const next: import("../types/settings").DesktopPreferences = {
@@ -212,7 +184,6 @@ function App() {
       }
     }
   }, [recentTasks]);
-  const { consistencyProfiles, consistencyReferenceSets, consistencyCostumes, consistencyLoading, consistencyError, loadConsistencyBindingPack, saveConsistencyBindingPack, loadConsistencyContext } = useShotConsistencyController(activeProjectId, shotConsistencyServices);
   const projectLoading = useProjectStore((state) => state.loading);
   const projectError = useProjectStore((state) => state.error);
   const setProjects = useProjectStore((state) => state.setProjects);
@@ -271,7 +242,7 @@ function App() {
                 if (!cancelled && shouldSync) {
                   const message = `已同步 ${report.examined} 个任务。`;
                   setRecoveryNotice(message);
-                  window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message, tone: "success" } }));
+                  emitToast(message, "success");
                 }
               });
             })
@@ -389,25 +360,18 @@ function App() {
     navigateLegacy(target);
   }
 
-  function openTask(taskId: string) { navigateLegacy({ workspace: "tasks", section: "review", taskId }); }
   function openShot(shotId: string, section: StudioSection = "creation") { navigateLegacy({ workspace: "shots", section, shotId }); }
-  function handleShotSelected(shotId?: string) {
-    if (route.kind === "create") navigate({ ...route, shotId });
-  }
   async function openProject(projectId: string, destination?: Workspace, section?: StudioSection) {
     if (!projects.some((project) => project.id === projectId)) return;
     if (destination) { await navigateLegacy({ projectId, workspace: destination, section }); return; }
     const discardApproved=(shotDraftDirty||hasRowDrafts()) && projectId !== activeProjectId;
-    if (discardApproved && !await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:route.kind==="library"?"当前页面及项目有未保存的修改。切换项目会放弃这些修改，是否继续？":route.kind==="project-settings"&&route.section==="generators"?"当前生成器设置有未保存的修改。切换项目会放弃这些修改，是否继续？":"镜头有未保存的修改。切换项目会放弃这些修改，是否继续？")) return;
+    if (discardApproved && !await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:route.kind==="library"?"当前页面及项目有未保存的修改。切换项目会放弃这些修改，是否继续？":route.kind==="project-settings"&&route.section==="generators"?"当前生成器设置有未保存的修改。离开会放弃这些修改，是否继续？":"镜头有未保存的修改。切换项目会放弃这些修改，是否继续？")) return;
     if (!await allowProjectSwitch(projectId,discardApproved)) return;
     setError(null);
     switchProject(projectId);
   }
   function openProductionQueue() {
     navigateLegacy({ projectId: productionAdmission.projectId, workspace: "shots", section: "production", batchId: productionAdmission.batchId });
-  }
-  function openProductionQueueFromShot(batchId?: string) {
-    navigateLegacy({ workspace: "shots", section: "production", batchId });
   }
 
   async function reconnectComfy() {
@@ -483,23 +447,7 @@ function App() {
       createdAt: draft.createdAt,
     });
     setError(null);
-    // Video-only product: never reopen legacy studio/image stage from history reuse.
-    void navigate({ kind: "create", projectId: activeProjectId, stage: "video", surface: "batch" });
-  }
-
-  function useAssetInStudio(asset: AssetView) {
-    if (!activeProjectId) return;
-    const assetType = asset.assetType === "video" || asset.category.endsWith("_video")
-      ? "video"
-      : asset.assetType === "audio" || asset.category === "source_audio"
-        ? "audio"
-        : "image";
-    useStudioStore.getState().setPendingAssetIntent({
-      projectId: activeProjectId,
-      assetId: asset.id,
-      assetType: assetType as StudioAssetType,
-    });
-    setError(null);
+    // Video-only product: reuse history directly into the canonical video storyboard workbench.
     void navigate({ kind: "create", projectId: activeProjectId, stage: "video" });
   }
 
@@ -515,7 +463,7 @@ function App() {
 
   async function handleTemplateProjectCreated(result: TemplateProjectResult) {
     useProjectStore.getState().upsertProject(result.project);
-    if (!await navigate({ kind: "create", projectId: result.project.id, stage: "video", surface: "batch" })) return;
+    if (!await navigate({ kind: "create", projectId: result.project.id, stage: "video" })) return;
     const workflow = catalog.find((item) => item.workflowVersionId === result.workflowVersionId && item.recipeId === result.recipeId);
     if (!workflow) {
       setError("模板项目已创建，但工作流当前不可用。");
@@ -523,17 +471,6 @@ function App() {
     }
     useStudioStore.getState().loadDraft(workflow, result.values);
     setError(null);
-  }
-
-  function openVideoBatch() {
-    navigateToWorkspace("video");
-    setError(null);
-  }
-
-  function openAssetFromShot(assetId: string) { navigateLegacy({ workspace: "assets", assetId }); }
-  function openShotFromAsset(shotId: string) { openShot(shotId); }
-  function navigateFromCommandCenter(request: ProjectCommandCenterNavigationRequest) {
-    navigateLegacy(resolveProjectCommandCenterNavigation(request));
   }
 
   const comfy = bootstrapState?.comfy;
@@ -570,6 +507,7 @@ function App() {
       }}
     >
       {draftConfirmation}
+      <GlobalConfirmHost />
       <ShellHost
         route={route}
         navigate={navigate}
@@ -580,7 +518,7 @@ function App() {
       >
         <div className="app-main-content" id="app-main-content" tabIndex={-1}>
 
-      {(workspace === "studio" || workspace === "video") && productionAdmission.busy && (
+      {route.kind === "create" && productionAdmission.busy && (
         <section className="production-admission-banner" role="status" aria-live="polite">
           <div>
             <span className="section-label">生产队列正在运行</span>
@@ -601,7 +539,7 @@ function App() {
       {projectContextLoading && activeProject && (
         <p className="project-loading" role="status">正在加载项目...</p>
       )}
-      {workspace !== "settings" && workspace !== "prompts" && workspace !== "tools" && showComfyWarning && (
+      {route.kind !== "system-settings" && showComfyWarning && (
         <section className="comfy-status-warning" role="status" aria-live="polite">
           <div>
             <span className="section-label">运行环境提醒</span>
@@ -641,107 +579,17 @@ function App() {
         <NormalProductPages project={activeProject} runtime={comfy} route={route} navigate={navigate} onDirtyChange={setShotDraftDirty} />
         {activeProject && (route.kind === "project" || (route.kind === "project-settings" && route.section === "advanced-project")) && (
           <WorkspaceErrorBoundary
-            resetKey={activeProject?.id ?? "no-project"}
-            workspaceName={route.kind === "project" ? "项目概览" : "项目指挥台"}
+            resetKey={activeProject.id}
+            workspaceName="项目概览"
             onBackToAssets={() => navigateToWorkspace("assets")}
             onRetry={() => navigateToWorkspace("command-center")}
           >
-            {route.kind === "project" ? (
-              <ProjectOverviewPage
-                key={activeProject.id}
-                projectId={activeProject.id}
-                navigate={navigate}
-                onboardingDismissed={desktopPrefs ? desktopPrefs.onboardingDismissed : undefined}
-                onDismissOnboarding={dismissOnboarding}
-              />
-            ) : (
-              <ProjectCommandCenter project={activeProject} onNavigate={navigateFromCommandCenter} />
-            )}
-          </WorkspaceErrorBoundary>
-        )}
-        {activeProject && route.kind === "library" && route.filter === "advanced-assets" && (
-          <AssetWorkspace
-            projectId={activeProject.id}
-            initialAssetId={focusedAssetId}
-            onUseInStudio={useAssetInStudio}
-            onOpenVideoBatch={openVideoBatch}
-            onOpenTask={(taskId) => {
-              openTask(taskId);
-            }}
-            onOpenShot={openShotFromAsset}
-          />
-        )}
-        {activeProject && route.kind === "library" && route.filter === "advanced-prompts" && (
-          <PromptStudio
-            projectId={activeProject.id}
-            onOpenTaskHistory={() => navigateToWorkspace("tasks")}
-          />
-        )}
-        {route.kind === "system-settings" && route.section === "advanced-tools" && <LocalToolHub />}
-        {activeProject && route.kind === "project-settings" && ["advanced-shots", "advanced-production", "advanced-review"].includes(route.section) && (
-          <WorkspaceErrorBoundary
-            resetKey={activeProject.id}
-            workspaceName="分镜制作工作区"
-            onBackToAssets={() => navigateToWorkspace("assets")}
-            onRetry={() => navigateToWorkspace("shots")}
-          >
-            <ShotWorkspace
+            <ProjectOverviewPage
+              key={activeProject.id}
               projectId={activeProject.id}
-              projectName={activeProject.name}
-              catalog={catalog}
-              initialSelectedShotId={resumeShotId}
-              showCreationLanding={false}
-              onDraftDirtyChange={setShotDraftDirty}
-              initialCollectionFilter={focusedCollectionFilter}
-              mode={route.section === "advanced-review" ? "review" : route.section === "advanced-production" ? "production" : "creation"}
-              onShotSelected={handleShotSelected}
-              onOpenAsset={openAssetFromShot}
-              onOpenTask={(taskId) => {
-                openTask(taskId);
-              }}
-              onNavigate={navigateFromCommandCenter}
-              focusProductionBatchId={focusedProductionBatchId}
-              onOpenProductionQueue={openProductionQueueFromShot}
-              comfyStatus={comfy}
-              capabilityLoading={capabilityLoading}
-              onRefreshComfyCapabilities={() => void refreshCapabilities()}
-              onOpenSettings={() => navigateToStudioSection("settings")}
-              consistencyWorkspace={{
-                profiles: consistencyProfiles,
-                referenceSets: consistencyReferenceSets,
-                costumesByCharacter: consistencyCostumes,
-                loading: consistencyLoading,
-                error: consistencyError,
-                loadBindingPack: loadConsistencyBindingPack,
-                onSaveBindingPack: saveConsistencyBindingPack,
-                loadContext: loadConsistencyContext,
-                onOpenAssets: () => navigateToWorkspace("assets"),
-              }}
-            />
-          </WorkspaceErrorBoundary>
-        )}
-        {activeProject && route.kind === "create" && route.surface === "batch" && route.stage === "video" && (
-          <WorkspaceErrorBoundary
-            resetKey={activeProject.id}
-            workspaceName="批量视频工作区"
-            onBackToAssets={() => navigateToWorkspace("assets")}
-            onRetry={() => {
-              navigateToWorkspace("video");
-            }}
-          >
-            <AssetVideoBatchWorkspace
-              projectId={activeProject.id}
-              comfyConnected={isConnected}
-              productionAdmission={productionAdmission}
-              focusProductionBatchId={focusedProductionBatchId}
-              onAdmissionChanged={refreshProductionAdmission}
-              onOpenTask={(taskId) => {
-                openTask(taskId);
-              }}
-              onOpenProductionQueue={(batchId) => {
-                openProductionQueueFromShot(batchId);
-              }}
-              onBackToAssets={() => navigateToWorkspace("assets")}
+              navigate={navigate}
+              onboardingDismissed={desktopPrefs ? desktopPrefs.onboardingDismissed : undefined}
+              onDismissOnboarding={dismissOnboarding}
             />
           </WorkspaceErrorBoundary>
         )}
@@ -757,8 +605,10 @@ function App() {
             onOpenShot={(shotId) => openShot(shotId)}
           />
         )}
-        {route.kind === "project-settings" && route.section === "generators" && <GeneratorSettingsPage key={route.projectId} projectId={route.projectId} navigate={navigate} onDirtyChange={setShotDraftDirty} />}
-        {(route.kind === "project-list" || (route.kind === "project-settings" && !["generators", "advanced-workflows", "advanced-project", "advanced-shots", "advanced-production", "advanced-review", "advanced-tasks"].includes(route.section))) && (
+        {route.kind === "project-settings" && (route.section === "generators" || route.section === "advanced-workflows") && (
+          <GeneratorSettingsPage key={route.projectId} projectId={route.projectId} navigate={navigate} onDirtyChange={setShotDraftDirty} />
+        )}
+        {(route.kind === "project-list" || (route.kind === "project-settings" && !["generators", "advanced-workflows", "advanced-project", "advanced-tasks"].includes(route.section))) && (
           <ProjectWorkspace
             showWorkflowSettings={false}
             projects={projects}
@@ -770,14 +620,7 @@ function App() {
             onTemplateProjectCreated={handleTemplateProjectCreated}
           />
         )}
-        {(route.kind === "system-settings" || route.kind === "project-settings") && route.section === "advanced-workflows" && (
-          <WorkflowLabPage
-            projectId={activeProject?.id}
-            returnTo={route.kind === "system-settings" ? route.returnTo : route.kind === "project-settings" ? { kind: "project-settings", projectId: route.projectId, section: "generators" } : undefined}
-            navigate={navigate}
-          />
-        )}
-        {route.kind === "system-settings" && !["advanced-tools", "advanced-workflows"].includes(route.section) && (
+        {route.kind === "system-settings" && (
           <SettingsWorkspace
             showWorkflowRepairStatus={true}
             projectId={activeProject?.id}
@@ -785,7 +628,6 @@ function App() {
             onOpenRun={(projectId, taskId) => void navigate({ kind: "runs", projectId, run: { source: "task", id: taskId } })}
             onOpenAudit={(projectId, taskId) => void navigate({ kind: "project-settings", projectId, section: "advanced-tasks", auditTaskId: taskId })}
             onOpenProjectGenerators={(projectId) => void navigate({ kind: "project-settings", projectId, section: "generators" })}
-            onOpenToolHub={() => void navigate({ kind: "system-settings", section: "advanced-tools", returnTo: route })}
             comfy={comfy}
             connectionLoading={connectionLoading}
             capabilityLoading={capabilityLoading}

@@ -1,34 +1,22 @@
 import { describe, expect, it } from "vitest";
 
 const keyUiSources = import.meta.glob([
-  "../app/StudioShell.tsx",
-  "../components/studio/StudioTopBar.tsx",
-  "../components/studio/StudioGlobalRail.tsx",
-  "../features/shots/ProjectStructureTree.tsx",
-  "../features/shots/ShotCreationWorkspace.tsx",
-  "../features/shots/ShotInspector.tsx",
-  "../features/shots/ProductionStructurePanel.tsx",
-  "../features/shots/ProjectProductionPipeline.tsx",
-  "../features/shots/SceneProductionPanel.tsx",
-  "../features/shots/EpisodeProductionPanel.tsx",
-  "../features/shots/SeriesProductionPanel.tsx",
-  "../features/production/ProductionQueueDrawer.tsx",
-  "../features/production/ProductionBatchRunbookPanel.tsx",
-  "../features/production/ProductionRunPanel.tsx",
-  "../features/production/ProductionAuditCenter.tsx",
-  "../features/studio/ProductionQueuePanel.tsx",
-  "../features/assets/AssetVideoBatchWorkspace.tsx",
-  "../features/assets/AssetPreview.tsx",
-  "../features/experiments/WorkflowBenchmarkPanel.tsx",
-  "../features/experiments/ExperimentResultGrid.tsx",
-  "../features/shots/ShotBatchPlanner.tsx",
-  "../features/prompts/PromptLibraryPanel.tsx",
-  "../features/prompts/PromptStudio.tsx",
-  "../features/tools/LocalToolHub.tsx",
-  "../features/workflows/WorkflowWorkspace.tsx",
-  "../features/workflows/WorkflowImportIssues.tsx",
+  "../app/v3/AppShellV3.tsx",
+  "../app/v3/ShellChrome.tsx",
+  "../app/v3/ProjectOverviewPage.tsx",
+  "../features/create/CreatePage.tsx",
+  "../features/create/StoryboardWorkbench.tsx",
+  "../features/runs/RunsPage.tsx",
+  "../features/runs/RunDetail.tsx",
+  "../features/library/LibraryPage.tsx",
+  "../features/library/LibraryDetail.tsx",
+  "../features/generators/GeneratorSettingsPage.tsx",
   "../features/settings/SettingsWorkspace.tsx",
-  "../features/studio/DynamicFormRenderer.tsx",
+  "../features/projects/ProjectWorkspace.tsx",
+  "../features/tasks/TaskHistory.tsx",
+  "../features/production/ProductionAuditCenter.tsx",
+  "../features/assets/AssetPreview.tsx",
+  "../features/shots/ShotBulkConfigPanel.tsx",
 ], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
 const forbiddenVisibleCopy = [
@@ -80,10 +68,10 @@ describe("AI Studio 中文界面守卫", () => {
 
   it("保留中文导航和生产入口文案", () => {
     const source = readKeyUi();
-    expect(source).toContain("项目结构");
+    expect(source).toContain("创作");
     expect(source).toContain("生产队列");
-    expect(source).toContain("参数面板");
     expect(source).toContain("提示词");
-    expect(source).toContain("参考素材");
+    expect(source).toContain("素材库");
+    expect(source).toContain("运行环境");
   });
 });

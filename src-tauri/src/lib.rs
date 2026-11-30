@@ -107,9 +107,11 @@ pub mod application;
 mod commands;
 pub mod compiler;
 mod composition;
+mod desktop_shell;
 pub mod domain;
 mod error;
 pub mod infrastructure;
+mod media_protocol_handler;
 
 pub use application::ports::{
     AssetDeletionRepository, AssetRepository, AssetStore, AssetUsageRepository,
@@ -133,159 +135,27 @@ pub use infrastructure::database::{
     SqliteWorkflowLibraryRepository, SqliteWorkflowRunRepository,
 };
 
-use app_state::{
-    AppState, AssetServices, CatalogServices, OrganizationServices, ProductionServices,
-    ProjectServices, ShotServices, SystemServices, TaskServices, WorkflowServices,
-};
-use application::{
-    artifact_service::ArtifactService,
-    asset_data_service::AssetDataService,
-    asset_deletion_service::AssetDeletionService,
-    asset_library_service::AssetLibraryService,
-    asset_query_service::AssetQueryService,
-    asset_usage_service::AssetUsageService,
-    asset_video_prompt_service::AssetVideoPromptService,
-    batch_workflow_preset_service::BatchWorkflowPresetService,
-    comfy_memory_service::ComfyMemoryService,
-    comfy_preflight_service::ComfyPreflightService,
-    comfy_service::{ComfyRuntime, ComfyService},
-    consistency_profile_service::ConsistencyProfileService,
-    consistency_scope_binding_service::ConsistencyScopeBindingService,
-    diagnostics_service::DiagnosticsService,
-    episode_production_service::EpisodeProductionService,
-    external_production_handoff_service::ExternalProductionHandoffService,
-    generation_catalog_service::GenerationCatalogService,
-    generation_service::GenerationService,
-    h3_local_import_service::H3LocalImportService,
-    media_protocol::MediaProtocolService,
-    model_service::ModelService,
-    organization_service::OrganizationService,
-    ports::{ComfyAdapterFactory, ComfyConnectionConfig, SettingsStore, WorkflowLibrarySource},
-    preset_service::PresetService,
-    production_audit_service::ProductionAuditService,
-    production_batch_runbook_service::ProductionBatchRunbookService,
-    production_orchestrator_service::ProductionOrchestratorService,
-    production_package_inspector::ProductionPackageInspector,
-    production_package_service::{ProductionPackageH3Config, ProductionPackageService},
-    production_preparation_service::ProductionPreparationService,
-    production_queue_service::ProductionQueueService,
-    production_start_admission_service::ProductionStartAdmissionService,
-    production_structure_service::ProductionStructureService,
-    project_bootstrap::DefaultProjectBootstrap,
-    project_template_service::ProjectTemplateService,
-    project_workflow_binding_service::ProjectWorkflowBindingService,
-    prompt_library_service::PromptLibraryService,
-    provenance_lineage_service::ProvenanceLineageService,
-    recipe_history_query_service::RecipeHistoryQueryService,
-    reference_anchor_service::ReferenceAnchorService,
-    reference_set_service::ReferenceSetService,
-    scene_production_service::SceneProductionService,
-    series_production_service::SeriesProductionService,
-    settings_service::SettingsService,
-    shot_batch_service::ShotBatchService,
-    shot_bulk_service::ShotBulkService,
-    shot_consistency_binding_service::ShotConsistencyBindingService,
-    shot_context_resolver::ShotContextResolver,
-    shot_readiness_service::ShotReadinessService,
-    shot_service::ShotService,
-    source_asset_import_service::SourceAssetImportService,
-    story_entity_service::StoryEntityService,
-    task_cancellation_service::TaskCancellationService,
-    task_execution_registry::TaskExecutionRegistry,
-    task_history_service::TaskHistoryService,
-    task_query_service::TaskQueryService,
-    task_recovery_service::TaskRecoveryService,
-    tool_service::ToolService,
-    workflow_benchmark_service::WorkflowBenchmarkService,
-    workflow_library_service::WorkflowLibraryService,
-    workflow_lifecycle_coordinator::WorkflowLifecycleCoordinator,
-    workflow_lifecycle_service::WorkflowLifecycleService,
-    workflow_onboarding_service::WorkflowOnboardingService,
-    workflow_registry_service::WorkflowRegistryService,
-    workflow_workspace_query_service::WorkflowWorkspaceQueryService,
-};
-use infrastructure::logging::LoggingStatus;
-use infrastructure::{
-    comfy::ComfyHttpAdapterFactory,
-    database,
-    filesystem::{
-        configured_data_root, resolve_data_root, AppDataDirs, FileSystemAssetStore,
-        FileSystemProjectDirectoryStore, FileSystemWorkflowLibrarySource,
-        FileSystemWorkflowPackageStore,
-    },
-    settings::JsonSettingsStore,
-    tauri::TauriTaskUpdateSink,
-    time::SystemClock,
-};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use application::media_protocol::MediaProtocolService;
+use infrastructure::database;
+use infrastructure::filesystem::{resolve_data_root, AppDataDirs};
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::DialogExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let logs_dir = default_logs_dir();
-    let logging_status = initialize_logging();
-    install_panic_hook(logs_dir.clone());
-    tracing::info!("application starting");
-
-    if let Err(error) = run_application(logging_status) {
+    if let Err(error) = run_application() {
         tracing::error!(code = error.code(), "application failed to start");
         eprintln!("AI Studio failed to start ({})", error.code());
         std::process::exit(1);
     }
 }
 
-fn install_panic_hook(logs_dir: Option<PathBuf>) {
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_owned()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "unexpected internal panic".to_owned()
-        };
-        let location = info
-            .location()
-            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
-            .unwrap_or_else(|| "unknown".to_owned());
-        tracing::error!(location = %location, panic_message = %message, "unhandled panic");
-        if let Some(dir) = logs_dir.as_deref() {
-            let _ = std::fs::create_dir_all(dir);
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-            let crash_file = dir.join(format!("crash-{stamp}.log"));
-            let report = format!(
-                "AI Studio Crash Report\nUTC: {}\nLocation: {location}\nMessage: {message}\n",
-                chrono::Utc::now().to_rfc3339()
-            );
-            let _ = std::fs::write(&crash_file, report);
-        }
-        default_hook(info);
-    }));
-}
-
-fn initialize_logging() -> LoggingStatus {
-    infrastructure::logging::initialize(default_logs_dir().as_deref())
-}
-
-fn default_logs_dir() -> Option<PathBuf> {
-    if let Some(root) = configured_data_root() {
-        return Some(root.join("logs"));
-    }
-    std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .map(|base| base.join("AIStudio").join("AIStudioData").join("logs"))
-}
-
-fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
+fn run_application() -> Result<(), AppError> {
     let media_protocol_slot: Arc<Mutex<Option<Arc<MediaProtocolService>>>> =
         Arc::new(Mutex::new(None));
     let setup_media_protocol_slot = Arc::clone(&media_protocol_slot);
+    let close_prompt_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -301,63 +171,11 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
         .register_asynchronous_uri_scheme_protocol(
             "aistudio-media",
             move |_context, request, responder| {
-                let slot = Arc::clone(&media_protocol_slot);
-                tauri::async_runtime::spawn(async move {
-                    let path = request.uri().path().to_owned();
-                    let response = if !matches!(path.as_str(), "/video" | "/audio") {
-                        application::media_protocol::MediaResponse {
-                            status: 404,
-                            headers: Default::default(),
-                            body: Vec::new(),
-                        }
-                    } else {
-                        let project_id = query_param(request.uri().query(), "projectId");
-                        let asset_id = query_param(request.uri().query(), "assetId");
-                        let method = request.method().as_str().to_owned();
-                        let range = request
-                            .headers()
-                            .get("range")
-                            .and_then(|value| value.to_str().ok())
-                            .map(str::to_owned);
-                        let Some(protocol) = slot.lock().ok().and_then(|value| value.clone())
-                        else {
-                            responder.respond(
-                                tauri::http::Response::builder()
-                                    .status(503)
-                                    .body(Vec::new())
-                                    .expect("protocol response builder should accept empty body"),
-                            );
-                            return;
-                        };
-                        match (project_id, asset_id) {
-                            (Some(project_id), Some(asset_id)) => {
-                                protocol
-                                    .handle_path(
-                                        Some(path.as_str()),
-                                        &method,
-                                        &project_id,
-                                        &asset_id,
-                                        range.as_deref(),
-                                    )
-                                    .await
-                            }
-                            _ => application::media_protocol::MediaResponse {
-                                status: 404,
-                                headers: Default::default(),
-                                body: Vec::new(),
-                            },
-                        }
-                    };
-                    let mut builder = tauri::http::Response::builder().status(response.status);
-                    for (name, value) in response.headers {
-                        builder = builder.header(name, value);
-                    }
-                    responder.respond(
-                        builder
-                            .body(response.body)
-                            .expect("protocol response builder should accept media body"),
-                    );
-                });
+                media_protocol_handler::handle_media_protocol_request(
+                    Arc::clone(&media_protocol_slot),
+                    request,
+                    responder,
+                );
             },
         )
         .setup(move |app| {
@@ -369,14 +187,22 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
                 .join("AIStudio")
                 .join("AIStudioData");
             let data_root = resolve_data_root(default_data_root.clone());
-            let data_root = match tauri::async_runtime::block_on(infrastructure::filesystem::complete_pending_data_root_migration(&data_root)) {
-                Ok(root) => root,
-                Err(error) => {
-                    tracing::warn!(error_code = error.code(), "data migration did not complete; original data retained");
-                    app.dialog().message("数据迁移未完成，已继续使用原数据目录。请检查目标目录和磁盘空间后重新安排迁移。").title("数据迁移未完成").blocking_show();
-                    data_root
-                }
+            // The single-instance plugin owns the process before setup is entered.
+            // Never copy or publish a data root while another instance can still write.
+            let (data_root, migration_error) = match tauri::async_runtime::block_on(
+                infrastructure::filesystem::complete_pending_data_root_migration(&data_root),
+            ) {
+                Ok(root) => (root, None),
+                Err(error) => (data_root, Some(error)),
             };
+            let logs_dir = data_root.join("logs");
+            let logging_status = infrastructure::logging::initialize(Some(&logs_dir));
+            desktop_shell::install_panic_hook(Some(logs_dir));
+            tracing::info!("application starting");
+            if let Some(error) = migration_error {
+                tracing::warn!(error_code = error.code(), "data migration did not complete; original data retained");
+                app.dialog().message("数据迁移未完成，已继续使用原数据目录。请检查目标目录和磁盘空间后，可在「设置 → 存储与数据管理」中取消待迁移或重新安排迁移。").title("数据迁移未完成").blocking_show();
+            }
 
             let data_dirs = AppDataDirs::initialize(data_root)?;
             tracing::info!("application data directory initialized");
@@ -385,829 +211,28 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
                 tauri::async_runtime::block_on(database::initialize(&data_dirs.database))?;
             app.manage(database_pool.clone());
 
-            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-            let task_repository: Arc<dyn TaskRepository> =
-                Arc::new(SqliteTaskRepository::new(database_pool.clone()));
-            let snapshot_repository: Arc<dyn GenerationSnapshotRepository> = Arc::new(
-                SqliteGenerationSnapshotRepository::new(database_pool.clone()),
-            );
-            let definition_repository: Arc<dyn GenerationDefinitionRepository> = Arc::new(
-                infrastructure::database::SqliteGenerationDefinitionRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let project_repository: Arc<dyn ProjectRepository> =
-                Arc::new(SqliteProjectRepository::new(database_pool.clone()));
-            let asset_repository: Arc<dyn AssetRepository> =
-                Arc::new(SqliteAssetRepository::new(database_pool.clone()));
-            let reference_anchor_repository: Arc<dyn application::ports::ReferenceAnchorRepository> =
-                Arc::new(infrastructure::database::SqliteReferenceAnchorRepository::new(
-                    database_pool.clone(),
-                ));
-            let production_structure_repository: Arc<dyn application::ports::ProductionStructureRepository> =
-                Arc::new(infrastructure::database::SqliteProductionStructureRepository::new(
-                    database_pool.clone(),
-                ));
-            let external_production_handoff_repository: Arc<dyn application::ports::ExternalProductionHandoffRepository> =
-                Arc::new(infrastructure::database::SqliteExternalProductionHandoffRepository::new(
-                    database_pool.clone(),
-                ));
-            let consistency_scope_repository: Arc<dyn application::ports::ConsistencyScopeRepository> =
-                Arc::new(infrastructure::database::repositories::SqliteConsistencyScopeRepository::new(
-                    database_pool.clone(),
-                ));
-            let consistency_profile_repository: Arc<dyn application::ports::ConsistencyProfileRepository> =
-                Arc::new(infrastructure::database::SqliteConsistencyProfileRepository::new(
-                    database_pool.clone(),
-                ));
-            let story_entity_repository: Arc<dyn application::ports::StoryEntityRepository> =
-                Arc::new(infrastructure::database::repositories::story_entity::SqliteStoryEntityRepository::new(
-                    database_pool.clone(),
-                ));
-            let reference_set_repository: Arc<dyn application::ports::ReferenceSetRepository> =
-                Arc::new(infrastructure::database::SqliteReferenceSetRepository::new(
-                    database_pool.clone(),
-                ));
-            let asset_usage_repository: Arc<dyn application::ports::AssetUsageRepository> =
-                Arc::new(infrastructure::database::repositories::SqliteAssetUsageRepository::new(
-                    database_pool.clone(),
-                ));
-            let shot_consistency_repository: Arc<dyn application::ports::ShotConsistencyRepository> =
-                Arc::new(infrastructure::database::SqliteShotConsistencyRepository::new(
-                    database_pool.clone(),
-                ));
-            let asset_deletion_repository: Arc<dyn application::ports::AssetDeletionRepository> =
-                Arc::new(SqliteAssetDeletionRepository::new(database_pool.clone()));
-            let asset_video_prompt_repository: Arc<dyn application::ports::AssetVideoPromptRepository> =
-                Arc::new(SqliteAssetVideoPromptRepository::new(database_pool.clone()));
-            let task_history_repository: Arc<dyn application::ports::TaskHistoryRepository> =
-                Arc::new(infrastructure::database::SqliteTaskHistoryRepository::new(
-                    database_pool.clone(),
-                ));
-            let asset_browse_repository: Arc<dyn application::ports::AssetBrowseRepository> =
-                Arc::new(infrastructure::database::SqliteAssetBrowseRepository::new(
-                    database_pool.clone(),
-                ));
-            let organization_repository: Arc<dyn application::ports::OrganizationRepository> =
-                Arc::new(SqliteOrganizationRepository::new(database_pool.clone()));
-            let asset_store: Arc<dyn AssetStore> = Arc::new(FileSystemAssetStore::new());
-            let preset_repository: Arc<dyn application::ports::PresetRepository> = Arc::new(
-                infrastructure::database::SqlitePresetRepository::new(database_pool.clone()),
-            );
-            let prompt_library_repository: Arc<dyn application::ports::PromptLibraryRepository> = Arc::new(
-                infrastructure::database::SqlitePromptLibraryRepository::new(database_pool.clone()),
-            );
-            let model_repository: Arc<dyn application::ports::ModelRepository> = Arc::new(
-                infrastructure::database::SqliteModelRepository::new(database_pool.clone()),
-            );
-            let tool_repository: Arc<dyn application::ports::ToolRepository> = Arc::new(
-                infrastructure::database::SqliteToolRepository::new(database_pool.clone()),
-            );
-            let provenance_lineage_repository: Arc<dyn ProvenanceLineageRepository> = Arc::new(
-                infrastructure::database::SqliteProvenanceLineageRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let provenance_lineage_service = Arc::new(ProvenanceLineageService::new(
-                provenance_lineage_repository.clone(),
-                task_repository.clone(),
-                tool_repository.clone(),
-                asset_repository.clone(),
-                clock.clone(),
-            ));
-            let shot_repository_impl = Arc::new(
-                infrastructure::database::SqliteShotRepository::new(database_pool.clone()),
-            );
-            let shot_repository: Arc<dyn application::ports::ShotRepository> =
-                shot_repository_impl.clone();
-            let shot_bulk_repository: Arc<dyn application::ports::ShotBulkRepository> =
-                shot_repository_impl.clone();
-            let production_queue_repository_impl = Arc::new(
-                infrastructure::database::SqliteProductionQueueRepository::new(database_pool.clone()),
-            );
-            let production_queue_repository: Arc<dyn application::ports::ProductionQueueRepository> =
-                production_queue_repository_impl.clone();
-            let artifact_repository: Arc<dyn application::ports::ArtifactRepository> = Arc::new(
-                infrastructure::database::SqliteArtifactRepository::new(database_pool.clone()),
-            );
-            let shot_batch_repository: Arc<dyn application::ports::ShotBatchRepository> =
-                production_queue_repository_impl.clone();
-            let project_directory_store: Arc<dyn application::ports::ProjectDirectoryStore> =
-                Arc::new(FileSystemProjectDirectoryStore::new(
-                    data_dirs.projects.clone(),
-                ));
-
-            let consistency_scope_binding_service = Arc::new(
-                ConsistencyScopeBindingService::new_with_clock(
-                    consistency_scope_repository.clone(),
-                    consistency_profile_repository.clone(),
-                    reference_set_repository.clone(),
-                    production_structure_repository.clone(),
-                    clock.clone(),
-                ),
-            );
-            let shot_consistency_binding_service = Arc::new(ShotConsistencyBindingService::new(
-                shot_consistency_repository.clone(),
-                shot_repository.clone(),
-                consistency_profile_repository.clone(),
-                reference_set_repository.clone(),
-                clock.clone(),
-            ));
-
-            let project_bootstrap =
-                DefaultProjectBootstrap::new(project_repository.clone(), clock.clone());
-            tauri::async_runtime::block_on(
-            project_bootstrap.ensure_default_project(&data_dirs.projects),
-            )
-            .map_err(|_| AppError::initialization("default project initialization failed"))?;
-
-            let workflow_library_repository: Arc<dyn WorkflowLibraryRepository> = Arc::new(
-                infrastructure::database::SqliteWorkflowLibraryRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let workflow_registry_repository: Arc<
-                dyn application::ports::WorkflowRegistryRepository,
-            > = Arc::new(infrastructure::database::SqliteWorkflowRegistryRepository::new(
-                database_pool.clone(),
-            ));
-            let workflow_recipe_promotion_repository: Arc<
-                dyn application::ports::WorkflowRecipePromotionRepository,
-            > = Arc::new(
-                infrastructure::database::SqliteWorkflowRecipePromotionRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let workflow_recipe_runtime_state_repository: Arc<
-                dyn application::ports::WorkflowRecipeRuntimeStateRepository,
-            > = Arc::new(
-                infrastructure::database::SqliteWorkflowRecipeRuntimeStateRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let workflow_library_source: Arc<dyn WorkflowLibrarySource> = Arc::new(
-                FileSystemWorkflowLibrarySource::new(data_dirs.workflow_library.clone()),
-            );
-            let workflow_run_repository: Arc<dyn WorkflowRunRepository> = Arc::new(
-                infrastructure::database::SqliteWorkflowRunRepository::new(database_pool.clone()),
-            );
-            let runtime_repository: Arc<dyn WorkflowRuntimeRepository> = Arc::new(
-                infrastructure::database::SqliteWorkflowRuntimeRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let runtime_state_repository: Arc<dyn WorkflowRuntimeStateRepository> = Arc::new(
-                infrastructure::database::SqliteWorkflowRuntimeStateRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let runtime_artifact_repository: Arc<
-                dyn application::ports::WorkflowRuntimeArtifactRepository,
-            > = Arc::new(
-                infrastructure::database::SqliteWorkflowRuntimeArtifactRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let package_store: Arc<dyn application::ports::WorkflowPackageStore> =
-                Arc::new(FileSystemWorkflowPackageStore::new(
-                    data_dirs.workflow_library.clone(),
-                    data_dirs.workflow_staging.clone(),
-                ));
-            let project_workflow_binding_repository: Arc<
-                dyn application::ports::ProjectWorkflowBindingRepository,
-            > = Arc::new(
-                infrastructure::database::SqliteProjectWorkflowBindingRepository::new(
-                    database_pool.clone(),
-                ),
-            );
-            let workflow_registry_service = Arc::new(
-                WorkflowRegistryService::new(
-                    runtime_repository.clone(),
-                    runtime_state_repository.clone(),
-                    project_workflow_binding_repository.clone(),
-                    clock.clone(),
-                )
-                .with_registry_repository(workflow_registry_repository)
-                .with_recipe_promotion_repository(workflow_recipe_promotion_repository.clone())
-                .with_recipe_runtime_state_repository(
-                    workflow_recipe_runtime_state_repository.clone(),
-                )
-                .with_runtime_artifact_repository(runtime_artifact_repository.clone())
-                .with_package_store(package_store.clone()),
-            );
-            let workflow_library_service = Arc::new(WorkflowLibraryService::new(
-                workflow_library_source.clone(),
-                workflow_library_repository,
-                clock.clone(),
-            ));
-            if let Err(error) = tauri::async_runtime::block_on(
-                workflow_registry_service.recover_pending_purges(),
-            ) {
-                tracing::error!(
-                    error_type = "WORKFLOW_PURGE_RECOVERY_BLOCKED",
-                    error = %error,
-                    "workflow purge recovery blocked application startup"
-                );
-                return Err(AppError::initialization(
-                    "workflow purge recovery blocked application startup",
-                ));
-            }
-            if let Err(error) = application::builtin_runtime_packages::ensure_installed(
-                &data_dirs.workflow_library,
-            ) {
-                tracing::warn!(error_type = "builtin_runtime_package_install", %error, "builtin runtime package installation skipped");
-            }
-            match tauri::async_runtime::block_on(workflow_library_service.sync()) {
-                Ok(report) => tracing::info!(
-                    packages = report.packages_found,
-                    valid = report.valid,
-                    invalid = report.invalid,
-                    "runtime workflow library synchronized"
-                ),
-                Err(error) => tracing::warn!(
-                    error_type = std::any::type_name_of_val(&error),
-                    "runtime workflow library synchronization skipped"
-                ),
-            }
-
-            let settings_store: Arc<dyn SettingsStore> =
-                Arc::new(JsonSettingsStore::new(data_dirs.config.clone()));
-            let mut loaded_settings =
-                tauri::async_runtime::block_on(settings_store.load());
-            let comfy_config = match ComfyConnectionConfig::from_endpoint(
-                &loaded_settings.settings.comfy.endpoint,
-            ) {
-                Ok(config) => config
-                    .with_auth_header(loaded_settings.settings.comfy.auth_header.clone())
-                    .with_system_proxy(loaded_settings.settings.comfy.allow_system_proxy),
-                Err(_error) => {
-                    tracing::warn!(
-                        error_type = "invalid_persisted_endpoint",
-                        "invalid persisted ComfyUI endpoint; using default"
-                    );
-                    loaded_settings.settings = application::ports::AppSettings::default();
-                    loaded_settings.warning = Some(
-                        "设置文件无法读取，当前已使用默认配置。".to_owned(),
-                    );
-                    ComfyConnectionConfig::default()
-                }
-            };
-            let adapter_factory = Arc::new(ComfyHttpAdapterFactory);
-            let initial_adapter = adapter_factory
-                .create(comfy_config.clone())
-                .map_err(|_| AppError::initialization("ComfyUI HTTP client initialization failed"))?;
-            let comfy_runtime = Arc::new(ComfyRuntime::new(initial_adapter, comfy_config));
-            let comfy_adapter = comfy_runtime.adapter();
-            let comfy_service = Arc::new(ComfyService::from_runtime(comfy_runtime.clone()));
-            let comfy_memory_service = Arc::new(ComfyMemoryService::new(
-                comfy_adapter.clone(),
-                task_repository.clone(),
-                production_queue_repository.clone(),
-            ));
-            let project_workflow_binding_service = Arc::new(
-                ProjectWorkflowBindingService::new(
-                    project_workflow_binding_repository.clone(),
-                    project_repository.clone(),
-                    runtime_repository.clone(),
-                    runtime_state_repository.clone(),
-                    clock.clone(),
-                )
-                .with_registry(workflow_registry_service.clone()),
-            );
-            let workflow_onboarding_service = Arc::new(WorkflowOnboardingService::new(
-                workflow_library_source.clone(),
-                comfy_adapter.clone(),
-                workflow_library_service.clone(),
-                workflow_run_repository,
-                package_store.clone(),
-                clock.clone(),
-            )
-            .with_runtime_state(runtime_repository.clone(), runtime_state_repository.clone())
-            .with_registry_service(workflow_registry_service.clone())
-            .with_draft_store(Arc::new(infrastructure::filesystem::FileSystemWorkflowDraftStore::new(data_dirs.root.join("drafts")))));
-            let workflow_lifecycle_service = Arc::new(WorkflowLifecycleService::new(
-                workflow_library_source.clone(),
-                workflow_library_service.clone(),
-                workflow_onboarding_service.clone(),
-                runtime_repository.clone(),
-                runtime_state_repository.clone(),
-                package_store.clone(),
-                clock.clone(),
-            )
-            .with_project_workflow_binding_repository(
-                project_workflow_binding_repository.clone(),
-            )
-            .with_recipe_runtime_state_repository(
-                workflow_recipe_runtime_state_repository.clone(),
-            )
-            .with_runtime_artifact_repository(runtime_artifact_repository.clone()));
-            let workflow_lifecycle_coordinator = Arc::new(WorkflowLifecycleCoordinator::new(
-                workflow_registry_service.clone(),
-                workflow_lifecycle_service.clone(),
-            ));
-            let workflow_workspace_query_service = Arc::new(WorkflowWorkspaceQueryService::new(
-                workflow_registry_service.clone(),
-                runtime_repository.clone(),
-                runtime_state_repository.clone(),
-                runtime_artifact_repository.clone(),
-                package_store.clone(),
-                workflow_onboarding_service.clone(),
-                clock.clone(),
-            ));
-            let recipe_history_repository: Arc<dyn application::ports::RecipeHistoryQueryRepository> =
-                Arc::new(infrastructure::database::SqliteRecipeHistoryQueryRepository::new(
-                    database_pool.clone(),
-                ));
-            let recipe_history_query_service = Arc::new(RecipeHistoryQueryService::new(
-                recipe_history_repository,
-            ));
-            let task_update_sink: Arc<dyn application::ports::TaskUpdateSink> =
-                Arc::new(TauriTaskUpdateSink::new(app.handle().clone()));
-            let execution_registry = TaskExecutionRegistry::default();
-            let generation_service = Arc::new(
-                GenerationService::new(
-                    task_repository.clone(),
-                    snapshot_repository.clone(),
-                    definition_repository.clone(),
-                    comfy_adapter.clone(),
-                    project_repository.clone(),
-                    asset_store.clone(),
-                    asset_repository.clone(),
-                    clock.clone(),
-                )
-                .with_workflow_compatibility_service(workflow_onboarding_service.clone())
-                .with_new_generation_admission(workflow_registry_service.clone())
-                .with_model_repository(model_repository.clone())
-                .with_provenance_lineage_service(provenance_lineage_service.clone())
-                .with_task_update_sink(task_update_sink.clone())
-                .with_execution_registry(execution_registry.clone()),
-            );
-            let generation_catalog_service =
-                Arc::new(GenerationCatalogService::new(definition_repository.clone())
-                    .with_new_generation_admission(workflow_registry_service.clone()));
-            let task_query_service = Arc::new(TaskQueryService::new(
-                Arc::new(SqliteTaskRepository::new(database_pool.clone())),
-                asset_repository.clone(),
-                definition_repository.clone(),
-            ));
-            let asset_query_service = Arc::new(
-                AssetQueryService::new(
-                    asset_repository.clone(),
-                    asset_store.clone(),
-                    project_repository.clone(),
-                )
-                    .with_output_order_repositories(
-                        Arc::new(SqliteTaskRepository::new(database_pool.clone())),
-                        definition_repository.clone(),
-                    )
-                    .with_organization_repository(organization_repository.clone()),
-            );
-            let asset_library_service = Arc::new(AssetLibraryService::new(
-                asset_browse_repository,
-                organization_repository.clone(),
-            ));
-            let asset_data_service = Arc::new(AssetDataService::new(asset_repository.clone()));
-            let reference_anchor_service = Arc::new(ReferenceAnchorService::new(
-                reference_anchor_repository.clone(),
-                asset_repository.clone(),
-                clock.clone(),
-            ));
-            let consistency_profile_service = Arc::new(ConsistencyProfileService::new(
-                consistency_profile_repository.clone(),
-                reference_set_repository.clone(),
-                project_repository.clone(),
-                clock.clone(),
-            ));
-    let story_entity_service = Arc::new(StoryEntityService::new(story_entity_repository.clone()));
-            let reference_set_service = Arc::new(ReferenceSetService::new(
-                reference_set_repository.clone(),
-                consistency_profile_repository.clone(),
-                asset_repository.clone(),
-                reference_anchor_repository,
-                project_repository.clone(),
-                clock.clone(),
-            ));
-            let asset_usage_service = Arc::new(AssetUsageService::new(asset_usage_repository));
-            let production_structure_service = Arc::new(ProductionStructureService::new(
-                production_structure_repository.clone(),
-                clock.clone(),
-            ));
-            let asset_deletion_service = Arc::new(AssetDeletionService::new(
-                asset_repository.clone(),
-                asset_deletion_repository,
-                project_repository.clone(),
-                asset_store.clone(),
-            ));
-            if let Err(error) = tauri::async_runtime::block_on(asset_deletion_service.recover_pending_deletions()) {
-                tracing::warn!(error = %error, "asset deletion recovery needs attention");
-            }
-            let asset_video_prompt_service = Arc::new(AssetVideoPromptService::new(
-                asset_video_prompt_repository,
-                asset_repository.clone(),
-                clock.clone(),
-            ));
-            let task_history_service = Arc::new(TaskHistoryService::new(
-                task_history_repository,
-                snapshot_repository.clone(),
-                definition_repository.clone(),
-                asset_repository.clone(),
-            ));
-            let source_asset_import_service = Arc::new(SourceAssetImportService::new(
-                project_repository.clone(),
-                asset_store.clone(),
-                asset_repository.clone(),
-                clock.clone(),
-            ));
-            let task_cancellation_service = Arc::new(TaskCancellationService::new(
-                task_repository.clone(),
-                execution_registry.clone(),
-                clock.clone(),
-                task_update_sink.clone(),
-            ));
-            let task_recovery_service = Arc::new(TaskRecoveryService::new(
-                task_repository.clone(),
-                snapshot_repository.clone(),
-                asset_repository.clone(),
-                comfy_adapter.clone(),
-                project_repository.clone(),
-                asset_store.clone(),
-                clock.clone(),
-                task_update_sink,
-            ).with_execution_registry(execution_registry));
-            let production_queue_service = Arc::new(ProductionQueueService::new(
-                production_queue_repository.clone(),
-                task_repository.clone(),
-                definition_repository.clone(),
-                generation_service.clone(),
-                shot_batch_repository.clone(),
-                task_recovery_service.clone(),
-                clock.clone(),
-            ).with_new_generation_admission(workflow_registry_service.clone())
-            .with_task_cancellation(task_cancellation_service.clone()));
-            let production_start_admission_service = Arc::new(
-                ProductionStartAdmissionService::new(
-                    production_queue_service.clone(),
-                    comfy_service.clone(),
-                    workflow_lifecycle_service.clone(),
-                )
-                .with_data_root(data_dirs.root.clone()),
-            );
-            let retry_admission: Arc<dyn application::production_queue_service::ProductionRetryAdmission> = production_start_admission_service.clone();
-            production_queue_service.set_retry_admission(Arc::downgrade(&retry_admission));
-            let artifact_service = Arc::new(ArtifactService::new(
-                artifact_repository,
-                project_repository.clone(),
-                task_repository.clone(),
-                production_queue_service.clone(),
-                clock.clone(),
-            ));
-            let production_audit_service = Arc::new(ProductionAuditService::new(Arc::new(
-                database::SqliteProductionAuditRepository::new(database_pool.clone()),
-            )));
-            let workflow_benchmark_service = Arc::new(
-                WorkflowBenchmarkService::new(
-                    Arc::new(database::SqliteWorkflowBenchmarkRepository::new(
-                        database_pool.clone(),
-                    )),
-                    definition_repository.clone(),
-                    preset_repository.clone(),
-                    production_queue_service.clone(),
-                    clock.clone(),
-                )
-                .with_start_admission_service(production_start_admission_service.clone()),
-            );
-            let production_orchestrator_service = Arc::new(
-                ProductionOrchestratorService::new(
-                    Arc::new(database::SqliteProductionOrchestratorRepository::new(
-                        database_pool.clone(),
-                    )),
-                    definition_repository.clone(),
-                    production_queue_service.clone(),
-                    task_cancellation_service.clone(),
-                    clock.clone(),
-                )
-                .with_start_admission_service(production_start_admission_service.clone()),
-            );
-            let h3_local_import_service = Arc::new(
-                H3LocalImportService::new(
-                    source_asset_import_service.clone(),
-                    asset_video_prompt_service.clone(),
-                    production_queue_service.clone(),
-                    clock.clone(),
-                )
-                .with_start_admission_service(production_start_admission_service.clone()),
-            );
-            let package_generation_definitions = tauri::async_runtime::block_on(
-                definition_repository.list_available(),
-            )
-            .unwrap_or_default();
-            let package_h3_config = ProductionPackageH3Config::from_available_definitions(&package_generation_definitions);
-            let production_package_service = Arc::new(ProductionPackageService::new(
-                ProductionPackageInspector::new(),
-                h3_local_import_service.clone(),
-                source_asset_import_service.clone(),
-                production_queue_service.clone(),
-                package_h3_config,
-                clock.clone(),
-            )
-            .with_project_workflow_binding_service(project_workflow_binding_service.clone()));
-            let diagnostics_service = Arc::new(DiagnosticsService::new(
-                Arc::new(database::SqliteDatabaseHealthProbe::new(database_pool.clone())),
-                task_repository.clone(),
-                comfy_service.clone(),
-                workflow_lifecycle_service.clone(),
-                production_queue_service.clone(),
-                data_dirs.logs.clone(),
+            let runtime = composition::wiring::build_runtime(
+                app.handle().clone(),
+                database_pool,
+                data_dirs,
+                default_data_root,
                 logging_status,
-            ));
-            let settings_service = Arc::new(SettingsService::new(
-                settings_store,
-                loaded_settings,
-                comfy_runtime,
-                comfy_service.clone(),
-                diagnostics_service.clone(),
-                production_queue_service.clone(),
-                adapter_factory,
-            ));
-            {
-                let pref_settings = settings_service.clone();
-                production_queue_service.set_desktop_preferences_hook(
-                    comfy_adapter.clone(),
-                    Arc::new(move || pref_settings.desktop_preferences()),
-                );
-            }
-            let comfy_preflight_service = Arc::new(ComfyPreflightService::new(
-                comfy_service.clone(),
-                diagnostics_service.clone(),
-                workflow_lifecycle_service.clone(),
-            ));
-            let video_input_preparer = Arc::new(application::generation_input_preparer::GenerationInputPreparer::new(
-                asset_repository.clone(), asset_store.clone(), project_repository.clone(), comfy_adapter.clone(),
-            ));
-            let shot_video_input_service = Arc::new(application::shot_video_input_service::ShotVideoInputService::new(
-                asset_repository.clone(),
-                Arc::new(database::repositories::SqliteShotVideoInputRepository::new(database_pool.clone())),
-                shot_repository.clone(), definition_repository.clone(), workflow_registry_service.clone(),
-                video_input_preparer, clock.clone(),
-            ).with_story_entities(story_entity_repository.clone()));
-            let shot_context_resolver = Arc::new(ShotContextResolver::new(
-                project_repository.clone(),
-                production_structure_repository.clone(),
-                shot_repository.clone(),
-                consistency_scope_repository.clone(),
-                consistency_profile_repository.clone(),
-                reference_set_repository.clone(),
-                shot_consistency_repository.clone(),
-                asset_repository.clone(),
-                clock.clone(),
-            ).with_video_inputs(shot_video_input_service.clone()));
-            let shot_readiness_service = Arc::new(ShotReadinessService::new(
-                shot_context_resolver.clone(),
-                comfy_preflight_service.clone(),
-                workflow_lifecycle_service.clone(),
-                production_structure_repository.clone(),
-            ));
-            let project_context = ProjectServices::build(composition::project::ProjectContextDependencies {
-                projects: project_repository.clone(),
-                directories: project_directory_store,
-                clock: clock.clone(),
-                overview_query: Arc::new(database::SqliteProjectCommandCenterRepository::new(database_pool.clone())),
-                manifest_query: Arc::new(database::SqliteProjectManifestRepository::new(database_pool.clone())),
-                backup: Arc::new(SqliteProjectBackupRepository::new(database_pool.clone())),
-                audit: production_audit_service.clone(),
-                workflow_binding: project_workflow_binding_service.clone(),
-                comfy_cache: Some((comfy_service.clone(), comfy_preflight_service.clone())),
-                projects_dir: data_dirs.projects.clone(),
-                cache_dir: data_dirs.cache.clone(),
-            });
-            if let Err(error) = tauri::async_runtime::block_on(
-                project_context.backup.recover_interrupted_restores(project_repository.as_ref()),
-            ) {
-                tracing::warn!(error = %error, "project restore recovery needs attention");
-            }
-            let organization_service = Arc::new(OrganizationService::new(
-                organization_repository.clone(),
-                clock.clone(),
-            ));
-            let project_template_service = Arc::new(ProjectTemplateService::new(
-                organization_repository,
-                definition_repository.clone(),
-                project_context.project.clone(),
-                clock.clone(),
-            ));
-            let preset_service = Arc::new(PresetService::new(
-                preset_repository.clone(),
-                definition_repository.clone(),
-                asset_repository.clone(),
-                clock.clone(),
-            ));
-            let prompt_library_service = Arc::new(PromptLibraryService::new(
-                prompt_library_repository.clone(),
-                clock.clone(),
-            ));
-            let model_service = Arc::new(ModelService::new(model_repository, clock.clone()));
-            let tool_service = Arc::new(ToolService::new(tool_repository.clone(), clock.clone()));
-            let shot_bulk_service = Arc::new(ShotBulkService::new(
-                shot_bulk_repository.clone(),
-                definition_repository.clone(),
-                prompt_library_repository.clone(),
-                clock.clone(),
-            ));
-            let external_production_handoff_service = Arc::new(ExternalProductionHandoffService::new(
-                external_production_handoff_repository,
-                project_repository.clone(),
-                asset_repository.clone(),
-                definition_repository.clone(),
-                clock.clone(),
-            ));
-            let shot_service = Arc::new(ShotService::new(
-                shot_repository.clone(),
-                task_repository.clone(),
-                asset_repository.clone(),
-                definition_repository.clone(),
-                prompt_library_repository.clone(),
-                task_query_service.clone(),
-                shot_batch_repository.clone(),
-                clock.clone(),
-            )
-            .with_row_edit_repository(Arc::new(infrastructure::database::repositories::story_entity::SqliteShotRowEditRepository::new(database_pool.clone())))
-            .with_stage_prompt_repository(shot_bulk_repository.clone())
-            .with_generation_snapshot_repository(snapshot_repository.clone()).with_video_inputs(shot_video_input_service.clone()).with_asset_query(asset_query_service.clone()));
-            let shot_batch_service = Arc::new(ShotBatchService::new(
-                shot_repository,
-                shot_batch_repository.clone(),
-                task_repository.clone(),
-                asset_repository.clone(),
-                definition_repository.clone(),
-                project_repository.clone(),
-                clock.clone(),
-            )
-            .with_stage_prompt_repository(shot_bulk_repository.clone()).with_video_inputs(shot_video_input_service.clone())
-            .with_new_generation_admission(workflow_registry_service.clone()));
-            let production_preparation_service = Arc::new(ProductionPreparationService::new(
-                shot_batch_service.clone(),
-                shot_batch_repository.clone(),
-                shot_readiness_service.clone(),
-                definition_repository.clone(),
-                project_repository.clone(),
-                clock.clone(),
-            ));
-            let batch_workflow_preset_service = Arc::new(BatchWorkflowPresetService::new(
-                settings_service.clone(),
-                definition_repository.clone(),
-            ));
-            let scene_production_service = Arc::new(SceneProductionService::new(
-                production_structure_service.clone(),
-                shot_batch_service.clone(),
-            ));
-            let episode_production_service = Arc::new(EpisodeProductionService::new(
-                production_structure_service.clone(),
-                scene_production_service.clone(),
-            ));
-            let series_production_service = Arc::new(SeriesProductionService::new(
-                production_structure_service.clone(),
-                episode_production_service.clone(),
-            ));
-            let production_batch_runbook_service = Arc::new(ProductionBatchRunbookService::new(
-                production_structure_service.clone(),
-                production_queue_repository_impl.clone(),
-                production_queue_service.clone(),
-            ));
+            )?;
             if let Ok(mut slot) = setup_media_protocol_slot.lock() {
-                *slot = Some(Arc::new(MediaProtocolService::new(
-                    asset_repository.clone(),
-                    asset_store.clone(),
-                    project_repository.clone(),
-                )));
+                *slot = Some(runtime.media_protocol);
             }
-            let repair_job_runner = Arc::new(application::repair_jobs::RepairJobRunner::new(
-                Arc::new(infrastructure::database::SqliteRepairJobRepository::new(
-                    database_pool.clone(),
-                )),
-                clock.clone(),
-                {
-                    // W-03: un-strand versions first so the recipe jobs see
-                    // the restored versions.
-                    let mut jobs: Vec<Arc<dyn application::repair_jobs::RepairJob>> =
-                        vec![Arc::new(
-                            application::repair_jobs::registry_jobs::RegistryStrandedVersionsJob::new(
-                                Arc::new(infrastructure::database::SqliteWorkflowRegistryRepository::new(
-                                    database_pool.clone(),
-                                )),
-                                clock.clone(),
-                            ),
-                        )];
-                    jobs.extend(application::repair_jobs::recipe_jobs::RecipeRepairJob::all(
-                        workflow_onboarding_service.clone(),
-                        Some(workflow_recipe_promotion_repository.clone()),
-                        Some(project_workflow_binding_repository.clone()),
-                        clock.clone(),
-                    ));
-                    jobs
-                },
-            ));
-            let folder_import_service=Arc::new(application::folder_batch_import_service::FolderBatchImportService::new(
-                definition_repository.clone(),workflow_registry_service.clone(),shot_bulk_repository.clone(),
-                story_entity_service.clone(),asset_repository.clone(),project_repository.clone(),clock.clone(),
-            ).with_commit_services(application::folder_batch_import_service::CommitServices {
-                bulk:shot_bulk_service.clone(),shots:shot_service.clone(),source:source_asset_import_service.clone(),
-                inputs:shot_video_input_service.clone(),batch:shot_batch_service.clone(),queue:production_queue_service.clone(),
-                deletion:asset_deletion_service.clone(),start:production_start_admission_service.clone(),
-            }));
-            let startup_repair_jobs = repair_job_runner.clone();
-            let startup_recovery = task_recovery_service.clone();
-            let startup_production_queue = production_queue_service.clone();
-            let startup_start_admission = production_start_admission_service.clone();
-            app.manage(AppState::new(
-                ProductionServices {
-                    orchestrator: production_orchestrator_service,
-                    package: production_package_service,
-                    queue: production_queue_service,
-                    admission: production_start_admission_service,
-                    audit: production_audit_service,
-                    preparation: production_preparation_service,
-                    batch_runbook: production_batch_runbook_service,
-                    scene: scene_production_service,
-                    episode: episode_production_service,
-                    series: series_production_service,
-                    external_handoff: external_production_handoff_service,
-                },
-                WorkflowServices {
-                    files: Arc::new(application::workflow_file_service::WorkflowFileService::new(Arc::new(infrastructure::filesystem::FileSystemWorkflowFileStore))),
-                    library: workflow_library_service,
-                    registry: workflow_registry_service,
-                    workspace_query: workflow_workspace_query_service,
-                    recipe_history_query: recipe_history_query_service,
-                    onboarding: workflow_onboarding_service,
-                    lifecycle: workflow_lifecycle_service,
-                    lifecycle_coordinator: workflow_lifecycle_coordinator,
-                    benchmark: workflow_benchmark_service,
-                },
-                AssetServices {
-                    query: asset_query_service,
-                    library: asset_library_service,
-                    data: asset_data_service,
-                    usage: asset_usage_service,
-                    deletion: asset_deletion_service,
-                    video_prompt: asset_video_prompt_service,
-                    source_import: source_asset_import_service,
-                    artifact: artifact_service,
-                },
-                project_context,
-                ShotServices {
-                    folder_import: folder_import_service,
-                    shot: shot_service,
-                    video_inputs: shot_video_input_service,
-                    batch: shot_batch_service,
-                    bulk: shot_bulk_service,
-                    readiness: shot_readiness_service,
-                    context_resolver: shot_context_resolver,
-                    reference_anchor: reference_anchor_service,
-                    reference_set: reference_set_service,
-                    consistency_profile: consistency_profile_service,
-            story_entities: story_entity_service,
-                    consistency_scope_binding: consistency_scope_binding_service,
-                    consistency_binding: shot_consistency_binding_service,
-                },
-                CatalogServices {
-                    generation: generation_catalog_service,
-                    preset: preset_service,
-                    prompt_library: prompt_library_service,
-                    model: model_service,
-                    tool: tool_service,
-                    h3_local_import: h3_local_import_service,
-                    batch_workflow_preset: batch_workflow_preset_service,
-                },
-                TaskServices {
-                    query: task_query_service,
-                    history: task_history_service,
-                    cancellation: task_cancellation_service,
-                    recovery: task_recovery_service,
-                    provenance_lineage: provenance_lineage_service,
-                },
-                OrganizationServices {
-                    organization: organization_service,
-                    project_template: project_template_service,
-                    production_structure: production_structure_service,
-                },
-                SystemServices {
-                    data_dirs,
-                    default_data_root: Arc::new(default_data_root),
-                    unsaved_draft: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    comfy: comfy_service,
-                    comfy_memory: comfy_memory_service,
-                    comfy_preflight: comfy_preflight_service,
-                    diagnostics: diagnostics_service,
-                    settings: settings_service.clone(),
-                    repair_jobs: repair_job_runner.clone(),
-                },
-            ));
+            let settings_service = runtime.settings;
+            let startup_repair_jobs = runtime.repair_jobs;
+            let startup_recovery = runtime.recovery;
+            let startup_production_queue = runtime.production_queue;
+            let startup_start_admission = runtime.start_admission;
+            app.manage(runtime.state);
 
             if let (Some(main_window), Some(saved_geometry)) = (
                 app.get_webview_window("main"),
                 settings_service.window_state(),
             ) {
-                restore_window_geometry(&main_window, &saved_geometry);
+                desktop_shell::restore_window_geometry(&main_window, &saved_geometry);
             }
 
             tauri::async_runtime::spawn(async move {
@@ -1258,127 +283,13 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             }
             Ok(result?)
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-
-                let window = window.clone();
-                let app_handle = window.app_handle().clone();
-                let state_handles = app_handle.try_state::<AppState>().map(|state| {
-                    (
-                        Arc::clone(&state.system.diagnostics),
-                        Arc::clone(&state.system.settings),
-                        state
-                            .system
-                            .unsaved_draft
-                            .load(std::sync::atomic::Ordering::SeqCst),
-                    )
-                });
-                let previous_geometry = state_handles
-                    .as_ref()
-                    .and_then(|(_, settings, _)| settings.window_state());
-                let snapshot_geometry =
-                    capture_window_geometry(&window, previous_geometry.as_ref());
-
-                tauri::async_runtime::spawn(async move {
-                    let (diagnostics_service, settings_service, has_unsaved_draft) =
-                        match state_handles {
-                            Some((diag, settings, dirty)) => (Some(diag), Some(settings), dirty),
-                            None => (None, None, false),
-                        };
-                    let persist_and_close = move |win: tauri::Window,
-                                                  settings: Option<Arc<SettingsService>>,
-                                                  geom: Option<application::ports::WindowGeometry>| {
-                        tauri::async_runtime::spawn(async move {
-                            if let (Some(settings), Some(geom)) = (settings, geom) {
-                                let _ = settings.save_window_state(geom).await;
-                            }
-                            let _ = win.destroy();
-                        });
-                    };
-
-                    let activity = match diagnostics_service {
-                        Some(service) => tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            service.runtime_activity_status(),
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok),
-                        None => None,
-                    };
-
-                    let Some(activity) = activity else {
-                        let settings_clone = settings_service.clone();
-                        let geom_clone = snapshot_geometry.clone();
-                        app_handle
-                            .dialog()
-                            .message(
-                                "暂时无法确认任务状态。为保护正在运行的任务，是否仍要退出？",
-                            )
-                            .title("安全退出")
-                            .buttons(MessageDialogButtons::OkCancelCustom(
-                                "退出应用".to_owned(),
-                                "继续运行".to_owned(),
-                            ))
-                            .parent(&window)
-                            .show(move |confirmed| {
-                                if confirmed {
-                                    tracing::info!("safe exit confirmed");
-                                    persist_and_close(window, settings_clone, geom_clone);
-                                } else {
-                                    tracing::info!("safe exit cancelled");
-                                }
-                            });
-                        return;
-                    };
-
-                    if activity.active_task_count == 0 && !activity.production_busy {
-                        if !has_unsaved_draft {
-                            persist_and_close(window, settings_service, snapshot_geometry);
-                            return;
-                        }
-                        let settings_clone = settings_service.clone();
-                        let geom_clone = snapshot_geometry.clone();
-                        app_handle
-                            .dialog()
-                            .message("当前有尚未保存的编辑内容。退出会丢弃这些修改，是否仍要退出？")
-                            .title("确认退出")
-                            .buttons(MessageDialogButtons::OkCancelCustom(
-                                "放弃并退出".to_owned(),
-                                "返回保存".to_owned(),
-                            ))
-                            .parent(&window)
-                            .show(move |confirmed| {
-                                if confirmed {
-                                    persist_and_close(window, settings_clone, geom_clone);
-                                }
-                            });
-                        return;
-                    }
-
-                    let settings_clone = settings_service.clone();
-                    let geom_clone = snapshot_geometry.clone();
-                    app_handle
-                        .dialog()
-                        .message(
-                            "当前仍有生成任务或生产队列正在运行。\n\n退出不会取消任务，但关闭期间将无法显示实时进度；尚未保存的输入将被丢弃。",
-                        )
-                        .title("安全退出")
-                        .buttons(MessageDialogButtons::OkCancelCustom(
-                            "退出应用".to_owned(),
-                            "继续运行".to_owned(),
-                        ))
-                        .parent(&window)
-                        .show(move |confirmed| {
-                            if confirmed {
-                                tracing::info!("safe exit confirmed");
-                                persist_and_close(window, settings_clone, geom_clone);
-                            } else {
-                                tracing::info!("safe exit cancelled");
-                            }
-                        });
-                });
+                desktop_shell::handle_window_close_requested(
+                    window.clone(),
+                    Arc::clone(&close_prompt_active),
+                );
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1446,6 +357,7 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::shot_readiness::scene_preflight,
             commands::settings::comfy_environment_profiles_list,
             commands::settings::comfy_environment_profile_save,
+            commands::settings::comfy_environment_profile_test,
             commands::settings::comfy_environment_profile_delete,
             commands::settings::comfy_environment_profile_apply,
             commands::settings::runtime_profiles_list,
@@ -1461,15 +373,11 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::settings::app_set_unsaved_draft,
             commands::settings::storage_summary_get,
             commands::settings::storage_data_root_pick_and_set,
+            commands::settings::storage_data_root_cancel_migration,
             commands::settings::storage_data_root_reset,
             commands::settings::storage_open_directory,
             commands::settings::storage_wal_checkpoint,
             commands::settings::storage_cleanup_rejected_videos,
-            commands::batch_workflow_preset::batch_workflow_presets_list,
-            commands::batch_workflow_preset::batch_workflow_preset_create,
-            commands::batch_workflow_preset::batch_workflow_preset_update,
-            commands::batch_workflow_preset::batch_workflow_preset_delete,
-            commands::workflow_library::workflow_library_refresh,
             commands::workflow_onboarding::workflow_onboarding_pick_api_workflow,
             commands::workflow_onboarding::workflow_onboarding_import_path,
             commands::workflow_onboarding::workflow_onboarding_auto_import_api_workflow,
@@ -1521,16 +429,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::workflow_lifecycle::workflow_version_delete,
             commands::workflow_lifecycle::workflow_delete_workflow,
             commands::workflow_lifecycle::workflow_restore_version,
-            commands::workflow_benchmark::workflow_benchmark_preview,
-            commands::workflow_benchmark::workflow_benchmark_create,
-            commands::workflow_benchmark::workflow_benchmark_list,
-            commands::workflow_benchmark::workflow_benchmark_get,
-            commands::workflow_benchmark::workflow_benchmark_set_winner,
-            commands::workflow_benchmark::workflow_benchmark_set_recommendation,
-            commands::workflow_benchmark::workflow_benchmark_save_quality,
-            commands::workflow_benchmark::workflow_benchmark_clone,
-            commands::workflow_benchmark::workflow_benchmark_queue_existing,
-            commands::workflow_benchmark::workflow_benchmark_delete,
             commands::catalog::generation_catalog_list,
             commands::generation::generation_create,
             commands::generation::workflow_execution_preflight,
@@ -1542,15 +440,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::folder_batch_import::folder_batch_import_rescan,
             commands::folder_batch_import::folder_batch_import_discard,
             commands::folder_batch_import::folder_batch_import_commit,
-            commands::h3_local_import::h3_local_import_pick_directory,
-            commands::h3_local_import::h3_local_import_rescan,
-            commands::h3_local_import::h3_local_import_commit,
-            commands::h3_local_import::h3_local_import_update_project_segment_draft,
-            commands::production_package::production_package_pick_root,
-            commands::production_package::production_package_inspect,
-            commands::production_package::production_package_create_batches,
-            commands::production_package_discovery::production_package_discover,
-            commands::production_package_provenance::production_package_bindings_list,
             commands::production_queue::production_queue_create,
             commands::production_queue::production_queue_list,
             commands::production_queue::production_queue_overview,
@@ -1584,17 +473,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::production_audit::production_audit_integrity,
             commands::production_audit::production_audit_snapshot_detail,
             commands::production_batch_runbook::production_batch_runbook,
-            commands::production_orchestrator::production_run_create,
-            commands::production_orchestrator::production_run_list,
-            commands::production_orchestrator::production_run_get,
-            commands::production_orchestrator::production_run_run_images,
-            commands::production_orchestrator::production_run_select_assets,
-            commands::production_orchestrator::production_run_run_video,
-            commands::production_orchestrator::production_run_retry_video,
-            commands::production_orchestrator::production_run_refresh,
-            commands::production_orchestrator::production_run_cancel,
-            commands::production_orchestrator::production_run_template_save,
-            commands::production_orchestrator::production_run_template_list,
             commands::project::project_list,
             commands::project::project_create,
             commands::project::project_update,
@@ -1605,45 +483,10 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::project::project_backup_inspect,
             commands::project::project_backup_restore,
             commands::project::project_manifest_export,
-            commands::project_command_center::project_command_center_get,
-            commands::prompt_library::prompt_library_list,
-            commands::prompt_library::prompt_library_get,
-            commands::prompt_library::prompt_library_create,
-            commands::prompt_library::prompt_library_add_version,
-            commands::prompt_library::prompt_library_update_metadata,
-            commands::prompt_library::prompt_library_delete,
-            commands::model::model_list,
-            commands::model::model_get,
-            commands::model::model_create,
-            commands::model::model_update,
-            commands::model::model_delete,
-            commands::model::model_version_list,
-            commands::model::model_version_current,
-            commands::model::model_version_get,
-            commands::model::model_version_create,
-            commands::tool::tool_list,
-            commands::tool::tool_get,
-            commands::tool::tool_create,
-            commands::tool::tool_update,
-            commands::tool::tool_delete,
-            commands::tool::tool_instance_list,
-            commands::tool::tool_instance_get,
-            commands::tool::tool_instance_create,
-            commands::tool::tool_instance_record_health,
-            commands::tool::tool_version_list,
-            commands::tool::tool_version_get,
-            commands::tool::tool_version_create,
-            commands::tool::tool_capability_list,
-            commands::tool::tool_capability_create,
             commands::provenance_lineage::generation_tool_usage_create,
             commands::provenance_lineage::generation_tool_usage_list,
             commands::provenance_lineage::generation_asset_version_link_create,
             commands::provenance_lineage::generation_asset_version_link_list,
-            commands::reference_anchor::reference_anchors_list,
-            commands::reference_anchor::reference_anchor_get,
-            commands::reference_anchor::reference_anchor_create,
-            commands::reference_anchor::reference_anchor_update,
-            commands::reference_anchor::reference_anchor_delete,
             commands::consistency_assets::consistency_profile_list,
             commands::product::product_story_entity_list,
             commands::product::product_story_entity_get,
@@ -1680,27 +523,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::consistency_assets::asset_usage_get,
             commands::consistency_assets::profile_usage_get,
             commands::consistency_assets::reference_set_usage_get,
-            commands::consistency_bindings::consistency_scope_binding_get,
-            commands::consistency_bindings::consistency_scope_binding_replace,
-            commands::consistency_bindings::shot_consistency_binding_get,
-            commands::consistency_bindings::shot_consistency_binding_replace,
-            commands::consistency_bindings::shot_context_draft_get,
-            commands::production_structure::production_structure_tree,
-            commands::production_structure::production_series_create,
-            commands::production_structure::production_series_update,
-            commands::production_structure::production_series_delete,
-            commands::production_structure::production_series_reorder,
-            commands::production_structure::production_episode_create,
-            commands::production_structure::production_episode_update,
-            commands::production_structure::production_episode_delete,
-            commands::production_structure::production_episode_reorder,
-            commands::production_structure::production_scene_create,
-            commands::production_structure::production_scene_update,
-            commands::production_structure::production_scene_delete,
-            commands::production_structure::production_scene_reorder,
-            commands::production_structure::production_scene_assign_shots,
-            commands::production_structure::production_scene_unassign_shots,
-            commands::production_structure::production_scene_reorder_shots,
             commands::external_production_handoff::external_production_handoff_preview,
             commands::external_production_handoff::external_production_handoff_confirm,
             commands::external_production_handoff::external_production_handoff_list,
@@ -1718,8 +540,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::shot::shot_video_inputs_assets,
             commands::shot::shot_result_select,
             commands::shot::shot_generate,
-            commands::shot_batch::shot_batch_plan,
-            commands::shot_batch::shot_batch_create,
             commands::scene_production::scene_production_plan,
             commands::scene_production::scene_production_prepare,
             commands::scene_production::scene_production_readiness_summary,
@@ -1734,10 +554,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::production_preparation::shot_production_plan_detail,
             commands::production_preparation::project_production_preflight,
             commands::production_preparation::project_production_admit,
-            commands::shot_bulk::preview_shot_bulk_import,
-            commands::shot_bulk::commit_shot_bulk_import,
-            commands::shot_bulk::bulk_assign_shot_prompt,
-            commands::shot_bulk::bulk_set_shot_stage_config,
             commands::organization::project_template_list,
             commands::organization::project_template_create,
             commands::organization::project_template_update,
@@ -1751,12 +567,6 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
             commands::task::task_history_page,
             commands::task::task_get_detail,
             commands::task::task_get_reusable_draft,
-            commands::preset::preset_list,
-            commands::preset::preset_create,
-            commands::preset::preset_update,
-            commands::preset::preset_delete,
-            commands::preset::preset_get_preferred,
-            commands::preset::preset_set_preferred,
             commands::asset::asset_list_by_task,
             commands::asset::asset_list_recent,
             commands::asset::asset_pick_and_import_image,
@@ -1788,100 +598,4 @@ fn run_application(logging_status: LoggingStatus) -> Result<(), AppError> {
         ])
         .run(tauri::generate_context!())
         .map_err(|_| AppError::initialization("Tauri runtime failed"))
-}
-
-fn query_param(query: Option<&str>, key: &str) -> Option<String> {
-    query?
-        .split('&')
-        .filter_map(|part| part.split_once('='))
-        .find(|(candidate, _)| *candidate == key)
-        .and_then(|(_, value)| percent_decode(value))
-}
-
-fn percent_decode(value: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut chars = value.as_bytes().iter().copied();
-    while let Some(byte) = chars.next() {
-        match byte {
-            b'+' => bytes.push(b' '),
-            b'%' => {
-                let high = chars.next().and_then(hex_value)?;
-                let low = chars.next().and_then(hex_value)?;
-                bytes.push((high << 4) | low);
-            }
-            other => bytes.push(other),
-        }
-    }
-    String::from_utf8(bytes).ok()
-}
-
-fn hex_value(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn capture_window_geometry(
-    window: &tauri::Window,
-    previous: Option<&application::ports::WindowGeometry>,
-) -> Option<application::ports::WindowGeometry> {
-    if window.is_minimized().unwrap_or(false) {
-        return None;
-    }
-    let maximized = window.is_maximized().unwrap_or(false);
-    if maximized {
-        return Some(application::ports::WindowGeometry {
-            x: previous.map(|g| g.x).unwrap_or(100),
-            y: previous.map(|g| g.y).unwrap_or(80),
-            width: previous.map(|g| g.width).unwrap_or(1280),
-            height: previous.map(|g| g.height).unwrap_or(800),
-            maximized: true,
-        });
-    }
-    let size = window.inner_size().ok()?;
-    let position = window.outer_position().ok()?;
-    if size.width < 800 || size.height < 500 {
-        return None;
-    }
-    Some(application::ports::WindowGeometry {
-        x: position.x,
-        y: position.y,
-        width: size.width,
-        height: size.height,
-        maximized: false,
-    })
-}
-
-fn restore_window_geometry(
-    window: &tauri::WebviewWindow,
-    saved: &application::ports::WindowGeometry,
-) {
-    let width = saved.width.clamp(1000, 7680);
-    let height = saved.height.clamp(700, 4320);
-    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
-    let visible_on_monitor = window
-        .available_monitors()
-        .ok()
-        .map(|monitors| {
-            monitors.iter().any(|monitor| {
-                let pos = monitor.position();
-                let sz = monitor.size();
-                let right = pos.x.saturating_add(sz.width as i32);
-                let bottom = pos.y.saturating_add(sz.height as i32);
-                saved.x >= pos.x.saturating_sub(80)
-                    && saved.x < right.saturating_sub(120)
-                    && saved.y >= pos.y.saturating_sub(40)
-                    && saved.y < bottom.saturating_sub(120)
-            })
-        })
-        .unwrap_or(false);
-    if visible_on_monitor {
-        let _ = window.set_position(tauri::PhysicalPosition::new(saved.x, saved.y));
-    }
-    if saved.maximized {
-        let _ = window.maximize();
-    }
 }

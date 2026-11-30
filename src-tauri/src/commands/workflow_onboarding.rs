@@ -29,7 +29,14 @@ pub(crate) async fn pick_api_workflow_file(
     if let Some(window) = app_handle.webview_windows().into_values().next() {
         dialog = dialog.set_parent(&window);
     }
-    let Some(file) = dialog.blocking_pick_file() else {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    dialog.pick_file(move |file| {
+        let _ = tx.send(file);
+    });
+    let Some(file) = rx
+        .await
+        .map_err(|_| AppError::filesystem("selected workflow file picker aborted"))?
+    else {
         return Ok(None);
     };
 

@@ -4,22 +4,71 @@ use crate::{
     error::AppError,
 };
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComfyEnvironmentProfileView {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub auth_configured: bool,
+    pub allow_system_proxy: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<ComfyEnvironmentProfile> for ComfyEnvironmentProfileView {
+    fn from(profile: ComfyEnvironmentProfile) -> Self {
+        Self {
+            id: profile.id,
+            name: profile.name,
+            endpoint: profile.endpoint,
+            auth_configured: profile
+                .auth_header
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            allow_system_proxy: profile.allow_system_proxy,
+            created_at: profile.created_at,
+            updated_at: profile.updated_at,
+        }
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn comfy_environment_profiles_list(
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<ComfyEnvironmentProfile>, AppError> {
-    Ok(state.system.settings.comfy_environment_profiles())
+) -> Result<Vec<ComfyEnvironmentProfileView>, AppError> {
+    Ok(state
+        .system
+        .settings
+        .comfy_environment_profiles()
+        .into_iter()
+        .map(ComfyEnvironmentProfileView::from)
+        .collect())
 }
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn comfy_environment_profile_save(
     state: tauri::State<'_, AppState>,
     profile: ComfyEnvironmentProfile,
-) -> Result<ComfyEnvironmentProfile, AppError> {
+    clear_auth_header: Option<bool>,
+) -> Result<ComfyEnvironmentProfileView, AppError> {
     state
         .system
         .settings
-        .save_comfy_environment_profile(profile)
+        .save_comfy_environment_profile_with_options(profile, clear_auth_header.unwrap_or(false))
+        .await
+        .map(ComfyEnvironmentProfileView::from)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn comfy_environment_profile_test(
+    state: tauri::State<'_, AppState>,
+    profile_id: String,
+) -> Result<crate::application::settings_service::EndpointTestView, AppError> {
+    state
+        .system
+        .settings
+        .test_comfy_environment_profile(&profile_id)
         .await
 }
 
@@ -290,6 +339,11 @@ pub async fn storage_data_root_pick_and_set(
         migrated_bytes: 0,
         backup_retained_path: source.to_string_lossy().into_owned(),
     }))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn storage_data_root_cancel_migration() -> Result<(), AppError> {
+    crate::infrastructure::filesystem::cancel_pending_data_root_migration()
 }
 
 #[tauri::command(rename_all = "camelCase")]

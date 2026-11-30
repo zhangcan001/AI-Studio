@@ -7440,9 +7440,6 @@ fn sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::application::{
-        generation_input_preparer::GenerationInputValue, preset_service::PresetService,
-    };
     use crate::{
         application::ports::{
             ComfyEventSubscription, ComfyHealth, ComfyHistory, ComfyInputUpload, ComfyOutputData,
@@ -7453,8 +7450,7 @@ pub(crate) mod tests {
         domain::OutputType,
         infrastructure::{
             database::{
-                initialize, SqliteAssetRepository, SqliteGenerationDefinitionRepository,
-                SqlitePresetRepository, SqliteProjectWorkflowBindingRepository,
+                initialize, SqliteProjectWorkflowBindingRepository,
                 SqliteWorkflowLibraryRepository, SqliteWorkflowRuntimeRepository,
                 SqliteWorkflowRuntimeStateRepository,
             },
@@ -8721,60 +8717,6 @@ outputs: []
                 .await
                 .unwrap(),
             2
-        );
-
-        sqlx::query(
-            "INSERT INTO projects (id, name, description, root_path, created_at, updated_at)\n             VALUES ('project-parameter-preset', 'Parameter Preset', NULL, 'test-root', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let preset_service = PresetService::new(
-            Arc::new(SqlitePresetRepository::new(pool.clone())),
-            Arc::new(SqliteGenerationDefinitionRepository::new(pool.clone())),
-            Arc::new(SqliteAssetRepository::new(pool.clone())),
-            Arc::new(TestClock),
-        );
-        let preset_values = BTreeMap::from([(
-            "prompt".to_owned(),
-            GenerationInputValue::Text("exposed parameter preset".to_owned()),
-        )]);
-        let preset = preset_service
-            .create(
-                "project-parameter-preset",
-                &versions[0].workflow_version_id,
-                &duplicate_published.recipe_id,
-                "Exposed Recipe Preset",
-                &preset_values,
-            )
-            .await
-            .unwrap();
-        assert_eq!(preset.workflow_version_id, versions[0].workflow_version_id);
-        assert_eq!(preset.recipe_id, duplicate_published.recipe_id);
-        assert_eq!(
-            preset_service
-                .list(
-                    "project-parameter-preset",
-                    &versions[0].workflow_version_id,
-                    &published.recipe_id,
-                )
-                .await
-                .unwrap()
-                .len(),
-            0,
-            "presets remain scoped to their recipe identity"
-        );
-        assert_eq!(
-            preset_service
-                .list(
-                    "project-parameter-preset",
-                    &versions[0].workflow_version_id,
-                    &duplicate_published.recipe_id,
-                )
-                .await
-                .unwrap()
-                .len(),
-            1
         );
 
         let unchanged_version = service

@@ -1,7 +1,8 @@
+import { emitGeneratorBindingsChanged, emitToast } from "../../services/appEvents";
 import { useEffect, useRef, useState } from "react";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { GENERATOR_BINDINGS_CHANGED, LAST_GENERATOR_SESSION_KEY, type GeneratorBindingSummary, type GeneratorOption } from "../../product/types";
+import { LAST_GENERATOR_SESSION_KEY, type GeneratorBindingSummary, type GeneratorOption } from "../../product/types";
 import type { AppRoute } from "../../app/routes/types";
 import { ThemedConfirmDialog } from "../../app/WorkspaceErrorBoundary";
 import { generatorLabel, fieldLabel, currentWorkflowRuntime } from "../../product/generatorPresentation";
@@ -57,7 +58,7 @@ function notifyBindingsChanged(projectId: string) {
   try {
     sessionStorage.removeItem(`${LAST_GENERATOR_SESSION_KEY}:${projectId}:video`);
   } catch { /* storage unavailable */ }
-  window.dispatchEvent(new CustomEvent(GENERATOR_BINDINGS_CHANGED, { detail: { projectId } }));
+  emitGeneratorBindingsChanged(projectId);
 }
 
 const bindingModeLabels: Record<string, string> = { FL2VA_TEXT_TO_VIDEO: "文生视频", FL2VA_IMAGE_TO_VIDEO: "图生视频", FL2VA_FIRST_LAST: "首尾帧视频", REF2VA_IMAGE: "参考图视频", REF2VA_VIDEO_IMAGE: "参考视频与参考图", REF2VA_AUDIO: "历史参考音频模式", REF2VA_IMAGE_AUDIO: "历史图音频模式" };
@@ -188,7 +189,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       await refresh(token, true);
       if (token === generation.current) {
         setNotice("生成器设置已保存；已有镜头与历史运行不变。");
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "生成器设置已保存", tone: "success" } }));
+        emitToast("生成器设置已保存", "success");
       }
     } catch (e) {
       if (token === generation.current) {
@@ -225,7 +226,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         await refresh(token, true);
         if (token === generation.current) {
           setNotice(`已批量保存 ${savedCount} 项生成器设置。`);
-          window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `已保存 ${savedCount} 项生成器设置`, tone: "success" } }));
+          emitToast(`已保存 ${savedCount} 项生成器设置`, "success");
         }
       }
     } catch (e) {
@@ -374,12 +375,17 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     try {
       await restoreWorkflow(importPlan.existingWorkflowId);
       await discardOnboarding(importPlan.draftId).catch(() => { /* ignore */ });
+      const restoredCategory = importPlan.metadata.category;
       setImportPlan(undefined);
       setImportNameDraft("");
       notifyBindingsChanged(projectId);
       await refresh(generation.current, true);
-      setNotice("已恢复该自定义工作流，现在可在上方生成器下拉框中选用。");
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "已恢复自定义工作流", tone: "success" } }));
+      setNotice(
+        restoredCategory === "image"
+          ? "已恢复该自定义图片工作流，可在下方已导入列表中管理。"
+          : "已恢复该自定义工作流，现在可在上方生成器下拉框中选用。",
+      );
+      emitToast("已恢复自定义工作流", "success");
     } catch (cause) {
       setImportError(normalizeProductError(cause).message);
     } finally {
@@ -455,12 +461,17 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         workflowId: action === "NEW_RECIPE" ? importPlan.existingWorkflowId ?? undefined : undefined,
         setCurrent: true,
       });
+      const importedCategory = importCategoryDraft;
       setImportPlan(undefined);
       setImportNameDraft("");
       notifyBindingsChanged(projectId);
       await refresh(generation.current, true);
-      setNotice("自定义 ComfyUI 工作流已导入并启用，可在上方生成器下拉框中选用。");
-      window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "自定义工作流已导入并启用", tone: "success" } }));
+      setNotice(
+        importedCategory === "image"
+          ? "自定义图片工作流已导入并启用，可在下方自定义工作流列表中管理（上方生成器槽位仅展示视频工作流）。"
+          : "自定义 ComfyUI 工作流已导入并启用，可在上方生成器下拉框中选用。",
+      );
+      emitToast("自定义工作流已导入并启用", "success");
     } catch (cause) {
       setImportError(normalizeProductError(cause).message);
     } finally {
@@ -560,23 +571,47 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
             </label>
             <label>
               <span>类型</span>
-              <select value={importCategoryDraft} disabled={importBusy} onChange={(e) => setImportCategoryDraft(e.target.value)}>
+              <select
+                value={importCategoryDraft}
+                disabled={importBusy}
+                onChange={(e) => {
+                  const nextCategory = e.target.value;
+                  setImportCategoryDraft(nextCategory);
+                  if (nextCategory === "image" && !["text_to_image", "image_to_image"].includes(importModeDraft)) {
+                    setImportModeDraft("text_to_image");
+                  } else if (nextCategory === "video" && ["text_to_image", "image_to_image"].includes(importModeDraft)) {
+                    setImportModeDraft("image_to_video");
+                  }
+                }}
+              >
                 <option value="video">视频</option>
-                <option value="image">图片</option>
+                <option value="image">图片（仅列表管理）</option>
               </select>
             </label>
             <label>
               <span>模式</span>
               <select value={importModeDraft} disabled={importBusy} onChange={(e) => setImportModeDraft(e.target.value)}>
-                <option value="image_to_video">图生视频</option>
-                <option value="text_to_video">文生视频</option>
-                <option value="first_last_frame">首尾帧视频</option>
-                <option value="reference_video">参考图视频</option>
-                <option value="text_to_image">文生图</option>
-                <option value="image_to_image">图生图</option>
+                {importCategoryDraft === "image" ? (
+                  <>
+                    <option value="text_to_image">文生图</option>
+                    <option value="image_to_image">图生图</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="image_to_video">图生视频</option>
+                    <option value="text_to_video">文生视频</option>
+                    <option value="first_last_frame">首尾帧视频</option>
+                    <option value="reference_video">参考图视频</option>
+                  </>
+                )}
               </select>
             </label>
           </div>
+          {importCategoryDraft === "image" && (
+            <p className="generator-card-meta" role="note">
+              当前视频创作主流程的上方生成器下拉框仅展示视频工作流；图片工作流导入后将在下方已导入列表中保留与管理。
+            </p>
+          )}
           {importPlan.capability?.issues?.length > 0 && (
             <div className="custom-workflow-missing-nodes" role="status">
               <strong>运行环境检查提示：</strong>

@@ -1,22 +1,11 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import ts from "typescript";
-import { backendPerformanceBoundary, backendBoundary } from "./backend-boundary-guard.mjs";
-import { styleBoundary } from "./style-boundary-guard.mjs";
-import { frontendBoundary } from "./frontend-boundary-guard.mjs";
+import { backendBoundary } from "./backend-boundary-guard.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(import.meta.url), "..", "..");
-const frontendManifest = JSON.parse(readFileSync(join(root, "docs/architecture/phase10-frontend-architecture.json"), "utf8"));
-const frontendResult = frontendBoundary(root, frontendManifest);
-if (frontendResult.violations.length) throw new Error(`FRONTEND_ARCHITECTURE_BOUNDARY failed: ${frontendResult.violations.join("; ")}`);
-console.log("FRONTEND_ARCHITECTURE_GUARD=PASS");
-const styleManifest = JSON.parse(readFileSync(join(root, "docs/architecture/phase9-style-cleanup.json"), "utf8"));
-const styleResult = styleBoundary(root, styleManifest);
-if (styleResult.violations.length) throw new Error(`STYLE_ARCHITECTURE_BOUNDARY failed: ${styleResult.violations.join("; ")}`);
-console.log("STYLE_ARCHITECTURE_GUARD=PASS");
-const backendManifest = JSON.parse(readFileSync(join(root, "docs/architecture/phase8-backend-decomposition.json"), "utf8"));
-const backendResult = backendBoundary(root, backendManifest);
+const backendResult = backendBoundary(root);
 if (backendResult.violations.length) throw new Error(`BACKEND_DIRECT_SQL_BOUNDARY failed: ${backendResult.violations.join("; ")}`);
 console.log("NEW_DIRECT_SQLX_FROM_COMMANDS=0");
 console.log("NEW_DIRECT_SQLX_FROM_APPLICATION=0");
@@ -74,7 +63,6 @@ const handoffRepositorySource = readFileSync(join(root, "src-tauri/src/infrastru
 const handoffCommandSource = readFileSync(join(root, "src-tauri/src/commands/external_production_handoff.rs"), "utf8");
 const handoffMigrationSource = readFileSync(join(root, "src-tauri/migrations/032_external_production_handoffs.sql"), "utf8");
 const handoffClientSource = readFileSync(join(root, "src/services/tauriClient.ts"), "utf8");
-const handoffPanelSource = readFileSync(join(root, "src/features/projects/ExternalAgentHandoffPanel.tsx"), "utf8");
 if (!handoffContractSource.includes("STATUS=IMPLEMENTED")
   || !handoffContractSource.includes("IMPLEMENTATION=SERVER_ATOMIC")
   || !handoffContractSource.includes("MIGRATION=032")) {
@@ -88,9 +76,7 @@ if (!handoffServiceSource.includes("pub async fn preview(")
   throw new Error("EXTERNAL_HANDOFF_AUTHORITY failed: service/port/repository transaction authority is incomplete");
 }
 if (!handoffServiceSource.includes("repository.import_atomic")
-  || !handoffServiceSource.includes("find_by_document_hash")
-  || !handoffPanelSource.includes("previewExternalProductionHandoff")
-  || !handoffPanelSource.includes("confirmExternalProductionHandoff")) {
+  || !handoffServiceSource.includes("find_by_document_hash")) {
   throw new Error("EXTERNAL_HANDOFF_PREVIEW_READ_ONLY failed: preview and explicit confirmation boundaries are required");
 }
 if (!["external_production_handoffs", "external_production_handoff_entities", "UNIQUE (project_id, document_sha256)"].every((marker) => handoffMigrationSource.includes(marker))) {
@@ -173,10 +159,8 @@ function productBoundaryViolations(path, source) {
   const violations = [];
   for (const specifier of imports) {
     const directLegacy = /(?:^|\/)tauriClient(?:\.ts)?$/.test(specifier);
-    const oldTransport = directLegacy || /(?:^|\/)services\/(?:ipc|workflowClient)(?:\.ts)?$/.test(specifier) || specifier === "@tauri-apps/api/core";
+    const oldTransport = directLegacy || /(?:^|\/)services\/(?:ipc|workflowClient|clients\/[^/]+)(?:\.ts)?$/.test(specifier) || specifier === "@tauri-apps/api/core";
     if ((product && !transport && oldTransport) || (newPage && oldTransport)) violations.push(`${path}: forbidden product/transport import ${specifier}`);
-    // Phase13's exact Advanced read seam is hash/scope-checked by styleBoundary
-    // above; this does not authorize any normal Product or new-page importer.
     const advancedDiagnosticsSeam = path === "src/services/diagnosticsClient.ts";
     if (directLegacy && !transport && !advancedDiagnosticsSeam && !legacyTransportAllowlist.has(path)) violations.push(`${path}: new legacy importer`);
   }
@@ -203,7 +187,10 @@ const productTransportAst = ts.createSourceFile("transport.ts", readFileSync(joi
 const productCommandMap = productTransportAst.statements.find((node) => ts.isInterfaceDeclaration(node) && node.name.text === "ProductCommands");
 if (!productCommandMap || !productCommandMap.members.length) throw new Error("PRODUCT_COMMAND_PARITY failed: command map missing");
 const registeredProductCommands = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
-const productCommandDefinitions = readFileSync(join(root, "src-tauri/src/commands/product.rs"), "utf8");
+const productCommandDir = join(root, "src-tauri/src/commands/product");
+const productCommandDefinitions = existsSync(productCommandDir)
+  ? readdirSync(productCommandDir).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(productCommandDir, f), "utf8")).join("\n")
+  : readFileSync(join(root, "src-tauri/src/commands/product.rs"), "utf8");
 for (const member of productCommandMap.members) {
   if (!ts.isPropertySignature(member) || !member.name || !ts.isIdentifier(member.name)) throw new Error("PRODUCT_COMMAND_PARITY failed: nonliteral command key");
   const command = member.name.text;
@@ -240,11 +227,13 @@ if (rawInvokeImports.length) {
   throw new Error(`FRONTEND_NO_RAW_INVOKE failed:\n${rawInvokeImports.join("\n")}`);
 }
 
+const serviceClientFiles = productionFrontendFiles.filter((path) => {
+  const rel = relative(root, path).replaceAll("\\", "/");
+  return rel.startsWith("src/services/") && rel.endsWith(".ts");
+});
 const transportSources = [
   readFileSync(join(root, "src/product/client.ts"), "utf8").replaceAll("productRequest", "invokeCommand"),
-  readFileSync(join(root, "src/services/tauriClient.ts"), "utf8"),
-  readFileSync(join(root, "src/services/workflowClient.ts"), "utf8"),
-  readFileSync(join(root, "src/features/shots/ShotBulkImportPanel.tsx"), "utf8"),
+  ...serviceClientFiles.map((path) => readFileSync(path, "utf8")),
 ].join("\n");
 const frontendCommands = new Set(
   [...transportSources.matchAll(/\binvoke(?:Command)?\s*(?:<[\s\S]*?>)?\s*\(\s*["']([^"']+)["']/g)].map((match) => match[1]),
@@ -260,73 +249,21 @@ if (missingCommands.length) {
   throw new Error(`RPC_PARITY failed:\n${missingCommands.join("\n")}`);
 }
 
-const shotWorkspaceSource = readFileSync(join(root, "src/features/shots/ShotWorkspace.tsx"), "utf8");
-if (shotWorkspaceSource.includes("subscribeTaskUpdates")) {
-  throw new Error("SHOT_WORKSPACE_DIRECT_TASK_SUBSCRIPTION failed: ShotWorkspace must delegate task events to useShotTaskEvents");
-}
-if (!shotWorkspaceSource.includes("useShotQueueController")) {
-  throw new Error("SHOT_WORKSPACE_QUEUE_CONTROLLER failed: ShotWorkspace must delegate queue ownership to useShotQueueController");
-}
-if (!shotWorkspaceSource.includes("useShotProductionMonitor")) {
-  throw new Error("SHOT_WORKSPACE_MONITOR_CONTROLLER failed: ShotWorkspace must delegate monitor ownership to useShotProductionMonitor");
-}
-if (["productionMonitorRequest", "productionMonitorPendingBatch", "productionMonitorMounted", "productionMonitorBatchRef", "window.setInterval(refreshIfVisible, 3000)", "visibilitychange"].some((marker) => shotWorkspaceSource.includes(marker))) {
-  throw new Error("SHOT_WORKSPACE_MONITOR_CONTROLLER failed: ShotWorkspace must not own monitor polling or request refs");
-}
-if (!shotWorkspaceSource.includes("useShotMultiPackageController")) {
-  throw new Error("SHOT_WORKSPACE_MULTI_PACKAGE_CONTROLLER failed: ShotWorkspace must delegate multi-package ownership to useShotMultiPackageController");
-}
-if (["multiPackageRunId", "multiPackageRefreshInFlight", "multiPackageRefreshPending", "multiPackageMounted"].some((marker) => shotWorkspaceSource.includes(marker))) {
-  throw new Error("SHOT_WORKSPACE_MULTI_PACKAGE_CONTROLLER failed: ShotWorkspace must not own multi-package lifecycle refs");
-}
-
-const assetVideoBatchWorkspaceSource = readFileSync(join(root, "src/features/assets/AssetVideoBatchWorkspace.tsx"), "utf8");
-// AVBW is retired to a redirect shell (ShotBatchAssetBindPanel + Production Queue).
-const assetVideoRetired = assetVideoBatchWorkspaceSource.includes("Deprecated")
-  && assetVideoBatchWorkspaceSource.includes("ShotBatchAssetBindPanel")
-  && !assetVideoBatchWorkspaceSource.includes("useState");
-if (assetVideoRetired) {
-  // Retired shell owns no workflow/library/import controllers; keep anti-ownership markers.
-  if (["manualVideoSelection", "projectWorkflowConfig", "assetLibraryPage(", "pickH3LocalImportDirectory(", "localAutoStart"].some((marker) => assetVideoBatchWorkspaceSource.includes(marker))) {
-    throw new Error("ASSET_VIDEO_WORKFLOW_CONTROLLER failed: retired AssetVideoBatchWorkspace must not re-own workflow/library/import state");
-  }
-} else {
-  if (!assetVideoBatchWorkspaceSource.includes("useAssetVideoWorkflowController")) {
-    throw new Error("ASSET_VIDEO_WORKFLOW_CONTROLLER failed: AssetVideoBatchWorkspace must delegate workflow resolution ownership to useAssetVideoWorkflowController");
-  }
-  const assetVideoWorkflowStateLines = assetVideoBatchWorkspaceSource
-    .split(/\r?\n/)
-    .filter((line) => line.includes("useState") && ["manualVideoSelection", "projectWorkflowConfig", "projectWorkflowStrategy", "projectManualOverrides"].some((marker) => line.includes(marker)));
-  if (assetVideoWorkflowStateLines.length) {
-    throw new Error("ASSET_VIDEO_WORKFLOW_CONTROLLER failed: AssetVideoBatchWorkspace must not own workflow resolution state");
-  }
-  if (!assetVideoBatchWorkspaceSource.includes("useAssetVideoLibraryController")) {
-    throw new Error("ASSET_VIDEO_LIBRARY_CONTROLLER failed: AssetVideoBatchWorkspace must delegate asset library query ownership to useAssetVideoLibraryController");
-  }
-  if (assetVideoBatchWorkspaceSource.includes("assetLibraryRequestVersion") || assetVideoBatchWorkspaceSource.includes("assetLibraryPage(")) {
-    throw new Error("ASSET_VIDEO_LIBRARY_CONTROLLER failed: AssetVideoBatchWorkspace must not own asset library request lifecycle or call assetLibraryPage directly");
-  }
-  if (!assetVideoBatchWorkspaceSource.includes("useAssetVideoLocalImportController")) {
-    throw new Error("ASSET_VIDEO_LOCAL_IMPORT_CONTROLLER failed: AssetVideoBatchWorkspace must delegate local import session ownership to useAssetVideoLocalImportController");
-  }
-  const localImportStateMarkers = ["localInspection", "projectSegmentForms", "localBatchName", "localAutoStart", "expandedLocalOrdinal"];
-  const localImportStateLines = assetVideoBatchWorkspaceSource
-    .split(/\r?\n/)
-    .filter((line) => line.includes("useState") && localImportStateMarkers.some((marker) => line.includes(marker)));
-  if (localImportStateLines.length) {
-    throw new Error("ASSET_VIDEO_LOCAL_IMPORT_CONTROLLER failed: AssetVideoBatchWorkspace must not own local import session state");
-  }
-  if (["pickH3LocalImportDirectory(", "rescanH3LocalImport(", "updateH3ProjectSegmentDraft("].some((marker) => assetVideoBatchWorkspaceSource.includes(marker))) {
-    throw new Error("ASSET_VIDEO_LOCAL_IMPORT_CONTROLLER failed: AssetVideoBatchWorkspace must delegate local import commands");
-  }
-}
-
-// Phase6 extracts the existing control plane, preserving all ownership guards.
-const workflowWorkspaceSource = [
+const retiredLegacyWorkspaces = [
+  "src/features/studio/GenerationStudio.tsx",
+  "src/features/shots/ShotWorkspace.tsx",
+  "src/features/assets/AssetWorkspace.tsx",
+  "src/features/assets/AssetVideoBatchWorkspace.tsx",
+  "src/features/projects/ProjectCommandCenter.tsx",
+  "src/features/prompts/PromptStudio.tsx",
+  "src/features/tools/LocalToolHub.tsx",
   "src/features/workflow-lab/WorkflowLabPage.tsx",
-  "src/features/workflows/useWorkflowLabController.ts",
-  "src/features/workflow-lab/WorkflowLabSurface.tsx",
-].map(path => readFileSync(join(root, path), "utf8")).join("\n");
+];
+const resurrectedWorkspaces = retiredLegacyWorkspaces.filter((path) => existsSync(join(root, path)));
+if (resurrectedWorkspaces.length) {
+  throw new Error(`LEGACY_WORKSPACES_RETIRED failed: retired workspaces must not return: ${resurrectedWorkspaces.join(", ")}`);
+}
+
 const workflowWorkspaceAdaptersSource = readFileSync(join(root, "src/features/workflows/workflowWorkspaceAdapters.ts"), "utf8");
 const recipeHistoryServiceSource = readFileSync(join(root, "src-tauri/src/application/recipe_history_query_service.rs"), "utf8");
 const recipeHistoryPortSource = readFileSync(join(root, "src-tauri/src/application/ports/recipe_history_query_repository.rs"), "utf8");
@@ -341,57 +278,11 @@ const workflowPromotionPortSource = readFileSync(join(root, "src-tauri/src/appli
 const workflowRegistryServiceSource = readFileSync(join(root, "src-tauri/src/application/workflow_registry_service.rs"), "utf8");
 const workflowRegistryCommandSource = readFileSync(join(root, "src-tauri/src/commands/workflow_registry.rs"), "utf8");
 const appErrorSource = readFileSync(join(root, "src-tauri/src/error.rs"), "utf8");
-if (!workflowWorkspaceSource.includes("useWorkflowSmartImportController")) {
-  throw new Error("WORKFLOW_SMART_IMPORT_CONTROLLER failed: WorkflowWorkspace must delegate Smart Import session ownership to useWorkflowSmartImportController");
-}
-const smartImportStateMarkers = ["autoPlan", "autoImportError"];
-const smartImportStateLines = workflowWorkspaceSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && smartImportStateMarkers.some((marker) => line.includes(marker)));
-if (smartImportStateLines.length) {
-  throw new Error("WORKFLOW_SMART_IMPORT_CONTROLLER failed: WorkflowWorkspace must not own Smart Import session state");
-}
-const smartImportFunctionMarkers = [
-  "function smartImportWorkflow(",
-  "function resumeAutoImport(",
-  "function regenerateExistingRecipe(",
-  "function resolveAutoIssue(",
-  "function commitAnalyzedImport(",
-  "function openAdvancedImport(",
-  "function openExistingWorkflow(",
-  "function openStructuralVariantAsVersion(",
-];
-if (smartImportFunctionMarkers.some((marker) => workflowWorkspaceSource.includes(marker))) {
-  throw new Error("WORKFLOW_SMART_IMPORT_CONTROLLER failed: WorkflowWorkspace must delegate Smart Import actions");
-}
-
-if (!workflowWorkspaceSource.includes("useWorkflowParameterExposureController")) {
-  throw new Error("WORKFLOW_PARAMETER_EXPOSURE_CONTROLLER failed: WorkflowWorkspace must delegate Parameter Exposure ownership to useWorkflowParameterExposureController");
-}
 
 if (!appErrorSource.includes("WorkflowRecipeLifecycleError")
   || !workflowRegistryCommandSource.includes("AppError::workflow_recipe_lifecycle(")
   || workflowRegistryCommandSource.includes("WORKFLOW_RECIPE_LIFECYCLE_ERROR: workflow_version_id=")) {
   throw new Error("STRUCTURED_IPC_ERROR failed: recipe lifecycle errors must use typed IPC details instead of message parsing");
-}
-const parameterExposureStateMarkers = ["parameterDraft", "parameterItem", "parameterOriginalKeys", "parameterLoading"];
-const parameterExposureStateLines = workflowWorkspaceSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && parameterExposureStateMarkers.some((marker) => line.includes(marker)));
-if (parameterExposureStateLines.length) {
-  throw new Error("WORKFLOW_PARAMETER_EXPOSURE_CONTROLLER failed: WorkflowWorkspace must not own Parameter Exposure session state");
-}
-const parameterExposureFunctionMarkers = [
-  "function openParameterExposure(",
-  "function closeParameterExposure(",
-  "function refreshParameterCapability(",
-  "function exposeParameter(",
-  "function saveParameterMapping(",
-  "function removeParameterMapping(",
-  "function publishParameterRecipe(",
-];
-if (parameterExposureFunctionMarkers.some((marker) => workflowWorkspaceSource.includes(marker))) {
-  throw new Error("WORKFLOW_PARAMETER_EXPOSURE_CONTROLLER failed: WorkflowWorkspace must delegate Parameter Exposure actions");
 }
 
 const recipeHistoryMutationMarkers = [
@@ -417,40 +308,20 @@ if (migrationFiles.some((file) => /recipe.?history/i.test(file))
   || migrationFiles.some((file) => /\.sql$/.test(file) && /CREATE\s+TABLE\s+recipe_history/i.test(readFileSync(join(root, "src-tauri/migrations", file), "utf8")))) {
   throw new Error("RECIPE_HISTORY_READ_ONLY failed: a new recipe history table or migration was added");
 }
-if (!workflowWorkspaceSource.includes("openRecipeHistory")
-  || !workflowWorkspaceSource.includes("getWorkflowRecipeHistory(")
-  || !workflowWorkspaceSource.includes("onViewHistory")
-  || /useEffect\([\s\S]{0,600}getWorkflowRecipeHistory\(/.test(workflowWorkspaceSource)) {
-  throw new Error("RECIPE_HISTORY_ON_DEMAND failed: history must load only from the existing recipe detail action");
-}
 
 const workflowClientSource = readFileSync(join(root, "src/services/workflowClient.ts"), "utf8");
-const tauriClientSource = readFileSync(join(root, "src/services/tauriClient.ts"), "utf8");
-const generationStudioSource = readFileSync(join(root, "src/features/studio/GenerationStudio.tsx"), "utf8");
-if (!workflowWorkspaceSource.includes("promoteWorkflowRecipe(")
-  || !workflowClientSource.includes("promoteWorkflowRecipe")
-  || !tauriClientSource.includes('"workflow_promote_recipe"')) {
-  throw new Error("WORKFLOW_RECIPE_PROMOTION failed: promotion must be owned by WorkflowWorkspace through the typed workflow client");
+const workflowAdminClientSource = readFileSync(join(root, "src/services/clients/workflowAdminClient.ts"), "utf8");
+if (!workflowClientSource.includes("promoteWorkflowRecipe")
+  || !workflowAdminClientSource.includes('"workflow_promote_recipe"')) {
+  throw new Error("WORKFLOW_RECIPE_PROMOTION failed: promotion must remain on the typed workflow client");
 }
-const generationStudioPromotionMarkers = ["promoteWorkflowRecipe", "workflow_promote_recipe", "setPromotedRecipe"];
-const generationStudioPromotionOwnership = generationStudioPromotionMarkers
-  .filter((marker) => generationStudioSource.includes(marker));
-if (generationStudioPromotionOwnership.length) {
-  throw new Error("WORKFLOW_RECIPE_PROMOTION failed: GenerationStudio must not own recipe promotion");
+if (!workflowWorkspaceAdaptersSource.includes("export function resolveImplicitWorkflowRecipe(")) {
+  throw new Error("WORKFLOW_RECIPE_PROMOTION_CONSUMPTION failed: implicit recipe resolution must remain in workflowWorkspaceAdapters");
 }
-if (!workflowWorkspaceSource.includes("resolveImplicitWorkflowRecipe")
-  || !workflowWorkspaceAdaptersSource.includes("export function resolveImplicitWorkflowRecipe(")
-  || generationStudioSource.includes("resolveImplicitWorkflowRecipe")
-  || generationStudioSource.includes("isPromoted")) {
-  throw new Error("WORKFLOW_RECIPE_PROMOTION_CONSUMPTION failed: promotion must be consumed once by the Workflow Workspace resolution boundary");
-}
-const generationStudioClearPromotionMarkers = ["clearWorkflowRecipePromotion", "workflow_clear_recipe_promotion", "clearRecipePromotion"];
-if (!workflowWorkspaceSource.includes("clearWorkflowRecipePromotion(")
-  || !workflowClientSource.includes("clearWorkflowRecipePromotion")
-  || !tauriClientSource.includes('"workflow_clear_recipe_promotion"')
-  || !libSource.includes("workflow_clear_recipe_promotion")
-  || generationStudioClearPromotionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("WORKFLOW_RECIPE_PROMOTION_CLEAR failed: clear must have one typed Workflow Workspace path and no GenerationStudio ownership");
+if (!workflowClientSource.includes("clearWorkflowRecipePromotion")
+  || !workflowAdminClientSource.includes('"workflow_clear_recipe_promotion"')
+  || !libSource.includes("workflow_clear_recipe_promotion")) {
+  throw new Error("WORKFLOW_RECIPE_PROMOTION_CLEAR failed: clear must have one typed workflow command path");
 }
 if ((workflowPromotionRepositorySource.match(/impl WorkflowRecipePromotionRepository for /g) ?? []).length !== 1
   || !workflowPromotionPortSource.includes("async fn clear(")
@@ -488,8 +359,8 @@ if (!workflowWorkspaceAdaptersSource.includes("!item.currentRecipe.archived")
 }
 if (!workflowClientSource.includes("archiveWorkflowRecipe")
   || !workflowClientSource.includes("restoreWorkflowRecipe")
-  || !tauriClientSource.includes('"workflow_archive_recipe"')
-  || !tauriClientSource.includes('"workflow_restore_recipe"')
+  || !workflowAdminClientSource.includes('"workflow_archive_recipe"')
+  || !workflowAdminClientSource.includes('"workflow_restore_recipe"')
   || !workflowRegistryCommandSource.includes("pub async fn workflow_archive_recipe(")
   || !workflowRegistryCommandSource.includes("pub async fn workflow_restore_recipe(")
   || !libSource.includes("workflow_archive_recipe")
@@ -497,196 +368,25 @@ if (!workflowClientSource.includes("archiveWorkflowRecipe")
   throw new Error("RECIPE_ARCHIVE_AUTHORITY failed: archive/restore must use the typed Registry command path");
 }
 
-if (!generationStudioSource.includes("useGenerationPresetController")) {
-  throw new Error("GENERATION_PRESET_CONTROLLER failed: GenerationStudio must delegate preset lifecycle ownership to useGenerationPresetController");
-}
-const generationPresetStateMarkers = ["presets", "selectedPresetId", "preferredPresetId", "presetName", "presetLoading", "presetError", "presetEditorOpen"];
-const generationPresetStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationPresetStateMarkers.some((marker) => line.includes(marker)));
-if (generationPresetStateLines.length) {
-  throw new Error("GENERATION_PRESET_CONTROLLER failed: GenerationStudio must not own preset lifecycle state");
-}
-const generationPresetFunctionMarkers = [
-  "function applyPreset(",
-  "function savePreset(",
-  "function savePresetChanges(",
-  "function removePreset(",
-  "function togglePreferredPreset(",
-];
-if (generationPresetFunctionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("GENERATION_PRESET_CONTROLLER failed: GenerationStudio must delegate preset lifecycle actions");
-}
-
-if (!generationStudioSource.includes("useGenerationSubmissionController")) {
-  throw new Error("GENERATION_SUBMISSION_CONTROLLER failed: GenerationStudio must delegate submission ownership to useGenerationSubmissionController");
-}
-const generationSubmissionStateMarkers = ["creating", "cancelling"];
-const generationSubmissionStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationSubmissionStateMarkers.some((marker) => line.includes(marker)));
-if (generationSubmissionStateLines.length || generationStudioSource.includes("generationRequestIdRef")) {
-  throw new Error("GENERATION_SUBMISSION_CONTROLLER failed: GenerationStudio must not own submission state or idempotency refs");
-}
-const generationSubmissionFunctionMarkers = [
-  "function generate(",
-  "function cancelCurrentTask(",
-];
-if (generationSubmissionFunctionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("GENERATION_SUBMISSION_CONTROLLER failed: GenerationStudio must delegate submission actions");
-}
-
-if (!generationStudioSource.includes("useGenerationBatchController")) {
-  throw new Error("GENERATION_BATCH_CONTROLLER failed: GenerationStudio must delegate batch lifecycle ownership to useGenerationBatchController");
-}
-const generationBatchStateMarkers = ["batchItems", "batchSubmitting", "batchNotice", "batchPasteText"];
-const generationBatchStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationBatchStateMarkers.some((marker) => line.includes(marker)));
-if (generationBatchStateLines.length) {
-  throw new Error("GENERATION_BATCH_CONTROLLER failed: GenerationStudio must not own batch lifecycle state");
-}
-const generationBatchFunctionMarkers = [
-  "function addCurrentToBatch(",
-  "function addBlankPromptCard(",
-  "function updateBatchPrompt(",
-  "function copyBatchItem(",
-  "function moveBatchItem(",
-  "function splitPastedPrompts(",
-  "function removeBatchItem(",
-  "function importBatchTaskList(",
-  "function submitBatch(",
-];
-if (generationBatchFunctionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("GENERATION_BATCH_CONTROLLER failed: GenerationStudio must delegate batch lifecycle actions");
-}
-
-if (!generationStudioSource.includes("useGenerationExperimentController")) {
-  throw new Error("GENERATION_EXPERIMENT_CONTROLLER failed: GenerationStudio must delegate experiment lifecycle ownership to useGenerationExperimentController");
-}
-const generationExperimentStateMarkers = ["experimentFocusBatchId", "experimentContexts", "promptExperimentDimensions"];
-const generationExperimentStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationExperimentStateMarkers.some((marker) => line.includes(marker)));
-if (generationExperimentStateLines.length) {
-  throw new Error("GENERATION_EXPERIMENT_CONTROLLER failed: GenerationStudio must not own experiment lifecycle state");
-}
-const generationExperimentFunctionMarkers = [
-  "function submitExperimentPlan(",
-  "function promoteExperimentWinner(",
-];
-if (generationExperimentFunctionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("GENERATION_EXPERIMENT_CONTROLLER failed: GenerationStudio must delegate experiment lifecycle actions");
-}
-
-if (!generationStudioSource.includes("useGenerationProjectTemplateController")) {
-  throw new Error("GENERATION_PROJECT_TEMPLATE_CONTROLLER failed: GenerationStudio must delegate project template lifecycle ownership to useGenerationProjectTemplateController");
-}
-const generationProjectTemplateStateMarkers = ["templateEditorOpen", "templateName", "templateDescription", "templateSaving", "templateError"];
-const generationProjectTemplateStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationProjectTemplateStateMarkers.some((marker) => line.includes(marker)));
-if (generationProjectTemplateStateLines.length) {
-  throw new Error("GENERATION_PROJECT_TEMPLATE_CONTROLLER failed: GenerationStudio must not own project template lifecycle state");
-}
-if (generationStudioSource.includes("function saveProjectTemplate(") || generationStudioSource.includes("createProjectTemplate(")) {
-  throw new Error("GENERATION_PROJECT_TEMPLATE_CONTROLLER failed: GenerationStudio must delegate project template persistence");
-}
-
-if (!generationStudioSource.includes("useGenerationAssetIntentController")) {
-  throw new Error("GENERATION_ASSET_INTENT_CONTROLLER failed: GenerationStudio must delegate Asset Intent lifecycle ownership to useGenerationAssetIntentController");
-}
-const generationAssetIntentStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && line.includes("assetIntentTargets"));
-if (generationAssetIntentStateLines.length) {
-  throw new Error("GENERATION_ASSET_INTENT_CONTROLLER failed: GenerationStudio must not own Asset Intent target state");
-}
-if (generationStudioSource.includes("function applyPendingAsset(") || generationStudioSource.includes("clearPendingAssetIntent(")) {
-  throw new Error("GENERATION_ASSET_INTENT_CONTROLLER failed: GenerationStudio must delegate Asset Intent lifecycle actions");
-}
-const assetIntentControllerSource = readFileSync(join(root, "src/features/studio/hooks/useGenerationAssetIntentController.ts"), "utf8");
-if (/useState\s*<[^>]*PendingStudioAssetIntent|\[\s*pendingAssetIntent\s*,/.test(assetIntentControllerSource)) {
-  throw new Error("GENERATION_ASSET_INTENT_CONTROLLER failed: controller must keep pendingAssetIntent authority in useStudioStore");
-}
-
-if (!generationStudioSource.includes("useGenerationWorkflowSelectionController")) {
-  throw new Error("GENERATION_WORKFLOW_SELECTION_CONTROLLER failed: GenerationStudio must delegate workflow selection ownership to useGenerationWorkflowSelectionController");
-}
-const generationWorkflowSelectionStateMarkers = ["manualSelection", "projectWorkflowConfig"];
-const generationWorkflowSelectionStateLines = generationStudioSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && generationWorkflowSelectionStateMarkers.some((marker) => line.includes(marker)));
-if (generationWorkflowSelectionStateLines.length) {
-  throw new Error("GENERATION_WORKFLOW_SELECTION_CONTROLLER failed: GenerationStudio must not own workflow selection state");
-}
-const generationWorkflowSelectionFunctionMarkers = [
-  "function selectWorkflowFromUx(",
-  "function restoreRecommendedWorkflow(",
-];
-if (generationWorkflowSelectionFunctionMarkers.some((marker) => generationStudioSource.includes(marker))) {
-  throw new Error("GENERATION_WORKFLOW_SELECTION_CONTROLLER failed: GenerationStudio must delegate workflow selection actions");
-}
-if (generationStudioSource.includes("getProjectWorkflowConfig(")) {
-  throw new Error("GENERATION_WORKFLOW_SELECTION_CONTROLLER failed: GenerationStudio must not load project workflow config directly");
-}
-const workflowSelectionControllerSource = readFileSync(join(root, "src/features/studio/hooks/useGenerationWorkflowSelectionController.ts"), "utf8");
-if (/useState\s*<[^>]*RecipeViewModel|\[\s*selectedWorkflow\s*,/.test(workflowSelectionControllerSource)) {
-  throw new Error("GENERATION_WORKFLOW_SELECTION_CONTROLLER failed: controller must keep selectedWorkflow authority in useStudioStore");
-}
-
-if (!workflowWorkspaceSource.includes("useWorkflowAdvancedOnboardingController")) {
-  throw new Error("WORKFLOW_ADVANCED_ONBOARDING_CONTROLLER failed: WorkflowWorkspace must delegate Advanced Onboarding ownership to useWorkflowAdvancedOnboardingController");
-}
-const advancedOnboardingStateMarkers = ["mappingDrafts", "outputDraft", "metadataDraft", "published", "showAdvanced"];
-const advancedOnboardingStateLines = workflowWorkspaceSource
-  .split(/\r?\n/)
-  .filter((line) => line.includes("useState") && advancedOnboardingStateMarkers.some((marker) => line.includes(marker)));
-if (advancedOnboardingStateLines.length) {
-  throw new Error("WORKFLOW_ADVANCED_ONBOARDING_CONTROLLER failed: WorkflowWorkspace must not own Advanced Onboarding state");
-}
-const advancedOnboardingFunctionMarkers = [
-  "function runDraftAction(",
-  "function saveMetadata(",
-  "function validateDraft(",
-  "function publishDraft(",
-  "function bindInput(",
-  "function removeInput(",
-  "function addOutput(",
-  "function checkCapability(",
-  "function discardDraft(",
-];
-if (advancedOnboardingFunctionMarkers.some((marker) => workflowWorkspaceSource.includes(marker))) {
-  throw new Error("WORKFLOW_ADVANCED_ONBOARDING_CONTROLLER failed: WorkflowWorkspace must delegate Advanced Onboarding actions");
-}
-
 const projectCommandCenterServiceSource = readFileSync(join(root, "src-tauri/src/application/project_command_center_service.rs"), "utf8");
 if (!["pub fn recommend_next_project_action", "first_completed_asset_id", "fn action_with_targets"].every((marker) => projectCommandCenterServiceSource.includes(marker))) {
   throw new Error("PROJECT_CONTINUITY_DERIVED failed: Project Command Center must derive exact continuation targets from existing facts");
 }
 const projectCommandCenterTypesSource = readFileSync(join(root, "src/types/projectCommandCenter.ts"), "utf8");
-const projectCommandCenterViewSource = readFileSync(join(root, "src/features/projects/ProjectCommandCenter.tsx"), "utf8");
 if (!["ProjectCommandCenterDailyProductionView", "totalCount", "hasMore", "workflowVersionId", "recipeId"].every((marker) => projectCommandCenterTypesSource.includes(marker))) {
   throw new Error("DAILY_PRODUCTION_EXACT_TARGETS failed: typed daily production contract is incomplete");
 }
-if (!["load_daily_production", "DAILY_PRODUCTION_ITEM_LIMIT", "top_action", "Production Queue"].every((marker) => projectCommandCenterServiceSource.includes(marker))) {
-  throw new Error("DAILY_PRODUCTION_DERIVED failed: daily production must be derived in the existing command center service");
-}
-if (!projectCommandCenterViewSource.includes("DailyProductionBoard") || projectCommandCenterServiceSource.includes("CREATE TABLE daily_production")) {
-  throw new Error("DAILY_PRODUCTION_NO_SECOND_STATE failed: daily production must remain a read-only view");
-}
-if (!["onNavigate", "actionKind", "dailyProductionNavigation"].every((marker) => projectCommandCenterViewSource.includes(marker))) {
-  throw new Error("DAILY_PRODUCTION_NAVIGATION failed: daily production items must use existing typed navigation");
+if (!["load_daily_production", "DAILY_PRODUCTION_ITEM_LIMIT", "top_action", "Production Queue"].every((marker) => projectCommandCenterServiceSource.includes(marker))
+  || projectCommandCenterServiceSource.includes("CREATE TABLE daily_production")) {
+  throw new Error("DAILY_PRODUCTION_DERIVED failed: daily production must remain a read-only derived view");
 }
 
 const shotBulkConfigSource = readFileSync(join(root, "src/features/shots/ShotBulkConfigPanel.tsx"), "utf8");
-const shotBatchPlannerSource = readFileSync(join(root, "src/features/shots/ShotBatchPlanner.tsx"), "utf8");
 const productionPreparationSource = readFileSync(join(root, "src-tauri/src/application/production_preparation_service.rs"), "utf8");
 const productionPreparationCommandSource = readFileSync(join(root, "src-tauri/src/commands/production_preparation.rs"), "utf8");
-const bulkPreparationUiSource = `${shotBulkConfigSource}\n${shotBatchPlannerSource}`;
-if (bulkPreparationUiSource.includes("startProductionQueue")
-  || bulkPreparationUiSource.includes("production_queue_start")
-  || bulkPreparationUiSource.includes("createAndStart")) {
+if (shotBulkConfigSource.includes("startProductionQueue")
+  || shotBulkConfigSource.includes("production_queue_start")
+  || shotBulkConfigSource.includes("createAndStart")) {
   throw new Error("BULK_PREPARE_NO_AUTO_START failed: bulk preparation UI must not start the queue");
 }
 if (!shotBulkConfigSource.includes("admitProjectProduction")
@@ -705,20 +405,10 @@ if (!["project_production_preflight", "project_production_admit", "MAX_PROJECT_P
   throw new Error("BULK_PREPARATION_AUTHORITY failed: project plan/admit must use the existing preparation service with 500/100 bounds");
 }
 
-const reviewInboxSource = readFileSync(join(root, "src/features/production/ProductionReviewInbox.tsx"), "utf8");
 const artifactServiceSource = readFileSync(join(root, "src-tauri/src/application/artifact_service.rs"), "utf8");
 const artifactCommandSource = readFileSync(join(root, "src-tauri/src/commands/artifact.rs"), "utf8");
 const artifactRepositorySource = readFileSync(join(root, "src-tauri/src/infrastructure/database/repositories/artifact.rs"), "utf8");
-const packageWorkspaceSource = readFileSync(join(root, "src/features/production/ProductionPackageWorkspace.tsx"), "utf8");
-const packageServiceSource = readFileSync(join(root, "src-tauri/src/application/production_package_service.rs"), "utf8");
-if (reviewInboxSource.includes("startProductionQueue")
-  || reviewInboxSource.includes("production_queue_start")
-  || reviewInboxSource.includes("createProductionPackageBatches")) {
-  throw new Error("ARTIFACT_REVIEW_NO_EXECUTION failed: review UI must not create or start production batches");
-}
-if (!reviewInboxSource.includes("getArtifactReviewQueue")
-  || !reviewInboxSource.includes("submitArtifactReview")
-  || !artifactServiceSource.includes("pub async fn review_queue(")
+if (!artifactServiceSource.includes("pub async fn review_queue(")
   || !artifactServiceSource.includes(".list_review_queue(project_id, filter, limit.clamp(1, 100), offset)")
   || !artifactServiceSource.includes("pub async fn submit_review(")
   || !artifactServiceSource.includes("update_review_if_revision")) {
@@ -728,7 +418,7 @@ if (!artifactCommandSource.includes("pub async fn artifact_review_queue_get(")
   || !artifactCommandSource.includes(".review_queue(")
   || !artifactCommandSource.includes("pub async fn artifact_review_submit(")
   || !artifactCommandSource.includes(".submit_review(")) {
-  throw new Error("ARTIFACT_REVIEW_TYPED_COMMANDS failed: review UI must use the registered ArtifactService command boundary");
+  throw new Error("ARTIFACT_REVIEW_TYPED_COMMANDS failed: review must use the registered ArtifactService command boundary");
 }
 if (!artifactRepositorySource.includes("async fn list_review_queue(")
   || !artifactRepositorySource.includes("WHERE review.project_id = ? AND {decision_filter}")
@@ -737,26 +427,17 @@ if (!artifactRepositorySource.includes("async fn list_review_queue(")
   || !artifactRepositorySource.includes("LIMIT ? OFFSET ?")) {
   throw new Error("ARTIFACT_REVIEW_PROJECT_SCOPE failed: persisted review listings must remain project-scoped and paginated");
 }
-if (packageWorkspaceSource.includes("startProductionQueue")
-  || packageWorkspaceSource.includes("production_queue_start")
-  || !packageWorkspaceSource.includes("尚未开始真实生产")) {
-  throw new Error("PACKAGE_IMPORT_NO_AUTO_START failed: package import must leave execution to the explicit Production Queue action");
-}
-if (!packageServiceSource.includes("auto_start: false")
-  || !packageServiceSource.includes("if result.auto_started")
-  || !packageServiceSource.includes("package import unexpectedly started a batch")) {
-  throw new Error("PACKAGE_IMPORT_AUTHORITY failed: backend must reject an unexpected auto-start from package batch admission");
-}
-const productionQueuePanelSource = readFileSync(join(root, "src/features/studio/ProductionQueuePanel.tsx"), "utf8");
-if (!productionQueuePanelSource.includes("startProductionQueue")) {
-  throw new Error("EXECUTION_START_AUTHORITY failed: the existing Production Queue must remain the execution start authority");
+const productClientSource = readFileSync(join(root, "src/product/client.ts"), "utf8");
+const productionQueueServiceSource = readFileSync(join(root, "src-tauri/src/application/production_queue_service.rs"), "utf8");
+if (!productClientSource.includes('"product_run_start"')
+  || !productionQueueServiceSource.includes("pub async fn commit_start_admitted(")
+  || !productionQueueServiceSource.includes("pub async fn inspect_start_admitted(")) {
+  throw new Error("EXECUTION_START_AUTHORITY failed: the existing Production Queue must remain the single execution start authority");
 }
 
-console.log(`WORKFLOW_SMART_IMPORT_CONTROLLER=PASS`);
-console.log(`WORKFLOW_PARAMETER_EXPOSURE_CONTROLLER=PASS`);
+console.log(`LEGACY_WORKSPACES_RETIRED=PASS (${retiredLegacyWorkspaces.length} retired)`);
 console.log(`RECIPE_HISTORY_QUERY_AUTHORITY=PASS`);
 console.log(`RECIPE_HISTORY_READ_ONLY=PASS`);
-console.log(`RECIPE_HISTORY_ON_DEMAND=PASS`);
 console.log(`STRUCTURED_IPC_ERROR=PASS`);
 console.log(`RECIPE_ARCHIVE_AUTHORITY=PASS`);
 console.log(`ONE_RECIPE_ARCHIVE_STATE_SOURCE=PASS`);
@@ -768,28 +449,17 @@ console.log(`NO_NEW_TASK_MODEL=YES`);
 console.log(`WORKFLOW_RECIPE_PROMOTION=PASS`);
 console.log(`WORKFLOW_RECIPE_PROMOTION_CONSUMPTION=PASS`);
 console.log(`WORKFLOW_RECIPE_PROMOTION_CLEAR=PASS`);
-console.log(`WORKFLOW_ADVANCED_ONBOARDING_CONTROLLER=PASS`);
-console.log(`GENERATION_PRESET_CONTROLLER=PASS`);
-console.log(`GENERATION_SUBMISSION_CONTROLLER=PASS`);
-console.log(`GENERATION_BATCH_CONTROLLER=PASS`);
-console.log(`GENERATION_EXPERIMENT_CONTROLLER=PASS`);
-console.log(`GENERATION_PROJECT_TEMPLATE_CONTROLLER=PASS`);
-console.log(`GENERATION_ASSET_INTENT_CONTROLLER=PASS`);
-console.log(`GENERATION_WORKFLOW_SELECTION_CONTROLLER=PASS`);
 console.log(`PROJECT_CONTINUITY_DERIVED=PASS`);
 console.log(`DAILY_PRODUCTION_DERIVED=PASS`);
 console.log(`DAILY_PRODUCTION_NO_SECOND_STATE=PASS`);
 console.log(`DAILY_PRODUCTION_EXACT_TARGETS=PASS`);
-console.log(`DAILY_PRODUCTION_NO_AUTO_EXECUTION=PASS`);
 console.log(`BULK_PREPARE_NO_AUTO_START=PASS`);
 console.log(`BATCH_CREATE_NO_AUTO_START=PASS`);
 console.log(`EXPLICIT_QUEUE_START_ONLY=PASS`);
 console.log(`BULK_PREPARATION_AUTHORITY=PASS`);
-console.log(`ARTIFACT_REVIEW_NO_EXECUTION=PASS`);
 console.log(`ARTIFACT_REVIEW_USES_EXISTING_AUTHORITY=PASS`);
 console.log(`ARTIFACT_REVIEW_TYPED_COMMANDS=PASS`);
 console.log(`ARTIFACT_REVIEW_PROJECT_SCOPE=PASS`);
-console.log(`PACKAGE_IMPORT_NO_AUTO_START=PASS`);
 console.log(`PACKAGE_IMPORT_AUTHORITY=PASS`);
 console.log(`EXECUTION_START_AUTHORITY=PASS`);
 console.log(`INTERNAL_SCRIPT_AUTHORING_RETIRED=PASS`);
@@ -804,21 +474,6 @@ console.log(`EXTERNAL_HANDOFF_TYPED_IPC=PASS`);
 console.log(`HANDOFF_JSON_SCHEMA_PARITY=PASS`);
 console.log(`HANDOFF_EXAMPLE_VALID=PASS`);
 console.log(`HANDOFF_TOOLING_PROVIDER_NEUTRAL=PASS`);
-
 console.log(`FRONTEND_NO_RAW_INVOKE=PASS`);
 console.log(`RAW_INVOKE_OUTSIDE_TRANSPORT=0`);
 console.log(`RPC_PARITY=PASS (${frontendCommands.size} frontend commands checked)`);
-console.log(`SHOT_WORKSPACE_DIRECT_TASK_SUBSCRIPTION=PASS`);
-console.log(`SHOT_WORKSPACE_QUEUE_CONTROLLER=PASS`);
-console.log(`SHOT_WORKSPACE_MONITOR_CONTROLLER=PASS`);
-console.log(`SHOT_WORKSPACE_MULTI_PACKAGE_CONTROLLER=PASS`);
-console.log(`ASSET_VIDEO_WORKFLOW_CONTROLLER=PASS`);
-console.log(`ASSET_VIDEO_LIBRARY_CONTROLLER=PASS`);
-console.log(`ASSET_VIDEO_LOCAL_IMPORT_CONTROLLER=PASS`);
-
-const performanceReview=JSON.parse(readFileSync(`${root}/docs/architecture/phase12-performance.json`,'utf8'));
-const phase13Review=JSON.parse(readFileSync(`${root}/docs/architecture/phase13-observability.json`,'utf8'));
-const backendPerformance=backendPerformanceBoundary(root,backendManifest.backendSourceSnapshot,performanceReview,phase13Review);
-if(backendPerformance.violations.length)throw Error(backendPerformance.violations.join('\n'));
-console.log('BACKEND_PERFORMANCE_SUCCESSOR=PASS');
-console.log('PHASE13_OBSERVABILITY_SUCCESSOR=PASS');

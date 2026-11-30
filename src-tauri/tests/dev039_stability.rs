@@ -166,7 +166,11 @@ async fn dev039_workspace_switch_is_project_scoped_for_20_cycles_without_gpu() {
 
 #[test]
 fn dev039_architecture_has_one_queue_history_and_workflow_owner() {
-    let source = read_text(workspace_root().join("src-tauri/src/lib.rs"));
+    let source = format!(
+        "{}\n{}",
+        read_text(workspace_root().join("src-tauri/src/lib.rs")),
+        read_text(workspace_root().join("src-tauri/src/composition/wiring.rs"))
+    );
     for constructor in [
         "ProductionQueueService::new",
         "TaskHistoryService::new",

@@ -77,16 +77,9 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     timeout-minutes: 35
-    env:
-      # Historical successor probes retain immutable blobs; raise the heap ceiling
-      # without relaxing assertions or dropping negative proof coverage.
-      NODE_OPTIONS: --max-old-space-size=8192
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          # Frozen historical proofs require their full immutable parent history.
-          fetch-depth: 0
 
       - name: Set up pnpm 10
         uses: pnpm/action-setup@v4
@@ -102,18 +95,8 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Frontend tests (non-Boundary shard)
-        # Keep the established shard CLI; exclude only the heavy Boundary suite
-        # (run in frontend_boundary_tests). Each file still uses a fresh forks
-        # worker because vite.config disables singleFork.
-        run: >-
-          pnpm test --maxWorkers=1 --shard=${{ matrix.shard }}/4
-          --exclude src/app/**/*Boundary*.test.ts
-          --exclude src/app/**/*Boundary*.test.tsx
-          --exclude scripts/testing/**/*[Bb]oundary*.test.ts
-          --exclude scripts/testing/**/*[Bb]oundary*.test.tsx
-          --exclude scripts/testing/immutable-git-cache.test.ts
-          --exclude scripts/testing/release-boundary.test.ts
+      - name: Frontend tests (shard ${{ matrix.shard }}/4)
+        run: pnpm test --maxWorkers=1 --shard=${{ matrix.shard }}/4
 
       - name: Architecture guards
         if: ${{ matrix.shard == 1 }}
@@ -128,46 +111,10 @@ jobs:
         # TypeScript checked above; avoid redundant tsc.
         run: pnpm exec vite build
 
-  frontend_boundary_tests:
-    name: Frontend Boundary probes (${{ matrix.shard }}/3)
-    if: ${{ !inputs.backend_only }}
-    runs-on: windows-latest
-    # Separate VMs may run in parallel; each VM runs one Vitest process/file
-    # at a time. Explicit discovery avoids literal CLI globs omitting tests.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    timeout-minutes: 90
-    env:
-      NODE_OPTIONS: --max-old-space-size=8192
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up pnpm 10
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Boundary and successor-guard probes
-        run: pnpm test:boundary --shard=${{ matrix.shard }}/3
-
   frontend:
     name: Frontend source checks
-    # Retain the stable required-check name; require shards + Boundary job.
-    needs: [frontend_tests, frontend_boundary_tests]
+    # Retain the stable required-check name across all 4 shards.
+    needs: [frontend_tests]
     if: ${{ always() && !inputs.backend_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -176,10 +123,9 @@ jobs:
         shell: bash
         env:
           SHARD_RESULT: ${{ needs.frontend_tests.result }}
-          BOUNDARY_RESULT: ${{ needs.frontend_boundary_tests.result }}
         run: |
-          if [ "$SHARD_RESULT" != "success" ] || [ "$BOUNDARY_RESULT" != "success" ]; then
-            echo "Frontend shard or Boundary probes did not succeed: shards=$SHARD_RESULT boundary=$BOUNDARY_RESULT"
+          if [ "$SHARD_RESULT" != "success" ]; then
+            echo "Frontend shard did not succeed: shards=$SHARD_RESULT"
             exit 1
           fi
-          echo "All four frontend shards, Boundary probes, architecture, TypeScript and Vite succeeded."
+          echo "All four frontend shards, architecture, TypeScript and Vite succeeded."

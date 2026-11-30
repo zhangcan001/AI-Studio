@@ -120,7 +120,7 @@ it("phase4_target_16 ordinary Runs entry converges with explicit legacy bridges 
   const app = readFileSync("src/app/App.tsx", "utf8"); // Phase10: retain the normal-route proof at its actual composition owner.
     const pages = readFileSync("src/app/NormalProductPages.tsx", "utf8");
     expect(app).toContain("<NormalProductPages project={activeProject} runtime={comfy} route={route} navigate={navigate} onDirtyChange={setShotDraftDirty} />");
-    expect(pages).toContain("<RunsPage"); expect(app).toContain('route.section === "advanced-tasks"'); expect(app).toContain('["advanced-shots", "advanced-production", "advanced-review"].includes(route.section)'); expect(app).toContain("<TaskHistory"); expect(app).toContain("<ShotWorkspace");
+    expect(pages).toContain("<RunsPage"); expect(app).toContain('route.section === "advanced-tasks"'); expect(app).toContain("<TaskHistory"); expect(app).not.toContain("<ShotWorkspace");
 });
 
 it("m2_retry uses only authoritative original snapshot item ids, never the current draft", async () => {

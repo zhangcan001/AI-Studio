@@ -18,22 +18,19 @@ mod queue_lifecycle_regressions;
 mod minimax_video_policy_regressions;
 
 use ai_studio_lib::application::{
-    asset_video_prompt_service::AssetVideoPromptService,
+    generation_input_preparer::GenerationInputValue,
     generation_service::GenerationService,
-    h3_local_import_service::H3LocalImportService,
     ports::{
-        AssetRepository, AssetStore, AssetStoreError, AssetVideoPromptRepository, Clock,
-        ComfyAdapter, ComfyAdapterError, ComfyEventSubscription, ComfyExecutionEvent, ComfyHealth,
-        ComfyHistory, ComfyInputUpload, ComfyNodeOutput, ComfyOutputData, ComfyOutputFile,
-        ComfyOutputStream, ComfyQueueState, ComfySavedResult, GenerationDefinitionRepository,
-        GenerationSnapshotRepository, NoopTaskUpdateSink, ProductionQueueRepository,
-        ProjectRepository, PromptSubmission, ShotBatchRepository, StoredAssetFile, SystemStats,
-        TaskRepository,
+        AssetRepository, AssetStore, AssetStoreError, Clock, ComfyAdapter, ComfyAdapterError,
+        ComfyEventSubscription, ComfyExecutionEvent, ComfyHealth, ComfyHistory, ComfyInputUpload,
+        ComfyNodeOutput, ComfyOutputData, ComfyOutputFile, ComfyOutputStream, ComfyQueueState,
+        ComfySavedResult, GenerationDefinitionRepository, GenerationSnapshotRepository,
+        NoopTaskUpdateSink, ProductionQueueRepository, ProjectRepository, PromptSubmission,
+        ShotBatchRepository, StoredAssetFile, SystemStats, TaskRepository,
     },
-    production_package_inspector::{ProductionPackageInspector, PRODUCTION_PACKAGE_TYPE},
-    production_package_service::{ProductionPackageH3Config, ProductionPackageService},
     production_queue_service::{
-        ProductionPartialResumePlan, ProductionQueueError, ProductionQueueService,
+        CreateProductionBatchItem, CreateProductionBatchRequest, ProductionPartialResumePlan,
+        ProductionQueueError, ProductionQueueService,
     },
     source_asset_import_service::SourceAssetImportService,
     task_recovery_service::TaskRecoveryService,
@@ -41,9 +38,9 @@ use ai_studio_lib::application::{
 use ai_studio_lib::domain::{ProductionBatchItemStatus, ProductionBatchStatus};
 use ai_studio_lib::infrastructure::{
     database::{
-        initialize, SqliteAssetRepository, SqliteAssetVideoPromptRepository,
-        SqliteGenerationDefinitionRepository, SqliteGenerationSnapshotRepository,
-        SqliteProductionQueueRepository, SqliteProjectRepository, SqliteTaskRepository,
+        initialize, SqliteAssetRepository, SqliteGenerationDefinitionRepository,
+        SqliteGenerationSnapshotRepository, SqliteProductionQueueRepository,
+        SqliteProjectRepository, SqliteTaskRepository,
     },
     filesystem::FileSystemAssetStore,
     time::SystemClock,
@@ -577,7 +574,7 @@ impl AssetStore for GuardedAssetStore {
 struct Services {
     recovery: Arc<TaskRecoveryService>,
     generation: Arc<GenerationService>,
-    package: ProductionPackageService,
+    source: Arc<SourceAssetImportService>,
     queue: Arc<ProductionQueueService>,
     asset_reads: Arc<Mutex<Vec<PathBuf>>>,
 }
@@ -743,47 +740,16 @@ fn build_services_with_admission(
         None => queue,
     });
 
-    let asset_video_prompt_repository: Arc<dyn AssetVideoPromptRepository> =
-        Arc::new(SqliteAssetVideoPromptRepository::new(pool.clone()));
-    let asset_video_prompt_service = Arc::new(AssetVideoPromptService::new(
-        asset_video_prompt_repository,
-        asset_repository.clone(),
-        clock.clone(),
-    ));
     let source_asset_import_service = Arc::new(SourceAssetImportService::new(
         project_repository,
         asset_store,
         asset_repository,
-        clock.clone(),
-    ));
-    let h3_local_import_service = Arc::new(H3LocalImportService::new(
-        source_asset_import_service.clone(),
-        asset_video_prompt_service,
-        Arc::clone(&queue),
-        clock.clone(),
-    ));
-
-    let package = ProductionPackageService::new(
-        ProductionPackageInspector::new(),
-        h3_local_import_service,
-        source_asset_import_service,
-        queue.clone(),
-        ProductionPackageH3Config {
-            workflow_version_id: WORKFLOW_VERSION_ID.to_owned(),
-            recipe_id: RECIPE_ID.to_owned(),
-            fl2va_workflow_version_id: None,
-            fl2va_recipe_id: None,
-            ref2va_workflow_version_id: None,
-            ref2va_recipe_id: None,
-            quality_profile: None,
-            quality_recipes: Vec::new(),
-        },
         clock,
-    );
+    ));
     Services {
         recovery: task_recovery_service,
         generation: generation_service,
-        package,
+        source: source_asset_import_service,
         queue,
         asset_reads,
     }
@@ -876,59 +842,51 @@ fn png_bytes(color: [u8; 4]) -> Vec<u8> {
 async fn write_package(root: &Path, original_png: &[u8]) {
     fs::create_dir_all(root.join("frames")).expect("package frames should exist");
     fs::write(root.join("frames/first.png"), original_png).expect("first frame should write");
-    let manifest = json!({
-        "schemaVersion": 1,
-        "packageType": PRODUCTION_PACKAGE_TYPE,
-        "name": "DEV-061B queue recovery package",
-        "defaults": {"durationSeconds": 7, "width": 864, "height": 480},
-        "items": [{
-            "id": "DEV061B-QUEUE-001",
-            "name": "Frozen first frame",
-            "videoPrompt": "DEV-061B original frozen prompt",
-            "mode": "I2V",
-            "firstFrame": "frames/first.png"
-        }]
-    });
-    tokio::fs::write(
-        root.join("production-package.json"),
-        serde_json::to_vec_pretty(&manifest).expect("package manifest should serialize"),
-    )
-    .await
-    .expect("package manifest should write");
 }
 
 async fn create_package_batch(services: &Services, package_root: &Path) -> (String, String, Value) {
-    let (session_id, inspection) = services
-        .package
-        .inspect_session(PROJECT_ID, package_root.to_path_buf())
+    let first_frame_bytes =
+        fs::read(package_root.join("frames/first.png")).expect("first frame should read");
+    let imported = services
+        .source
+        .import_bytes(PROJECT_ID, "first.png", &first_frame_bytes)
         .await
-        .expect("package should inspect");
-    assert_eq!(inspection.items[0].mode, "FL2VA_IMAGE_TO_VIDEO");
-    assert_eq!(inspection.items[0].duration_seconds, 7);
-    assert_eq!(inspection.items[0].width, 864);
-    assert_eq!(inspection.items[0].height, 480);
-    let item_id = inspection.items[0].id.clone();
-    let result = services
-        .package
-        .create_batches(&session_id, &[item_id])
-        .await
-        .expect("package batch should be created");
-    assert_eq!(result.batch_count, 1);
-    assert_eq!(result.item_count, 1);
-    assert!(!result.auto_started);
-    let batch_id = result.batches[0].batch_id.clone();
-    let values = services
+        .expect("source image should import");
+    let mut item_values = std::collections::BTreeMap::new();
+    item_values.insert(
+        "prompt".to_owned(),
+        GenerationInputValue::Text("DEV-061B original frozen prompt".to_owned()),
+    );
+    item_values.insert(
+        "first_frame".to_owned(),
+        GenerationInputValue::ImageAsset(imported.id),
+    );
+    item_values.insert(
+        "duration_seconds".to_owned(),
+        GenerationInputValue::Integer(7),
+    );
+    item_values.insert("width".to_owned(), GenerationInputValue::Integer(864));
+    item_values.insert("height".to_owned(), GenerationInputValue::Integer(480));
+    let created = services
         .queue
-        .get(PROJECT_ID, &batch_id)
+        .create(CreateProductionBatchRequest {
+            project_id: PROJECT_ID.to_owned(),
+            name: "DEV-061B queue recovery batch".to_owned(),
+            continue_on_failure: false,
+            items: vec![CreateProductionBatchItem {
+                workflow_version_id: WORKFLOW_VERSION_ID.to_owned(),
+                recipe_id: RECIPE_ID.to_owned(),
+                values: item_values,
+            }],
+        })
         .await
-        .expect("created batch should be readable")
-        .items[0]
-        .values_json
-        .clone();
+        .expect("queue batch should be created");
+    let batch_id = created.batch.id.as_str().to_owned();
+    let item = &created.items[0];
     (
         batch_id,
-        result.item_mappings[0].batch_item_id.clone(),
-        values,
+        item.id.as_str().to_owned(),
+        item.values_json.clone(),
     )
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { productClient } from "../../product/client";
 import type { StoryEntity } from "../../types/storyEntity";
-import { STORY_ENTITIES_CHANGED, entityAvatarAssetId } from "../../types/storyEntity";
+import { entityAvatarAssetId } from "../../types/storyEntity";
+import { onStoryEntitiesChanged } from "../../services/appEvents";
 import { normalizeProductError } from "../../product/errors";
 import { useLibraryImageUrl } from "./CreateMediaPreview";
 
@@ -60,13 +61,10 @@ function EntityAvatar({ projectId, entity }: { projectId: string; entity: StoryE
 export function ShotEntityChips({ projectId, shotId, editable = false }: { projectId: string; shotId: string; editable?: boolean }) {
   const [entityRev, setEntityRev] = useState(0);
   useEffect(() => {
-    const onEntitiesChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
-      if (detail?.projectId && detail.projectId !== projectId) return;
+    return onStoryEntitiesChanged((detail) => {
+      if (detail.projectId && detail.projectId !== projectId) return;
       setEntityRev(v => v + 1);
-    };
-    window.addEventListener(STORY_ENTITIES_CHANGED, onEntitiesChanged);
-    return () => window.removeEventListener(STORY_ENTITIES_CHANGED, onEntitiesChanged);
+    });
   }, [projectId]);
   const binding = useShotEntityBindings(projectId, shotId, entityRev);
   const { entities, busy } = binding;

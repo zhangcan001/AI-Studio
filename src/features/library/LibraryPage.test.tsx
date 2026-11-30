@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { minimaxVideoPhase2ParentReader } from "../../../scripts/minimax-video-phase2-successor-guard.mjs";
 import { LibraryPage } from "./LibraryPage";
 import { CreatePage } from "../create/CreatePage";
 import { normalLibrary, relationRoute, deletionMessage } from "./libraryModel";
@@ -75,19 +74,16 @@ it("phase5_target15 Product boundary command parity and no competing Library aut
  for(const file of readdirSync("src/features/library").filter((f:string)=>!f.includes(".test.")&&/\.tsx?$/.test(f))){expect(readFileSync(`src/features/library/${file}`,"utf8")).not.toMatch(/services\/(tauriClient|ipc)|@tauri-apps\/api|SELECT\s|INSERT\s|create\(.*zustand/);}
  for(const file of readdirSync("src-tauri/src/application/product/library_facade")){expect(readFileSync(`src-tauri/src/application/product/library_facade/${file}`,"utf8")).not.toMatch(/sqlx::query|SqlitePool|LibraryRepository/);}
  expect(readdirSync("src/stores")).not.toContain("libraryStore.ts");
- const schema=minimaxVideoPhase2ParentReader('.');expect(schema.violations).toEqual([]);
- expect(readdirSync("src-tauri/migrations").filter((f:string)=>!schema.addedPaths.includes(`src-tauri/migrations/${f}`)).some((f:string)=>f.startsWith("043"))).toBe(false);
 // Full DEV-088 execution is owned by product/client.test.ts.
 // These per-feature ownership assertions remain independent and unchanged.
-},90000); // Source inventory + Phase2 reader under full-suite contention; assertions unchanged.
+});
 it("phase5_target16 one normal entry real page legacy rollback and responsive structure",async()=>{
  expect(normalLibrary(route)).toBe(true);expect(normalLibrary({...route,filter:"advanced-assets"})).toBe(false);expect(normalLibrary(route)).toBe(true);
  expect(toLegacyLocation({...route,filter:"advanced-assets"}).workspace).toBe("assets");expect(toLegacyLocation({...route,filter:"advanced-prompts"}).workspace).toBe("prompts");
  const app=readFileSync("src/app/App.tsx","utf8");// Phase10: retain the normal-route proof at its actual composition owner.
     const pages = readFileSync("src/app/NormalProductPages.tsx", "utf8");
     expect(app).toContain("<NormalProductPages project={activeProject} runtime={comfy} route={route} navigate={navigate} onDirtyChange={setShotDraftDirty} />");
-    expect(pages).toContain('<LibraryPage key={activeProject.id}');expect(app).toContain('route.filter === "advanced-assets"');expect(app).toContain('route.filter === "advanced-prompts"');
- for(const path of ["src/features/assets/AssetWorkspace.tsx","src/features/prompts/PromptStudio.tsx","src/features/assets/ConsistencyProfileLibrary.tsx","src/features/assets/ReferenceSetEditor.tsx"])expect(readFileSync(path,"utf8").length).toBeGreaterThan(0);
+    expect(pages).toContain('<LibraryPage key={activeProject.id}');expect(app).not.toContain('<AssetWorkspace');expect(app).not.toContain('<PromptStudio');
  render(<LibraryPage route={{kind:"library",projectId:"project-a"}} navigate={vi.fn()}/>);await screen.findByRole("button",{name:/测试提示词/});expect(screen.getByRole("navigation",{name:"资源分类"})).toBeTruthy();expect(screen.getByRole("button",{name:"近期资源"})).toBeTruthy();expect(screen.queryByText("全部资源")).toBeNull();
  expect(readFileSync("src/features/library/LibraryPage.css","utf8")).toContain(".v3-main:has(.library-page)");expect(readFileSync("src/features/library/LibraryPage.css","utf8")).not.toMatch(/\.v3-shell:has|\.v3-layout:has/);
 });

@@ -494,12 +494,12 @@ describe("Target16 architecture", () => {
     const app = readFileSync("src/app/App.tsx", "utf8"); // Phase10: retain the normal-route proof at its actual composition owner.
     const pages = readFileSync("src/app/NormalProductPages.tsx", "utf8");
     expect(app).toContain("<NormalProductPages project={activeProject} runtime={comfy} route={route} navigate={navigate} onDirtyChange={setShotDraftDirty} />");
-    expect(pages).toContain('normalCreate(route) || (route.kind === "create" && route.stage === "image")');
+    expect(pages).toContain('route.kind === "create"');
     expect(pages).toContain('runtime={runtime}');
     for (const path of readdirSync("src/features/create").filter((path: string) => /\.(tsx?|css)$/.test(path) && !path.includes("test"))) {
       const source = readFileSync(`src/features/create/${path}`, "utf8"); expect(source).not.toMatch(/tauriClient|@tauri-apps|services\/ipc|create\s*\(.*=>/); expect(source).not.toMatch(/<ShotWorkspace|<GenerationStudio|<DirectGenerationEntry/);
     }
-    render(<Host />); await loaded(); fireEvent.click(screen.getByText("高级")); fireEvent.click(screen.getByRole("button", { name: "批量镜头 / 外部素材绑定" })); expect(navigations).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "project-settings", section: "advanced-shots" }));
+    render(<Host />); await loaded(); fireEvent.click(screen.getByText("高级")); fireEvent.click(screen.getByRole("button", { name: "批量镜头 / 外部素材绑定" })); expect(navigations).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "runs", filter: "production" }));
   }, 15000);
 });
 it("phase6_target4 generator settings and legacy deep links preserve Create draft without workflow import", async () => {

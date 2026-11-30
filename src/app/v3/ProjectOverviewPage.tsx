@@ -1,3 +1,4 @@
+import { emitToast } from "../../services/appEvents";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
@@ -76,7 +77,7 @@ export function ProjectOverviewPage({
         if (!cancelled) {
           setState({ projectId, data });
           if (manual) {
-            window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: "已刷新项目概览", tone: "info" } }));
+            emitToast("已刷新项目概览", "info");
           }
         }
       } catch (error: unknown) {

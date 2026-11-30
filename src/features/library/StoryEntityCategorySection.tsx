@@ -1,3 +1,5 @@
+import { emitStoryEntitiesChanged, emitToast } from "../../services/appEvents";
+import { requestConfirm, withConfirm } from "../../services/confirmDialog";
 import { LibraryThumbnail, LibraryThumbnailScope } from "./LibraryThumbnail";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImageAssetPicker } from "../../components/ImageAssetPicker";
@@ -6,7 +8,7 @@ import { normalizeProductError } from "../../product/errors";
 import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { appearanceLanguageHint } from "../../product/promptLanguage";
-import { entityAvatarAssetId, STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
+import { entityAvatarAssetId } from "../../types/storyEntity";
 import type { StoryEntity, StoryEntityKind } from "../../types/storyEntity";
 import { storyboardDraftKeys, useStudioStore } from "../../stores/studioStore";
 
@@ -103,7 +105,13 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
   }, [reload]);
 
   const editorDirty=(creating||Boolean(editing)) && JSON.stringify([draftName,draftDesc,draftCover,draftImages])!==JSON.stringify(editing?[editing.name,editing.description,editing.coverAssetId,editing.imageAssetIds]:["","",null,[]]);
-  const allowReplace=()=>!editorDirty||window.confirm("当前编辑尚未保存，确定放弃并切换？");
+  const runAfterReplaceGuard = (action: () => void) => {
+    if (!editorDirty) {
+      action();
+      return;
+    }
+    withConfirm({ title: "未保存的编辑", message: "当前编辑尚未保存，确定放弃并切换？", confirmLabel: "放弃并切换", tone: "danger" }, action);
+  };
   function resetCreate() {
     editorSessionRef.current += 1;
     coverRevisionRef.current += 1;
@@ -117,20 +125,21 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
     setNotice(undefined);
   }
 
-  function openCreate(){if(allowReplace())resetCreate();}
+  function openCreate(){runAfterReplaceGuard(resetCreate);}
   function openEdit(entity: StoryEntity) {
     if(editing?.id===entity.id&&!creating)return;
-    if(!allowReplace())return;
-    editorSessionRef.current += 1;
-    coverRevisionRef.current += 1;
-    setCreating(false);
-    setEditing(entity);
-    setDraftName(entity.name);
-    setDraftDesc(entity.description);
-    setDraftCover(entity.coverAssetId);
-    setDraftImages([...entity.imageAssetIds]);
-    setError(undefined);
-    setNotice(undefined);
+    runAfterReplaceGuard(() => {
+      editorSessionRef.current += 1;
+      coverRevisionRef.current += 1;
+      setCreating(false);
+      setEditing(entity);
+      setDraftName(entity.name);
+      setDraftDesc(entity.description);
+      setDraftCover(entity.coverAssetId);
+      setDraftImages([...entity.imageAssetIds]);
+      setError(undefined);
+      setNotice(undefined);
+    });
   }
 
   async function save() {
@@ -156,14 +165,14 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
       };
       if (editing) await productClient.storyEntities.update({ projectId, id: editing.id, ...payload });
       else await productClient.storyEntities.create({ projectId, kind, ...payload });
-      window.dispatchEvent(new CustomEvent(STORY_ENTITIES_CHANGED, { detail: { projectId } }));
+      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || scope !== scopeEpoch.current) return;
       closeEditor();
       await reload();
       if (mounted.current && scope === scopeEpoch.current) {
         const msg = `${editing ? "已更新" : "已创建"}${label}「${payload.name}」。${editing&&editing.name!==payload.name?"镜头正式提示词中的精确 @引用已同步；历史批次与结果保持不变。":""}`;
         setNotice(msg);
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `${editing ? "已更新" : "已创建"}${label}「${payload.name}」`, tone: "success" } }));
+        emitToast(`${editing ? "已更新" : "已创建"}${label}「${payload.name}」`, "success");
       }
     } catch (cause) {
       if (mounted.current && scope === scopeEpoch.current) setError(entityError(cause));
@@ -176,7 +185,7 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
   }
 
   async function importImages() {
-    if (busy || (editorDirty && !window.confirm("当前编辑尚未保存，确定放弃并导入图片？"))) return;
+    if (busy || (editorDirty && !(await requestConfirm({ title: "未保存的编辑", message: "当前编辑尚未保存，确定放弃并导入图片？", confirmLabel: "放弃并导入", tone: "danger" })))) return;
     const scope = scopeEpoch.current;
     setBusy(true);
     setError(undefined);
@@ -186,7 +195,7 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
     const notifyEntitiesChanged = () => {
       if (created > 0 && !notified) {
         notified = true;
-        window.dispatchEvent(new CustomEvent(STORY_ENTITIES_CHANGED, { detail: { projectId } }));
+        emitStoryEntitiesChanged(projectId);
       }
     };
     const failures: string[] = [];
@@ -238,12 +247,7 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
       const remaining = failures.length > 4 ? `；另有 ${failures.length - 4} 项失败` : "";
       setNotice(`批量导入完成：成功创建 ${created} 个${label}。${failures.length ? `失败 ${failures.length} 项：${details}${remaining}。已导入的图片仍保留在媒体库。` : ""}`);
       if (created > 0 || failures.length > 0) {
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", {
-          detail: {
-            message: failures.length ? `批量导入完成：成功 ${created} 个，失败 ${failures.length} 项` : `批量导入完成：已创建 ${created} 个${label}`,
-            tone: failures.length ? "warning" : "success",
-          },
-        }));
+        emitToast(failures.length ? `批量导入完成：成功 ${created} 个，失败 ${failures.length} 项` : `批量导入完成：已创建 ${created} 个${label}`, failures.length ? "warning" : "success");
       }
     } catch (cause) {
       if (mounted.current && scope === scopeEpoch.current) setError(entityError(cause));
@@ -254,19 +258,19 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
   }
 
   async function remove(entity: StoryEntity) {
-    if (busy || !window.confirm(`删除「${entity.name}」？这不会删除原始图片素材。`)) return;
+    if (busy || !(await requestConfirm({ title: `删除${label}`, message: `删除「${entity.name}」？这不会删除原始图片素材。`, confirmLabel: "确认删除", tone: "danger" }))) return;
     const scope = scopeEpoch.current;
     setBusy(true);
     setError(undefined);
     setNotice(undefined);
     try {
       await productClient.storyEntities.delete(projectId, entity.id);
-      window.dispatchEvent(new CustomEvent(STORY_ENTITIES_CHANGED, { detail: { projectId } }));
+      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || scope !== scopeEpoch.current) return;
       await reload();
       if (mounted.current && scope === scopeEpoch.current) {
         setNotice(`已删除${label}「${entity.name}」。`);
-        window.dispatchEvent(new CustomEvent("ai-studio:toast", { detail: { message: `已删除${label}「${entity.name}」`, tone: "info" } }));
+        emitToast(`已删除${label}「${entity.name}」`, "info");
       }
     } catch (cause) {
       if (mounted.current && scope === scopeEpoch.current) setError(entityError(cause));
@@ -291,9 +295,9 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
         void latestSaveRef.current();
         return;
       }
-      if (e.key === "Escape" && !busy && allowReplace()) {
+      if (e.key === "Escape" && !busy) {
         e.preventDefault();
-        closeEditor();
+        runAfterReplaceGuard(closeEditor);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -338,11 +342,11 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
       </li>)}
     </ul>
     {formOpen && <>
-      <div className="story-entity-backdrop" role="presentation" onClick={() => { if (!busy && allowReplace()) closeEditor(); }} />
+      <div className="story-entity-backdrop" role="presentation" onClick={() => { if (!busy) runAfterReplaceGuard(closeEditor); }} />
       <div className="story-entity-editor" role="dialog" aria-label={editing ? `编辑${label}` : `新建${label}`}>
         <header className="story-entity-editor-head">
           <h3>{editing ? `编辑「${editing.name}」` : `新建${label}`}</h3>
-          <button type="button" className="story-entity-editor-close" aria-label="关闭编辑" disabled={busy} onClick={() => { if (allowReplace()) closeEditor(); }}>×</button>
+          <button type="button" className="story-entity-editor-close" aria-label="关闭编辑" disabled={busy} onClick={() => runAfterReplaceGuard(closeEditor)}>×</button>
         </header>
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
@@ -366,7 +370,7 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
         </div>
         <footer>
           <button type="button" className="primary" onClick={() => void save()} disabled={busy || !draftName.trim()}>保存</button>
-          <button type="button" onClick={() => { if(allowReplace()) closeEditor(); }} disabled={busy}>取消</button>
+          <button type="button" onClick={() => runAfterReplaceGuard(closeEditor)} disabled={busy}>取消</button>
         </footer>
       </div>
     </>}

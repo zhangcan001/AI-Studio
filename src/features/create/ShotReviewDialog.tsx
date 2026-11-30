@@ -5,6 +5,7 @@ import type { RunResult } from "../../product/types";
 import type { StoryboardShot } from "./storyboardModel";
 import { useStudioStore } from "../../stores/studioStore";
 import { CandidateThumbnail } from "./CreateMediaPreview";
+import { requestConfirm } from "../../services/confirmDialog";
 
 const labels: Record<string, string> = { PENDING: "待审核", APPROVED: "已通过", REJECTED: "已退回" };
 export function ShotReviewDialog({ projectId, item, onClose, onChanged, onNext, onEdit }: {
@@ -48,8 +49,8 @@ export function ShotReviewDialog({ projectId, item, onClose, onChanged, onNext, 
     } catch (cause) { if (token === epoch.current) { setError(normalizeProductError(cause).message); setResults([]); } }
   }, [projectId, runRef?.source, runRef?.id, item.id, JSON.stringify(item.candidates.map(a => a.id))]);
   useEffect(() => { setResults(undefined); void reload(); return () => { ++epoch.current; }; }, [reload]);
-  const leave = (fn: () => void) => {
-    if (lock.current || (hasDraft() && !window.confirm("审核说明尚未提交，本次会话会保留草稿。确定离开？"))) return;
+  const leave = async (fn: () => void) => {
+    if (lock.current || (hasDraft() && !(await requestConfirm({ title: "离开审核", message: "审核说明尚未提交，本次会话会保留草稿。确定离开？", confirmLabel: "离开" })))) return;
     fn();
   };
   const act = async (
@@ -85,7 +86,7 @@ export function ShotReviewDialog({ projectId, item, onClose, onChanged, onNext, 
     finally { lock.current = false; setBusy(false); }
   };
   const next = async()=>{
-    if(!onNext||lock.current||(hasDraft()&&!window.confirm("审核说明尚未提交，本次会话会保留草稿。确定离开？")))return;
+    if(!onNext||lock.current||(hasDraft()&&!(await requestConfirm({ title: "切换待审镜头", message: "审核说明尚未提交，本次会话会保留草稿。确定离开？", confirmLabel: "离开" }))))return;
     lock.current=true;setBusy(true);const navToken=++navEpoch.current;setNavigationNote(undefined);
     try{const message=await onNext();if(mounted.current&&navToken===navEpoch.current&&message)setNavigationNote(message);}
     catch(cause){if(mounted.current&&navToken===navEpoch.current)setError(normalizeProductError(cause).message);}
@@ -152,7 +153,7 @@ export function ShotReviewDialog({ projectId, item, onClose, onChanged, onNext, 
                   await productClient.creation.selectResult(projectId, item.id, "video", r.assetId);
                 }, { key, comment }, () => reviewed).then(saved => { if (saved && autoNext && onNext) void next(); });
               }}>通过并选为结果</button>}<button type="button" disabled={busy || !comment.trim()} onClick={() => void review(r, "REJECTED")}>退回</button></>}
-              {r.reviewState && !pending && r.reviewRevision !== null && <button type="button" disabled={busy || (!r.assetExists || r.availability === "missing" || r.availability === "unavailable")} onClick={() => { if (window.confirm("重新打开审核？原审核记录会保留，需要重新明确作出决定。")) void act(() => productClient.run.resultReviewReset(projectId, runRef!, r.assetId, r.reviewRevision!)); }}>重新审核</button>}
+              {r.reviewState && !pending && r.reviewRevision !== null && <button type="button" disabled={busy || (!r.assetExists || r.availability === "missing" || r.availability === "unavailable")} onClick={() => { void requestConfirm({ title: "重新打开审核", message: "重新打开审核？原审核记录会保留，需要重新明确作出决定。", confirmLabel: "重新审核" }).then(ok => { if (ok) void act(() => productClient.run.resultReviewReset(projectId, runRef!, r.assetId, r.reviewRevision!)); }); }}>重新审核</button>}
               <button type="button" disabled={busy || chosen || !r.assetExists || r.availability === "missing" || r.availability === "unavailable" || r.reviewState === "REJECTED"} onClick={() => void act(() => productClient.creation.selectResult(projectId, item.id, "video", r.assetId)).then(saved => { if (saved && autoNext && onNext) void next(); })}>{chosen ? "当前结果" : "选为结果"}</button>
             </div>
           </div>

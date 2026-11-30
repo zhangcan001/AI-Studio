@@ -52,6 +52,7 @@ struct ProfileReferenceRow {
 struct CostumeReferenceRow {
     costume_id: String,
     costume_name: String,
+    #[allow(dead_code)]
     character_profile_id: String,
     character_profile_name: String,
     reference_set_id: String,
@@ -107,6 +108,7 @@ struct ProductionQueueRow {
     item_id: String,
     status: String,
     values_json: String,
+    #[allow(dead_code)]
     task_id: Option<String>,
 }
 
@@ -161,6 +163,7 @@ struct ScopeProfileUsageRow {
     scope_name: String,
     role: String,
     ordinal: i64,
+    #[allow(dead_code)]
     costume_variant_id: Option<String>,
 }
 

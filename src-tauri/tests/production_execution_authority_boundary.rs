@@ -1,4 +1,7 @@
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn source(path: &str) -> String {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -105,62 +108,52 @@ fn production_execution_requires_queue_start() {
             "legacy submission command must expose a queued result, not TaskView: {forbidden_contract}"
         );
     }
-    for queued_contract in [
-        "invoke<ProductionBatchDetail>(\"generation_create\"",
+    assert!(
+        frontend_client.contains("invoke<ProductionBatchDetail>(\"generation_create\""),
+        "submission client contract must describe an existing Production Queue result: generation_create"
+    );
+    for retired_legacy_wrapper in [
         "invoke<ProductionBatchDetail>(\"shot_generate\"",
         "invoke<ProductionBatchDetail>(\"generation_create_batch\"",
     ] {
         assert!(
-            frontend_client.contains(queued_contract),
-            "submission client contract must describe an existing Production Queue result: {queued_contract}"
+            !frontend_client.contains(retired_legacy_wrapper),
+            "retired unused legacy submission wrapper should stay removed from tauriClient: {retired_legacy_wrapper}"
         );
     }
 
-    for (path, submission) in [
-        (
-            "../src/features/studio/hooks/useGenerationSubmissionController.ts",
-            "submitGeneration({",
-        ),
-        (
-            "../src/features/workflows/useWorkflowLabController.ts",
-            "submitGeneration({",
-        ),
-        (
-            "../src/features/tasks/TaskHistoryDetail.tsx",
-            "submitGeneration({",
-        ),
-        (
-            "../src/features/shots/ShotWorkspace.tsx",
-            "submitShotGeneration({",
-        ),
-    ] {
-        let frontend = source(path);
-        assert!(
-            frontend.contains(submission),
-            "product UI must submit through the queue result contract: {path}"
-        );
-        assert!(
-            frontend.contains("startProductionQueue("),
-            "one-click product generation must then call the formal Queue Start API: {path}"
-        );
-        assert!(
-            !frontend.contains("createGeneration({") && !frontend.contains("generateShot({"),
-            "product UI must not use legacy immediate-Task client names: {path}"
-        );
-    }
+    let task_history_detail = source("../src/features/tasks/TaskHistoryDetail.tsx");
+    assert!(
+        task_history_detail.contains("submitGeneration({"),
+        "product UI must submit through the queue result contract: TaskHistoryDetail.tsx"
+    );
+    assert!(
+        task_history_detail.contains("startProductionQueue("),
+        "one-click product generation must then call the formal Queue Start API: TaskHistoryDetail.tsx"
+    );
+    assert!(
+        !task_history_detail.contains("createGeneration({")
+            && !task_history_detail.contains("generateShot({"),
+        "product UI must not use legacy immediate-Task client names: TaskHistoryDetail.tsx"
+    );
 
-    // AVBW is a retired redirect shell (ShotBatchAssetBindPanel + Production Queue);
-    // it must not own generation submission or queue start.
-    let retired_avbw = source("../src/features/assets/AssetVideoBatchWorkspace.tsx");
-    for forbidden in [
-        "submitGeneration({",
-        "startProductionQueue(",
-        "createGeneration({",
-        "generateShot({",
+    let product_client = source("../src/product/client.ts");
+    assert!(
+        product_client.contains("\"product_creation_generate\"")
+            && product_client.contains("\"product_run_start\""),
+        "V3 product client must submit generation and start execution through the Production Queue facade"
+    );
+
+    // Retired legacy workspaces must remain deleted so no second submission path returns.
+    for retired in [
+        "../src/features/studio/hooks/useGenerationSubmissionController.ts",
+        "../src/features/workflows/useWorkflowLabController.ts",
+        "../src/features/shots/ShotWorkspace.tsx",
+        "../src/features/assets/AssetVideoBatchWorkspace.tsx",
     ] {
         assert!(
-            !retired_avbw.contains(forbidden),
-            "retired AssetVideoBatchWorkspace must not contain {forbidden}"
+            !Path::new(env!("CARGO_MANIFEST_DIR")).join(retired).exists(),
+            "retired legacy submission UI should stay removed: {retired}"
         );
     }
 }

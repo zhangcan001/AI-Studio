@@ -1,7 +1,4 @@
 /* Ordered eager entry: ownership moves must not reorder the compatibility cascade.
  * Mixed legacy/Advanced debt remains explicit in appCompatibility.css, not feature-owned. */
 @import "../styles/appFoundation.css";
-@import "../features/workflows/WorkflowWorkspace.css";
-@import "../styles/modelVersionSelector.css";
-@import "../features/workflows/WorkflowRecognition.css";
 @import "../styles/appCompatibility.css";

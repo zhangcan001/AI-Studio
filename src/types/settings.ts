@@ -44,6 +44,7 @@ export interface ComfyEnvironmentProfile {
   id: string;
   name: string;
   endpoint: string;
+  authConfigured?: boolean;
   authHeader?: string | null;
   allowSystemProxy?: boolean;
   createdAt: string;

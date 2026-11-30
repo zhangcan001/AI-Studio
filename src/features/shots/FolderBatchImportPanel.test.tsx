@@ -8,8 +8,8 @@ import type { FolderImportPreview, FolderImportResult } from "../../types/folder
 import { subscribeRunInvalidation } from "../../product/runInvalidation";
 import { subscribeVideoInputInvalidation } from "../../product/videoInputInvalidation";
 import { STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
-const api=vi.hoisted(()=>({pick:vi.fn(),rescan:vi.fn(),discard:vi.fn(),commit:vi.fn(),generators:vi.fn(),assetsImport:vi.fn(),createShot:vi.fn(),updateShot:vi.fn(),shotsConfigure:vi.fn(),inputsSave:vi.fn(),libraryList:vi.fn()}));
-vi.mock("../../product/client",()=>({productClient:{library:{list:api.libraryList,imageGet:vi.fn().mockRejectedValue(new Error("no-thumb"))},creation:{generatorsList:api.generators,assetsImport:api.assetsImport,createShot:api.createShot,updateShot:api.updateShot,shotsConfigure:api.shotsConfigure,inputsSave:api.inputsSave},folderImport:{pick:api.pick,rescan:api.rescan,discard:api.discard,commit:api.commit}}}));
+const api=vi.hoisted(()=>({pick:vi.fn(),rescan:vi.fn(),discard:vi.fn(),commit:vi.fn(),generators:vi.fn(),assetsImport:vi.fn(),createShot:vi.fn(),deleteShot:vi.fn(),updateShot:vi.fn(),shotsConfigure:vi.fn(),inputsSave:vi.fn(),libraryList:vi.fn()}));
+vi.mock("../../product/client",()=>({productClient:{library:{list:api.libraryList,imageGet:vi.fn().mockRejectedValue(new Error("no-thumb"))},creation:{generatorsList:api.generators,assetsImport:api.assetsImport,createShot:api.createShot,deleteShot:api.deleteShot,updateShot:api.updateShot,shotsConfigure:api.shotsConfigure,inputsSave:api.inputsSave},folderImport:{pick:api.pick,rescan:api.rescan,discard:api.discard,commit:api.commit}}}));
 function preview(id="session",bad=true):FolderImportPreview{return {sessionId:id,previewVersion:1,nameSuffix:null,displayRootName:"fixture",manifestSha256:"abc",formatSource:"manifest",shotCount:3,validCount:bad?2:3,errorCount:bad?1:0,warningCount:0,maxQueueItems:100,createQueueDefault:true,characters:[],errors:[],warnings:[],rows:[0,1,2].map(i=>({rowKey:`r${i}`,rowNumber:i+1,manifestId:null,mode:i===0?"firstLast":"reference",name:`镜头${i}`,prompt:"真实完整原文",promptSections:{style:null,summary:null,soundscape:null,music:null},referencePreview:["a.png","b.png"],promptPreview:"真实原文",durationSeconds:6,width:1280,height:768,generatorLabel:"Exact",firstFrame:i===0?"a.png":null,lastFrame:i===0?"b.png":null,referenceCount:2,entityNames:[],errors:i===2&&bad?[{code:"FILE_NOT_FOUND",message:"图片缺失"}]:[],warnings:[]}))};}
 function result(outcome:FolderImportResult["outcome"]="completed"):FolderImportResult{return {outcome,failure:outcome==="completed"?null:{stage:"C3",code:"PROMPT_SAVE_FAILED",message:"写入失败"},compensationErrors:[],createdRows:[{rowKey:"r0",shotId:"s1",name:"镜头0"},{rowKey:"r1",shotId:"s2",name:"镜头1"}],createdShotIds:["s1","s2"],reusedEntityIds:[],createdEntityIds:[],importedAssetIds:["a","b"],batchId:"batch",itemCount:2,autoStarted:false,residual:{unverifiedFileCleanup:false,shotIds:[],entityIds:[],assetIds:[],batchId:null},warnings:[]};}
 function deferred<T>(){let resolve!:(v:T)=>void;let reject!:(e:unknown)=>void;const promise=new Promise<T>((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
@@ -261,4 +261,79 @@ it("visual batch pairing board pairs folder images with pasted prompts, binds in
   expect(onImported).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole("button", { name: "去批量准备视频 / 加入生产队列" }));
   expect(onOpenBatch).toHaveBeenCalledOnce();
+});
+
+async function readyCompensationBoard(onImported = vi.fn()) {
+  const surviving = new Set<string>();
+  let sequence = 0;
+  api.generators.mockResolvedValue([{ selectionRef: "generator:v1:owned", name: "I2V", version: "1", mode: "I2V", mediaKind: "video", availability: true, recommended: true, fields: [], resolutionPresets: [{ id: "p", width: 1280, height: 720 }] }]);
+  api.assetsImport.mockResolvedValue({ imported: [{ id: "image-1", name: "1.png", mediaKind: "image" }, { id: "image-2", name: "2.png", mediaKind: "image" }], failed: [], cancelled: false });
+  api.createShot.mockImplementation(async () => { const id = "owned-shot-" + ++sequence; surviving.add(id); return { id }; });
+  api.deleteShot.mockImplementation(async (_project, id) => { surviving.delete(id); });
+  api.updateShot.mockResolvedValue({});
+  api.inputsSave.mockResolvedValue({});
+  api.shotsConfigure.mockResolvedValue({});
+  render(<FolderBatchImportPanel projectId="p" initialTab="board" onImported={onImported} onCancel={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "配对表视频生成器" })).toHaveProperty("value", "generator:v1:owned"));
+  fireEvent.click(screen.getByRole("button", { name: "+ 导入图片文件夹" }));
+  await screen.findByDisplayValue("1");
+  fireEvent.click(screen.getByRole("button", { name: "粘贴批量提示词" }));
+  fireEvent.change(screen.getByLabelText("粘贴批量提示词"), { target: { value: "First motion\n\nSecond motion" } });
+  fireEvent.click(screen.getByRole("button", { name: "按顺序填入配对表（2 条）" }));
+  return { surviving, button: screen.getByRole("button", { name: "一键创建 2 个分镜并配参" }) };
+}
+
+it("compensates new board shots after a binding failure so retry leaves exactly the requested rows", async () => {
+  const { surviving, button } = await readyCompensationBoard();
+  api.inputsSave.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("fixture binding failure"));
+  fireEvent.click(button);
+  await waitFor(() => expect(api.deleteShot).toHaveBeenCalledTimes(2));
+  expect(surviving.size).toBe(0);
+  expect(api.deleteShot.mock.calls).toEqual([["p", "owned-shot-2"], ["p", "owned-shot-1"]]);
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+  await screen.findByText(/创建 2 个分镜镜头/);
+  expect(surviving.size).toBe(2);
+});
+
+it("compensates a board shot even when naming it fails before bindings are saved", async () => {
+  const { surviving, button } = await readyCompensationBoard();
+  api.updateShot.mockRejectedValueOnce(new Error("fixture naming failure"));
+  fireEvent.click(button);
+  await waitFor(() => expect(api.deleteShot).toHaveBeenCalledWith("p", "owned-shot-1"));
+  expect(surviving.size).toBe(0);
+});
+
+it("blocks blind board retries when a newly created shot cannot be compensated", async () => {
+  const { surviving, button } = await readyCompensationBoard();
+  api.inputsSave.mockRejectedValueOnce(new Error("fixture binding failure"));
+  api.deleteShot.mockRejectedValueOnce(new Error("fixture cleanup denied"));
+  fireEvent.click(button);
+  await screen.findByText(/未能撤回/);
+  expect(surviving.size).toBe(1);
+  expect(button).toHaveProperty("disabled", true);
+  fireEvent.click(button);
+  expect(api.createShot).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "+ 导入图片文件夹" }));
+  await screen.findByText(/本次导入仍有镜头状态需要核查/);
+  expect(button).toHaveProperty("disabled", true);
+});
+
+it("keeps committed board shots when only the parent refresh fails", async () => {
+  const { surviving, button } = await readyCompensationBoard(vi.fn().mockRejectedValue(new Error("fixture refresh failure")));
+  fireEvent.click(button);
+  await screen.findByText(/列表刷新失败.*不要重复/);
+  expect(surviving.size).toBe(2);
+  expect(api.deleteShot).not.toHaveBeenCalled();
+});
+
+it("does not replay a board creation whose result cannot be confirmed", async () => {
+  const { button } = await readyCompensationBoard();
+  api.createShot.mockRejectedValueOnce(new Error("fixture lost acknowledgement"));
+  fireEvent.click(button);
+  await screen.findByText(/创建请求结果无法确认/);
+  expect(button).toHaveProperty("disabled", true);
+  fireEvent.click(button);
+  expect(api.createShot).toHaveBeenCalledTimes(1);
+  expect(api.deleteShot).not.toHaveBeenCalled();
 });

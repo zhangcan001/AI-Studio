@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
 import type { ShotCompositionUsage, ShotPromptSections, StoryEntity, StoryEntityKind } from "../../types/storyEntity";
-import { STORY_ENTITIES_CHANGED, entityAvatarAssetId } from "../../types/storyEntity";
+import { entityAvatarAssetId } from "../../types/storyEntity";
+import { onGeneratorBindingsChanged, onStoryEntitiesChanged } from "../../services/appEvents";
+import { requestConfirm } from "../../services/confirmDialog";
 import { CandidateThumbnail, loadLibraryImageUrl, retainLibraryImage, useMediaLightbox } from "./CreateMediaPreview";
 import "./CreatePage.css";
-import { GENERATOR_BINDINGS_CHANGED, type GeneratorOption, type RunRef } from "../../product/types";
+import type { GeneratorOption, RunRef } from "../../product/types";
 import type { DraftValue } from "../../types/generation";
 import { explicitEntityMentions, parseShotPrompt, resolvePreset, resolvePromptSettings, type ParsedShotPrompt, type ResolutionPresetLike } from "./shotPromptParser";
 import { defaultGenerator, draftFor } from "./createModel";
@@ -76,18 +78,13 @@ export function StoryboardShotRows({ projectId, items, busy, onOpen, onCreate, o
   const [entitiesError, setEntitiesError] = useState<{ projectId: string; message: string }>();
   const [rev, setRev] = useState(0);
   useEffect(() => {
-    const bump = () => setRev(v => v + 1);
-    window.addEventListener(STORY_ENTITIES_CHANGED, bump);
-    return () => window.removeEventListener(STORY_ENTITIES_CHANGED, bump);
+    return onStoryEntitiesChanged(() => setRev(v => v + 1));
   }, []);
   useEffect(() => {
-    const onBindingsChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string }>).detail;
-      if (detail?.projectId && detail.projectId !== projectId) return;
+    return onGeneratorBindingsChanged((detail) => {
+      if (detail.projectId && detail.projectId !== projectId) return;
       setGeneratorsRev(v => v + 1);
-    };
-    window.addEventListener(GENERATOR_BINDINGS_CHANGED, onBindingsChanged);
-    return () => window.removeEventListener(GENERATOR_BINDINGS_CHANGED, onBindingsChanged);
+    });
   }, [projectId]);
   useEffect(() => {
     let alive = true;
@@ -400,13 +397,16 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
   const acknowledgedName = useRef<{ base: string; value: string } | undefined>(undefined);
   const savedName = () => acknowledgedName.current?.base === item.name ? acknowledgedName.current.value : item.name;
   const saveName = () => { const next = name.trim(); if (!next) {setError("镜头名称不能为空，请修改或明确放弃。");return;} if(next===savedName()){clearField("name",name);setName(savedName());return;} void run(async () => { await productClient.creation.updateShot(projectId, { shotId: item.id, name: next }); acknowledgedName.current = { base: item.name, value: next }; clearField("name",name); onChanged(); }); };
-  const cancelGeneration = () => {
+  const cancelGeneration = async () => {
     const active = item.run;
     if (!active || !active.availableActions.includes("CANCEL")) return;
-    if (!window.confirm(`取消分镜「${item.name}」的生成？正在生成的视频会被中断，已生成的视频和素材会保留。`)) return;
+    if (!(await requestConfirm({ title: "取消生成", message: `取消分镜「${item.name}」的生成？正在生成的视频会被中断，已生成的视频和素材会保留。`, confirmLabel: "取消生成", tone: "danger" }))) return;
     void run(async () => { await productClient.run.cancel(projectId, active.ref); invalidateRuns(projectId, { library: false }); setNote("已取消生成"); onChanged(); });
   };
-  const remove = () => { if (!window.confirm(`删除分镜「${item.name}」？此操作不可撤销。`)) return; void run(async () => { await productClient.creation.deleteShot(projectId, item.id); invalidateRuns(projectId, { library: false }); onChanged(); }); };
+  const remove = async () => {
+    if (!(await requestConfirm({ title: "删除分镜", message: `删除分镜「${item.name}」？此操作不可撤销。`, confirmLabel: "确认删除", tone: "danger" }))) return;
+    void run(async () => { await productClient.creation.deleteShot(projectId, item.id); invalidateRuns(projectId, { library: false }); onChanged(); });
+  };
   const selectionRef = item.shot?.selectionRef ?? null;
   useEffect(() => { if (pendingSelection === selectionRef) setPendingSelection(undefined); }, [pendingSelection, selectionRef]);
   const acknowledgedShot = useRef<{ base: string; shot: NonNullable<StoryboardShot["shot"]> } | undefined>(undefined);
@@ -860,10 +860,10 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
         {fieldsDraft.name!==undefined&&<button type="button" disabled={bindingsDisabled} onClick={saveName}>重试保存名称</button>}
         {fieldsDraft.duration!==undefined&&<button type="button" disabled={bindingsDisabled} onClick={saveDuration}>重试保存时长</button>}
         {fieldsDraft.sections!==undefined&&<button type="button" disabled={bindingsDisabled||!sectionsReady} onClick={saveSections}>重试保存分段</button>}
-        <button type="button" data-discard-fields disabled={bindingsDisabled} onClick={()=>{if(!window.confirm("放弃此镜头尚未保存的名称、时长和提示词分段？"))return;setField(draftKey,"name",undefined);setField(draftKey,"duration",undefined);setField(draftKey,"sections",undefined);setName(item.name);durationDirty.current=false;setDurationBadInput(false);setDuration(savedDuration===undefined?"":String(savedDuration));setSections(savedSections.current);}}>放弃未保存字段</button></section>}
+        <button type="button" data-discard-fields disabled={bindingsDisabled} onClick={()=>{void requestConfirm({ title: "放弃未保存字段", message: "放弃此镜头尚未保存的名称、时长和提示词分段？", confirmLabel: "放弃修改", tone: "danger" }).then(ok=>{if(!ok)return;setField(draftKey,"name",undefined);setField(draftKey,"duration",undefined);setField(draftKey,"sections",undefined);setName(item.name);durationDirty.current=false;setDurationBadInput(false);setDuration(savedDuration===undefined?"":String(savedDuration));setSections(savedSections.current);});}}>放弃未保存字段</button></section>}
       {preview.labels.length > 0 && <p className="shot-row-recognized" aria-label="识别结果">识别到：{preview.labels.join(" · ")}</p>}
       {preview.warnings.length > 0 && <p role="status" className="shot-row-inline-note" aria-label="提示词识别提示">{preview.warnings.join(" ")}</p>}
-      {prompt !== (item.shot?.prompt ?? "") && <p role="status" className="shot-row-draft-bar"><span>提示词尚未保存</span><button type="button" disabled={bindingsDisabled} onClick={savePrompt}>保存提示词</button><button type="button" disabled={bindingsDisabled} data-discard-prompt onClick={() => { if (window.confirm("放弃本镜头未保存的提示词？")) { useStudioStore.getState().setStoryboardPrompt(draftKey, undefined); setPromptLocal(item.shot?.prompt ?? ""); } }}>放弃未保存提示词</button></p>}
+      {prompt !== (item.shot?.prompt ?? "") && <p role="status" className="shot-row-draft-bar"><span>提示词尚未保存</span><button type="button" disabled={bindingsDisabled} onClick={savePrompt}>保存提示词</button><button type="button" disabled={bindingsDisabled} data-discard-prompt onClick={() => { void requestConfirm({ title: "放弃未保存提示词", message: "放弃本镜头未保存的提示词？", confirmLabel: "放弃修改", tone: "danger" }).then(ok => { if (ok) { useStudioStore.getState().setStoryboardPrompt(draftKey, undefined); setPromptLocal(item.shot?.prompt ?? ""); } }); }}>放弃未保存提示词</button></p>}
       {promptHints.length > 0 && <ul className="shot-row-hints muted" aria-label="提示词写作建议">{promptHints.map(h => <li key={h}>{h}</li>)}</ul>}
       {hasMentions && <section aria-label="角色与场景生成引用" className="composer-entity-references">
         <p>{entityIssue ?? "角色与场景已进入正式参考输入，生成时按顺序引用。"}</p>

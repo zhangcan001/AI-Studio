@@ -397,17 +397,30 @@ impl SettingsService {
 
     pub async fn save_comfy_environment_profile(
         &self,
+        profile: ComfyEnvironmentProfile,
+    ) -> Result<ComfyEnvironmentProfile, AppError> {
+        self.save_comfy_environment_profile_with_options(profile, false)
+            .await
+    }
+
+    pub async fn save_comfy_environment_profile_with_options(
+        &self,
         mut profile: ComfyEnvironmentProfile,
+        clear_auth_header: bool,
     ) -> Result<ComfyEnvironmentProfile, AppError> {
         profile.id = profile.id.trim().to_owned();
         profile.name = profile.name.trim().to_owned();
         profile.endpoint = parse_endpoint(&profile.endpoint)?.endpoint();
-        profile.auth_header = profile
-            .auth_header
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(normalize_auth_header);
+        profile.auth_header = if clear_auth_header {
+            None
+        } else {
+            profile
+                .auth_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(normalize_auth_header)
+        };
         profile.created_at = profile.created_at.trim().to_owned();
         profile.updated_at = profile.updated_at.trim().to_owned();
         validate_comfy_environment_profile(&profile)?;
@@ -424,7 +437,10 @@ impl SettingsService {
             .find(|current| current.id == profile.id)
         {
             profile.created_at = existing.created_at.clone();
-            if profile.auth_header.is_none() && profile.endpoint == existing.endpoint {
+            if !clear_auth_header
+                && profile.auth_header.is_none()
+                && profile.endpoint == existing.endpoint
+            {
                 profile.auth_header = existing.auth_header.clone();
             }
         }
@@ -499,6 +515,33 @@ impl SettingsService {
             .write()
             .unwrap_or_else(|error| error.into_inner()) = next_settings;
         Ok(())
+    }
+
+    pub async fn test_comfy_environment_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<EndpointTestView, AppError> {
+        let profile_id = profile_id.trim();
+        if profile_id.is_empty() {
+            return Err(AppError::invalid_input("ComfyUI 环境档案 ID 不能为空。"));
+        }
+        let profile = self
+            .settings
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .comfy_environment_profiles
+            .iter()
+            .find(|profile| profile.id == profile_id)
+            .cloned()
+            .ok_or_else(|| AppError::invalid_input("ComfyUI 环境档案不存在。"))?;
+        let config = parse_endpoint(&profile.endpoint)?
+            .with_auth_header(profile.auth_header.clone())
+            .with_system_proxy(profile.allow_system_proxy);
+        let adapter = self
+            .adapter_factory
+            .create(config.clone())
+            .map_err(endpoint_test_error)?;
+        test_adapter(&*adapter, config.endpoint()).await
     }
 
     pub async fn apply_comfy_environment_profile(
@@ -1494,5 +1537,104 @@ mod tests {
             .await
             .unwrap();
         assert!(changed.auth_header.is_none());
+    }
+    #[tokio::test]
+    async fn profile_clear_auth_and_profile_test_use_isolated_profile_settings() {
+        struct RecordingFactory {
+            configs: Arc<Mutex<Vec<ComfyConnectionConfig>>>,
+            adapter: BlockingAdapter,
+        }
+        impl ComfyAdapterFactory for RecordingFactory {
+            fn create(
+                &self,
+                config: ComfyConnectionConfig,
+            ) -> Result<Arc<dyn ComfyAdapter>, ComfyAdapterError> {
+                self.configs.lock().unwrap().push(config);
+                Ok(Arc::new(self.adapter.clone()))
+            }
+        }
+        let adapter = BlockingAdapter::new();
+        adapter.health_calls.store(1, Ordering::SeqCst);
+        let configs = Arc::new(Mutex::new(Vec::new()));
+        let config = ComfyConnectionConfig::default();
+        let runtime = Arc::new(ComfyRuntime::new(Arc::new(adapter.clone()), config));
+        let mut settings = AppSettings::default();
+        settings.comfy.allow_system_proxy = true;
+        settings.comfy.auth_header = Some("Bearer active-secret".into());
+        let service = SettingsService::new(
+            Arc::new(MemorySettingsStore::default()),
+            LoadedSettings {
+                settings,
+                warning: None,
+            },
+            runtime.clone(),
+            Arc::new(ComfyService::from_runtime(runtime)),
+            Arc::new(TestActivityProvider {
+                status: Mutex::new(RuntimeActivityStatusView {
+                    active_task_count: 0,
+                    production_busy: false,
+                }),
+            }),
+            Arc::new(TestAdmission {
+                gate: Arc::new(AsyncMutex::new(())),
+            }),
+            Arc::new(RecordingFactory {
+                configs: configs.clone(),
+                adapter,
+            }),
+        );
+        let mut cloud = environment_profile("env-cloud", "Cloud", "https://gpu.example.com/comfy");
+        cloud.auth_header = Some("cloud-token".into());
+        cloud.allow_system_proxy = false;
+        let saved = service.save_comfy_environment_profile(cloud).await.unwrap();
+        service
+            .test_comfy_environment_profile(&saved.id)
+            .await
+            .unwrap();
+        {
+            let recorded = configs.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(
+                recorded[0].auth_header.as_deref(),
+                Some("Bearer cloud-token")
+            );
+            assert!(!recorded[0].allow_system_proxy);
+        }
+        let mut cleared_req = saved.clone();
+        cleared_req.auth_header = None;
+        let cleared = service
+            .save_comfy_environment_profile_with_options(cleared_req, true)
+            .await
+            .unwrap();
+        assert!(cleared.auth_header.is_none());
+
+        let mut token_free = environment_profile(
+            "env-no-auth",
+            "No auth at the active endpoint",
+            &service.settings.read().unwrap().comfy.endpoint,
+        );
+        token_free.allow_system_proxy = false;
+        let token_free = service
+            .save_comfy_environment_profile(token_free)
+            .await
+            .unwrap();
+        service
+            .test_comfy_environment_profile(&token_free.id)
+            .await
+            .unwrap();
+        let recorded = configs.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[1].auth_header.is_none());
+        assert!(!recorded[1].allow_system_proxy);
+        assert_eq!(
+            service
+                .settings
+                .read()
+                .unwrap()
+                .comfy
+                .auth_header
+                .as_deref(),
+            Some("Bearer active-secret")
+        );
     }
 }

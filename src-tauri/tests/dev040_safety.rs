@@ -269,7 +269,11 @@ fn dev040_architecture_reuses_shot_batch_and_has_no_second_runtime_path() {
         "active binding check must occur before ShotBatchService::create"
     );
 
-    let lib = read_repo("src-tauri/src/lib.rs");
+    let lib = format!(
+        "{}\n{}",
+        read_repo("src-tauri/src/lib.rs"),
+        read_repo("src-tauri/src/composition/wiring.rs")
+    );
     assert_eq!(lib.matches("ProductionQueueService::new").count(), 1);
     assert!(!lib.contains("SceneQueue"));
     assert!(!lib.contains("SceneExecutor"));

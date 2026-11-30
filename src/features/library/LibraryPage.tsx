@@ -1,3 +1,5 @@
+import { emitToast } from "../../services/appEvents";
+import { requestConfirm, withConfirm } from "../../services/confirmDialog";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
 import { invalidateRuns } from "../../product/runInvalidation";
@@ -47,7 +49,7 @@ export function LibraryPage(props:LibraryProps) {
   const safeNavigate=useCallback(async(next:Parameters<LibraryProps["navigate"]>[0])=>{
     const p=latestProps.current;
     // The mounted App owns global leave confirmation. Standalone callers use this fallback.
-    if(!p.onDirtyChange&&(draftFlags.current.entity||draftFlags.current.detail)&&!window.confirm("当前资源编辑尚未保存，确定放弃并离开？"))return false;
+    if(!p.onDirtyChange&&(draftFlags.current.entity||draftFlags.current.detail)&&!(await requestConfirm({ title: "未保存的编辑", message: "当前资源编辑尚未保存，确定放弃并离开？", confirmLabel: "放弃并离开", tone: "danger" })))return false;
     return p.navigate(next);
   },[]);
   const c=useLibraryController({...props,navigate:safeNavigate});
@@ -81,12 +83,23 @@ export function LibraryPage(props:LibraryProps) {
   useEffect(()=>{++batchEpoch.current;setBatchMode(false);setSelectedKeys([]);setBatchPlan(undefined);setBatchNotice(undefined);setBatchBusy(false);},[props.route.projectId,c.category]);
   const [importing,setImporting]=useState(false),[importNotice,setImportNotice]=useState<string>();
   const importLock=useRef(false),owner=useRef(props.route.projectId); owner.current=props.route.projectId;
-  const importMedia=async(folder=false)=>{if(importLock.current)return;const project=props.route.projectId;importLock.current=true;setImporting(true);setImportNotice(undefined);try{const result=await productClient.creation.assetsImport(project,folder);if(owner.current!==project)return;if(!result.cancelled){if(result.imported.length>0)invalidateVideoInputs(project);const msg=`导入成功 ${result.imported.length} 项，失败 ${result.failed.length} 项。${result.failed.map(f=>f.displayName+"："+f.error).join("；")}`;setImportNotice(msg);window.dispatchEvent(new CustomEvent("ai-studio:toast",{detail:{message:`已导入 ${result.imported.length} 项素材${result.failed.length?`，失败 ${result.failed.length} 项`:""}`,tone:result.failed.length?"warning":"success"}}));await c.refresh();}}catch(cause){if(owner.current===project)setImportNotice(normalizeProductError(cause).message);}finally{importLock.current=false;if(owner.current===project)setImporting(false);}};
+  const importMedia=async(folder=false)=>{if(importLock.current)return;const project=props.route.projectId;importLock.current=true;setImporting(true);setImportNotice(undefined);try{const result=await productClient.creation.assetsImport(project,folder);if(owner.current!==project)return;if(!result.cancelled){if(result.imported.length>0)invalidateVideoInputs(project);const msg=`导入成功 ${result.imported.length} 项，失败 ${result.failed.length} 项。${result.failed.map(f=>f.displayName+"："+f.error).join("；")}`;setImportNotice(msg);emitToast(`已导入 ${result.imported.length} 项素材${result.failed.length?`，失败 ${result.failed.length} 项`:""}`, result.failed.length?"warning":"success");await c.refresh();}}catch(cause){if(owner.current===project)setImportNotice(normalizeProductError(cause).message);}finally{importLock.current=false;if(owner.current===project)setImporting(false);}};
   const entityDirty = useRef(false);
   const onEntityDirty = useCallback((dirty: boolean) => { entityDirty.current = dirty; draftFlags.current.entity=dirty;props.onDirtyChange?.(dirty||draftFlags.current.detail); }, [props.onDirtyChange]);
   const onDetailDirty=useCallback((dirty:boolean)=>{draftFlags.current.detail=dirty;props.onDirtyChange?.(dirty||draftFlags.current.entity);},[props.onDirtyChange]);
   useEffect(()=>()=>props.onDirtyChange?.(false),[props.onDirtyChange]);
-  const confirmEntityLeave = () => !entityDirty.current || window.confirm("当前角色/场景/道具有未保存的编辑，确定放弃并切换？");
+  const switchEntityKind = (nextKind: StoryEntityKind) => {
+    if (entityKind === nextKind) return;
+    if (draftFlags.current.detail) {
+      withConfirm({ title: "未保存的编辑", message: "当前资源编辑尚未保存，确定放弃并切换？", confirmLabel: "放弃并切换", tone: "danger" }, () => setEntityKind(nextKind));
+      return;
+    }
+    if (entityDirty.current) {
+      withConfirm({ title: "未保存的编辑", message: "当前角色/场景/道具有未保存的编辑，确定放弃并切换？", confirmLabel: "放弃并切换", tone: "danger" }, () => setEntityKind(nextKind));
+      return;
+    }
+    setEntityKind(nextKind);
+  };
   // Character, scene, and prop libraries are separate views over project story entities.
   const [entityKind,setEntityKind]=useProjectSessionState<StoryEntityKind|null>(props.route.projectId, "library.entity-kind", null, (v): v is StoryEntityKind|null => v === null || (typeof v === "string" && ["character","scene","prop","composition"].includes(v)));
   const previousCategory=useRef({projectId:props.route.projectId,category:c.category});
@@ -137,12 +150,12 @@ export function LibraryPage(props:LibraryProps) {
     if(!failureMessage){
       setSelectedKeys([]);setBatchPlan(undefined);
       setBatchNotice(`已批量删除 ${deletedKeys.length} 项${skipped?`（跳过受保护资源 ${skipped} 项）`:""}；历史任务和运行记录仍保留。`);
-      window.dispatchEvent(new CustomEvent("ai-studio:toast",{detail:{message:`已批量删除 ${deletedKeys.length} 项素材`,tone:"success"}}));
+      emitToast(`已批量删除 ${deletedKeys.length} 项素材`, "success");
     }else if(deletedKeys.length>0){
       setSelectedKeys(remainingSelected);
       setBatchPlan(remainingAllowed.length?{scope:nextScope,allowed:remainingAllowed,blocked:skipped}:undefined);
       setBatchNotice(`已删除 ${deletedKeys.length} 项，剩余 ${remainingAllowed.length} 项未删除：${failureMessage}`);
-      window.dispatchEvent(new CustomEvent("ai-studio:toast",{detail:{message:`已删除 ${deletedKeys.length} 项，部分失败`,tone:"warning"}}));
+      emitToast(`已删除 ${deletedKeys.length} 项，部分失败`, "warning");
     }else{
       setBatchNotice(failureMessage);
     }
@@ -188,7 +201,7 @@ export function LibraryPage(props:LibraryProps) {
     <div className="library-layout" data-detail={showDetail?"open":"closed"}>
       <nav aria-label="资源分类" className="library-nav">
         {categories.filter(cat=>cat.key!=="profiles"&&cat.key!=="prompts").map(cat=><button type="button" key={cat.key} disabled={batchBusy} aria-pressed={!entityKind&&cat.key===c.category} onClick={()=>{void Promise.resolve(safeNavigate({kind:"library",projectId:props.route.projectId,filter:cat.key})).then(ok=>{if(ok!==false)setEntityKind(null);});}}><LibraryNavIcon name={cat.key}/>{cat.label}</button>)}
-        {([{kind:"character",label:"角色"},{kind:"scene",label:"场景"},{kind:"prop",label:"道具"},{kind:"composition",label:"构图"}] as const).map(item=><button type="button" key={item.kind} disabled={batchBusy} aria-pressed={entityKind===item.kind} onClick={()=>{if(entityKind===item.kind)return;if(!draftFlags.current.detail&&confirmEntityLeave())setEntityKind(item.kind);else if(draftFlags.current.detail&&window.confirm("当前资源编辑尚未保存，确定放弃并切换？"))setEntityKind(item.kind);}}><LibraryNavIcon name={item.kind}/>{item.label}</button>)}
+        {([{kind:"character",label:"角色"},{kind:"scene",label:"场景"},{kind:"prop",label:"道具"},{kind:"composition",label:"构图"}] as const).map(item=><button type="button" key={item.kind} disabled={batchBusy} aria-pressed={entityKind===item.kind} onClick={()=>switchEntityKind(item.kind)}><LibraryNavIcon name={item.kind}/>{item.label}</button>)}
       </nav>
       {entityKind ? <StoryEntityCategorySection key={`${props.route.projectId}:${entityKind}`} projectId={props.route.projectId} kind={entityKind} onDirtyChange={onEntityDirty} /> : <LibraryThumbnailScope><section className="library-list" aria-label="资源列表">
         <header className="library-list-head"><h2>{categories.find(cat=>cat.key===c.category)?.label}</h2>{c.category==="all"&&<small>各类近期摘要；切换到媒体 / 图片 / 视频 / 音频后可按来源、收藏或标签查找。</small>}</header>
