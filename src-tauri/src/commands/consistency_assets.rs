@@ -1,12 +1,10 @@
 use crate::{
     app_state::AppState,
-    application::{
-        consistency_profile_service::{
-            ConsistencyProfileError, CreateCharacterProfileRequest, CreateCostumeVariantRequest,
-            CreatePropProfileRequest, CreateSceneProfileRequest, CreateStyleProfileRequest,
-            UpdateCharacterProfileRequest, UpdateCostumeVariantRequest, UpdatePropProfileRequest,
-            UpdateSceneProfileRequest, UpdateStyleProfileRequest,
-        },
+    application::consistency_profile_service::{
+        ConsistencyProfileError, CreateCharacterProfileRequest, CreateCostumeVariantRequest,
+        CreatePropProfileRequest, CreateSceneProfileRequest, CreateStyleProfileRequest,
+        UpdateCharacterProfileRequest, UpdateCostumeVariantRequest, UpdatePropProfileRequest,
+        UpdateSceneProfileRequest, UpdateStyleProfileRequest,
     },
     domain::consistency::{ConsistencyProfileRecord, ProfileType},
     error::AppError,
@@ -596,8 +594,6 @@ fn parse_optional_profile_type(value: Option<String>) -> Result<Option<ProfileTy
         Some(value) => parse_profile_type(value).map(Some),
     }
 }
-
-
 
 fn profile_view(record: ConsistencyProfileRecord) -> ConsistencyProfileView {
     match record {

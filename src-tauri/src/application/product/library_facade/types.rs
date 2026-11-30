@@ -17,9 +17,7 @@ pub enum ResourceRef {
 impl ResourceRef {
     pub fn id(&self) -> &str {
         match self {
-            Self::Asset { id }
-            | Self::Prompt { id }
-            | Self::Profile { id } => id,
+            Self::Asset { id } | Self::Prompt { id } | Self::Profile { id } => id,
         }
     }
 }
@@ -109,15 +107,9 @@ pub struct LibraryList {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LibraryDetail {
-    Asset {
-        asset: AssetSummaryView,
-    },
-    Prompt {
-        prompt: PromptEntryView,
-    },
-    Profile {
-        profile: ConsistencyProfileRecord,
-    },
+    Asset { asset: AssetSummaryView },
+    Prompt { prompt: PromptEntryView },
+    Profile { profile: ConsistencyProfileRecord },
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -1155,12 +1155,7 @@ async fn phase5_target10_delete_inspection_frozen_policy_and_no_side_effects() {
         .await;
     f.review("pb_history", &item, "tsk_history", "ast_history")
         .await;
-    for id in [
-        "ast_snapshot",
-        "ast_live",
-        "ast_selected",
-        "ast_queue",
-    ] {
+    for id in ["ast_snapshot", "ast_live", "ast_selected", "ast_queue"] {
         let i = f
             .operations()
             .deletion_inspect("prj_default", &asset_ref(id))

@@ -55,11 +55,7 @@ impl LibraryServices<'_> {
         };
         let category = query.category;
         let limit = query.limit.unwrap_or(30).clamp(1, 100);
-        if cursor.is_some()
-            && matches!(
-                category,
-                LibraryCategory::All | LibraryCategory::Profiles
-            )
+        if cursor.is_some() && matches!(category, LibraryCategory::All | LibraryCategory::Profiles)
         {
             return Err(invalid_query());
         }

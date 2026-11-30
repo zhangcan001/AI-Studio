@@ -950,11 +950,7 @@ fn profile_text(value: &ConsistencyProfileRecord) -> (String, Option<String>, Ve
             .filter(|value| !value.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-            (
-                text,
-                None,
-                Vec::new(),
-            )
+            (text, None, Vec::new())
         }
         ConsistencyProfileRecord::Style(v) => {
             let text = [
