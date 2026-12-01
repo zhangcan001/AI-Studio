@@ -20,8 +20,6 @@ const mocks = vi.hoisted(() => ({
   getProductionAdmissionStatus: vi.fn(),
   getRuntimeActivityStatus: vi.fn(),
   listRecentTasks: vi.fn(),
-  listConsistencyProfiles: vi.fn(),
-  listCostumeVariants: vi.fn(),
   listShots: vi.fn(),
   selectedWorkflow: { workflowId: "IMAGE_WF", recipeId: "IMAGE_R" },
 }));
@@ -115,8 +113,6 @@ function prepareApp(catalog: RecipeViewModel[], hasProject = true, projectList =
   mocks.getProductionAdmissionStatus.mockResolvedValue({ busy: false });
   mocks.getRuntimeActivityStatus.mockResolvedValue({ activeTaskCount: 0, productionBusy: false });
   mocks.listRecentTasks.mockResolvedValue([]);
-  mocks.listConsistencyProfiles.mockResolvedValue([]);
-  mocks.listCostumeVariants.mockResolvedValue([]);
   mocks.listShots.mockResolvedValue([]);
   bootstrapMock.bootstrap.mockResolvedValue({
     ping: "pong",

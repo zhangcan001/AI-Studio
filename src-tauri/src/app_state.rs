@@ -30,7 +30,6 @@ use crate::application::project_workflow_binding_service::ProjectWorkflowBinding
 use crate::application::prompt_library_service::PromptLibraryService;
 use crate::application::provenance_lineage_service::ProvenanceLineageService;
 use crate::application::recipe_history_query_service::RecipeHistoryQueryService;
-use crate::application::reference_set_service::ReferenceSetService;
 use crate::application::repair_jobs::RepairJobRunner;
 use crate::application::scene_production_service::SceneProductionService;
 use crate::application::series_production_service::SeriesProductionService;
@@ -101,7 +100,6 @@ pub struct ShotServices {
     pub video_inputs: Arc<crate::application::shot_video_input_service::ShotVideoInputService>,
     pub bulk: Arc<ShotBulkService>,
     pub readiness: Arc<ShotReadinessService>,
-    pub reference_set: Arc<ReferenceSetService>,
     pub consistency_profile: Arc<ConsistencyProfileService>,
     pub story_entities: Arc<StoryEntityService>,
 }

@@ -42,7 +42,6 @@ use crate::application::{
     prompt_library_service::PromptLibraryService,
     provenance_lineage_service::ProvenanceLineageService,
     recipe_history_query_service::RecipeHistoryQueryService,
-    reference_set_service::ReferenceSetService,
     repair_jobs::RepairJobRunner,
     scene_production_service::SceneProductionService,
     series_production_service::SeriesProductionService,
@@ -119,10 +118,6 @@ pub(crate) fn build_runtime(
         Arc::new(SqliteProjectRepository::new(database_pool.clone()));
     let asset_repository: Arc<dyn AssetRepository> =
         Arc::new(SqliteAssetRepository::new(database_pool.clone()));
-    let reference_anchor_repository: Arc<dyn application::ports::ReferenceAnchorRepository> =
-        Arc::new(
-            infrastructure::database::SqliteReferenceAnchorRepository::new(database_pool.clone()),
-        );
     let production_structure_repository: Arc<
         dyn application::ports::ProductionStructureRepository,
     > = Arc::new(
@@ -466,14 +461,6 @@ pub(crate) fn build_runtime(
         clock.clone(),
     ));
     let story_entity_service = Arc::new(StoryEntityService::new(story_entity_repository.clone()));
-    let reference_set_service = Arc::new(ReferenceSetService::new(
-        reference_set_repository.clone(),
-        consistency_profile_repository.clone(),
-        asset_repository.clone(),
-        reference_anchor_repository,
-        project_repository.clone(),
-        clock.clone(),
-    ));
     let asset_usage_service = Arc::new(AssetUsageService::new(asset_usage_repository));
     let production_structure_service = Arc::new(ProductionStructureService::new(
         production_structure_repository.clone(),
@@ -859,7 +846,6 @@ pub(crate) fn build_runtime(
             video_inputs: shot_video_input_service,
             bulk: shot_bulk_service,
             readiness: shot_readiness_service,
-            reference_set: reference_set_service,
             consistency_profile: consistency_profile_service,
             story_entities: story_entity_service,
         },

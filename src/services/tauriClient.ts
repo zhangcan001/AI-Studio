@@ -34,22 +34,7 @@ import type {
   ExternalProductionHandoffConfirmResult,
   ExternalProductionHandoffPreview,
 } from "../types/externalProductionHandoff";
-import type {
-  AssetUsageSummary,
-  CharacterProfileRequest,
-  ConsistencyProfileView,
-  CostumeVariantRequest,
-  CostumeVariantUpdateRequest,
-  CostumeVariantView,
-  ProfileType,
-  ProfileUsageSummary,
-  PropProfileRequest,
-  PropProfileUpdateRequest,
-  SceneProfileRequest,
-  SceneProfileUpdateRequest,
-  StyleProfileRequest,
-  StyleProfileUpdateRequest,
-} from "../types/consistency";
+import type { AssetUsageSummary } from "../types/consistency";
 import type {
   ScenePreparationView,
   SceneProductionAdmissionRequest,
@@ -191,92 +176,8 @@ export function listShots(projectId: string): Promise<ShotView[]> {
   return invoke<ShotView[]>("shot_list", { projectId });
 }
 
-export function listConsistencyProfiles(
-  projectId: string,
-  profileType?: ProfileType,
-): Promise<ConsistencyProfileView[]> {
-  const args = profileType ? { projectId, profileType } : { projectId };
-  return invoke<ConsistencyProfileView[]>("consistency_profile_list", args);
-}
-
-export function getConsistencyProfile(
-  projectId: string,
-  profileType: ProfileType,
-  profileId: string,
-): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("consistency_profile_get", { projectId, profileType, profileId });
-}
-
-export function createCharacterProfile(request: CharacterProfileRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("character_profile_create", { request });
-}
-
-export function updateCharacterProfile(request: CharacterProfileRequest & { profileId: string }): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("character_profile_update", { request });
-}
-
-export function createSceneProfile(request: SceneProfileRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("scene_profile_create", { request });
-}
-
-export function updateSceneProfile(request: SceneProfileUpdateRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("scene_profile_update", { request });
-}
-
-export function createPropProfile(request: PropProfileRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("prop_profile_create", { request });
-}
-
-export function updatePropProfile(request: PropProfileUpdateRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("prop_profile_update", { request });
-}
-
-export function createStyleProfile(request: StyleProfileRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("style_profile_create", { request });
-}
-
-export function updateStyleProfile(request: StyleProfileUpdateRequest): Promise<ConsistencyProfileView> {
-  return invoke<ConsistencyProfileView>("style_profile_update", { request });
-}
-
-export function deleteConsistencyProfile(
-  projectId: string,
-  profileType: ProfileType,
-  profileId: string,
-): Promise<void> {
-  return invoke<void>("consistency_profile_delete", { projectId, profileType, profileId });
-}
-
-export function listCostumeVariants(projectId: string, characterProfileId: string): Promise<CostumeVariantView[]> {
-  return invoke<CostumeVariantView[]>("costume_variant_list", { projectId, characterProfileId });
-}
-
-export function getCostumeVariant(projectId: string, costumeVariantId: string): Promise<CostumeVariantView> {
-  return invoke<CostumeVariantView>("costume_variant_get", { projectId, costumeVariantId });
-}
-
-export function createCostumeVariant(request: CostumeVariantRequest): Promise<CostumeVariantView> {
-  return invoke<CostumeVariantView>("costume_variant_create", { request });
-}
-
-export function updateCostumeVariant(request: CostumeVariantUpdateRequest): Promise<CostumeVariantView> {
-  return invoke<CostumeVariantView>("costume_variant_update", { request });
-}
-
-export function deleteCostumeVariant(projectId: string, costumeVariantId: string): Promise<void> {
-  return invoke<void>("costume_variant_delete", { projectId, costumeVariantId });
-}
-
 export function getAssetUsage(projectId: string, assetId: string): Promise<AssetUsageSummary> {
   return invoke<AssetUsageSummary>("asset_usage_get", { projectId, assetId });
-}
-
-export function getProfileUsage(
-  projectId: string,
-  profileType: ProfileType,
-  profileId: string,
-): Promise<ProfileUsageSummary> {
-  return invoke<ProfileUsageSummary>("profile_usage_get", { projectId, profileType, profileId });
 }
 
 export function createShot(projectId: string): Promise<ShotView> {

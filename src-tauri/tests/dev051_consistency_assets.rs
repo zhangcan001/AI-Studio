@@ -609,7 +609,10 @@ async fn usage_and_deletion_blocker_fixtures_are_project_scoped() {
         .profiles
         .iter()
         .any(|item| item.entity_id == character.id));
-    assert!(asset_usage.blocking_count > 0);
+    assert_eq!(
+        asset_usage.blocking_count, 0,
+        "retired reference set relations must not report blocking usage"
+    );
 
     let profile_usage = usage_repository
         .profile_usage(PROJECT_ID, ProfileType::Character, &character.id)
@@ -795,6 +798,10 @@ fn command_contract_is_stable_camel_case_and_explicitly_wired_for_later_main_reg
     assert!(source.contains("#[serde(rename_all = \"camelCase\")]"));
     assert!(source.contains("#[tauri::command(rename_all = \"camelCase\")]"));
 
+    assert!(
+        source.contains("pub async fn asset_usage_get"),
+        "missing command asset_usage_get"
+    );
     for command in [
         "consistency_profile_list",
         "consistency_profile_get",
@@ -812,15 +819,7 @@ fn command_contract_is_stable_camel_case_and_explicitly_wired_for_later_main_reg
         "costume_variant_create",
         "costume_variant_update",
         "costume_variant_delete",
-        "asset_usage_get",
         "profile_usage_get",
-    ] {
-        assert!(
-            source.contains(&format!("pub async fn {command}")),
-            "missing command {command}"
-        );
-    }
-    for command in [
         "reference_set_list",
         "reference_set_detail_get",
         "reference_set_create",
@@ -835,20 +834,19 @@ fn command_contract_is_stable_camel_case_and_explicitly_wired_for_later_main_reg
         );
     }
     for field in [
-        "id",
-        "project_id",
-        "profile_type",
-        "default_reference_set_id",
-        "default_style_profile_id",
-        "active_revision_id",
-        "created_at",
-        "updated_at",
+        "asset_id",
+        "total",
+        "blocking_count",
+        "profiles",
+        "shots",
+        "legacy_references",
+        "production_history",
+        "items",
     ] {
         assert!(
             source.contains(&format!("pub {field}:")),
-            "profile view is missing {field}"
+            "asset usage view is missing {field}"
         );
     }
-    assert!(source.contains("pub struct ConsistencyProfileView"));
-    assert!(!source.contains("pub enum ConsistencyProfileView"));
+    assert!(source.contains("pub struct AssetUsageSummaryView"));
 }

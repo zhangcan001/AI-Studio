@@ -306,7 +306,7 @@ async fn load_asset_usage(
                 None,
                 None,
                 Some(row.reference_set_id),
-                true,
+                false,
                 format_reference_set_item_detail(&row.purpose, row.role.as_deref(), row.ordinal),
             ),
         );
@@ -355,7 +355,7 @@ async fn load_asset_usage(
                 None,
                 Some(row.profile_type),
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!(
                     "该素材所在的参考集“{}”由此档案拥有。",
                     row.reference_set_name
@@ -412,7 +412,7 @@ async fn load_asset_usage(
                 None,
                 Some(row.profile_type),
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!("该档案的默认参考集“{}”包含此素材。", row.reference_set_name),
             ),
         );
@@ -448,7 +448,7 @@ async fn load_asset_usage(
                 None,
                 Some("COSTUME".to_owned()),
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!(
                     "服装变体属于角色档案“{}”，其参考集“{}”包含此素材。",
                     row.character_profile_name, row.reference_set_name
@@ -486,7 +486,7 @@ async fn load_asset_usage(
                 Some(row.shot_id),
                 None,
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!(
                     "镜头通过 {} 绑定参考集“{}”（第 {} 个）。",
                     row.role,
@@ -537,7 +537,7 @@ async fn load_asset_usage(
                 None,
                 None,
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!(
                     "范围通过 {} 绑定参考集“{}”（第 {} 个）。",
                     row.role,
