@@ -580,15 +580,19 @@ mod migration_head;
 mod project_database;
 use ai_studio_lib::application::{
     asset_data_service::AssetDataService,
-    asset_deletion_service::AssetDeletionService,
+    asset_deletion_service::{AssetDeletionError, AssetDeletionService},
     asset_library_service::AssetLibraryService,
     asset_query_service::AssetQueryService,
     asset_usage_service::AssetUsageService,
     consistency_profile_service::{ConsistencyProfileService, CreatePropProfileRequest},
-    ports::{AssetRepository, ProjectRepository},
+    ports::{
+        AssetDeletionReferences, AssetDeletionRepository, AssetRepository, ProjectRepository,
+        RepositoryError,
+    },
     product::library_facade::*,
     prompt_library_service::PromptLibraryService,
 };
+use ai_studio_lib::domain::AssetId;
 use ai_studio_lib::infrastructure::database::repositories::SqliteAssetUsageRepository;
 use ai_studio_lib::infrastructure::{
     database::*, filesystem::FileSystemAssetStore, time::SystemClock,
@@ -1103,6 +1107,90 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
             .unwrap()
             .allowed
     );
+}
+
+#[tokio::test]
+async fn asset_delete_rolls_back_if_shot_selects_keyframe_after_preflight() {
+    struct SelectionAfterPreflight {
+        pool: SqlitePool,
+        select: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl AssetDeletionRepository for SelectionAfterPreflight {
+        async fn references_for(
+            &self,
+            project_id: &str,
+            asset_ids: &[AssetId],
+        ) -> Result<Vec<AssetDeletionReferences>, RepositoryError> {
+            let references = SqliteAssetDeletionRepository::new(self.pool.clone())
+                .references_for(project_id, asset_ids)
+                .await?;
+            // Commit the competing selection after inspection has read the blockers.
+            sqlx::query(self.select).execute(&self.pool).await.unwrap();
+            Ok(references)
+        }
+    }
+
+    for (media, select, expected_selection) in [
+        (
+            "image",
+            "UPDATE shots SET selected_image_asset_id = 'ast_keyframe' WHERE id = 'sht_pick'",
+            (Some("ast_keyframe".to_owned()), None),
+        ),
+        (
+            "video",
+            "UPDATE shots SET selected_video_asset_id = 'ast_keyframe' WHERE id = 'sht_pick'",
+            (None, Some("ast_keyframe".to_owned())),
+        ),
+    ] {
+        let f = Fixture::new().await;
+        f.asset("ast_first", "prj_default", "image").await;
+        f.asset("ast_keyframe", "prj_default", media).await;
+        f.shot("sht_pick", None).await;
+        let service = AssetDeletionService::new(
+            Arc::new(SqliteAssetRepository::new(f.pool.clone())),
+            Arc::new(SelectionAfterPreflight {
+                pool: f.pool.clone(),
+                select,
+            }),
+            Arc::new(SqliteProjectRepository::new(f.pool.clone())),
+            Arc::new(FileSystemAssetStore),
+        );
+        let error = service
+            .delete("prj_default", &["ast_first".into(), "ast_keyframe".into()])
+            .await
+            .expect_err("new keyframe selection must stop the batch");
+        let AssetDeletionError::Blocked(inspection) = error else {
+            panic!("expected deletion blocker, got {error:?}");
+        };
+        assert_eq!(inspection.blocked, ["ast_keyframe"]);
+        assert_eq!(inspection.deletable, ["ast_first"]);
+        assert!(inspection
+            .items
+            .iter()
+            .any(|item| item.asset_id == "ast_keyframe"
+                && !item.can_delete
+                && item
+                    .blocking_reasons
+                    .iter()
+                    .any(|reason| reason.contains("sht_pick"))));
+        let selection: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT selected_image_asset_id, selected_video_asset_id FROM shots WHERE id = 'sht_pick'",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(selection, expected_selection);
+        for id in ["ast_first", "ast_keyframe"] {
+            let asset = SqliteAssetRepository::new(f.pool.clone())
+                .find_by_id(&AssetId::parse(id).unwrap())
+                .await
+                .unwrap()
+                .expect("asset record should survive failed batch");
+            assert_eq!(std::fs::read(asset.storage_path).unwrap(), b"fixture");
+        }
+    }
 }
 
 #[tokio::test]

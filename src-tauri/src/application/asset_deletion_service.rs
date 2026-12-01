@@ -355,7 +355,7 @@ impl AssetDeletionService {
         project_id: &str,
         asset_id_values: &[String],
     ) -> Result<AssetDeleteResult, AssetDeletionError> {
-        let inspection = self.inspect(project_id, asset_id_values).await?;
+        let mut inspection = self.inspect(project_id, asset_id_values).await?;
         if !inspection.blocked.is_empty() {
             return Err(AssetDeletionError::Blocked(inspection));
         }
@@ -383,6 +383,21 @@ impl AssetDeletionService {
             .await
         {
             self.restore_after_failure(&staged).await;
+            if let RepositoryError::AssetSelectedKeyframe { asset_id, shot_id } = &error {
+                if let Some(item) = inspection
+                    .items
+                    .iter_mut()
+                    .find(|item| &item.asset_id == asset_id)
+                {
+                    item.can_delete = false;
+                    item.blocking_reasons.push(format!(
+                        "该素材仍被镜头“{shot_id}”选为关键帧，请先更换选中的素材。"
+                    ));
+                    inspection.deletable.retain(|id| id != asset_id);
+                    inspection.blocked.push(asset_id.clone());
+                    return Err(AssetDeletionError::Blocked(inspection));
+                }
+            }
             return Err(AssetDeletionError::Repository(error));
         }
 

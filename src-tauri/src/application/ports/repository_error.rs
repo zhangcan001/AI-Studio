@@ -16,6 +16,10 @@ pub enum RepositoryError {
     Integrity {
         message: String,
     },
+    AssetSelectedKeyframe {
+        asset_id: String,
+        shot_id: String,
+    },
     WorkflowVersionConflict {
         workflow_id: String,
         version: String,
@@ -104,6 +108,9 @@ impl fmt::Display for RepositoryError {
             Self::NotFound { entity, id } => write!(formatter, "{entity} \"{id}\" was not found"),
             Self::Integrity { message } => {
                 write!(formatter, "repository integrity error: {message}")
+            }
+            Self::AssetSelectedKeyframe { asset_id, shot_id } => {
+                write!(formatter, "asset {asset_id} is selected as a keyframe by shot {shot_id}")
             }
             Self::WorkflowVersionConflict { workflow_id, version } => write!(
                 formatter,

@@ -467,6 +467,24 @@ impl AssetRepository for SqliteAssetRepository {
         }
 
         for asset_id in asset_ids {
+            // A shot selection can change after the application preflight.
+            let selected_by: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM shots WHERE project_id = ?
+                 AND (selected_image_asset_id = ? OR selected_video_asset_id = ?)
+                 ORDER BY ordinal, id LIMIT 1",
+            )
+            .bind(project_id)
+            .bind(asset_id.as_str())
+            .bind(asset_id.as_str())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+            if let Some(shot_id) = selected_by {
+                return Err(RepositoryError::AssetSelectedKeyframe {
+                    asset_id: asset_id.as_str().to_owned(),
+                    shot_id,
+                });
+            }
             // Re-read classification inside the delete transaction: inspection
             // cannot authorize a review that subsequently gained actual audit facts.
             let review: Option<(String, i64, String)> = sqlx::query_as(
@@ -507,12 +525,8 @@ impl AssetRepository for SqliteAssetRepository {
                 "DELETE FROM asset_favorites WHERE project_id = ? AND asset_id = ?",
                 "DELETE FROM asset_video_prompts WHERE project_id = ? AND asset_id = ?",
                 "DELETE FROM shot_reference_assets WHERE asset_id = ?",
-                "UPDATE shots SET selected_image_asset_id = NULL WHERE project_id = ? AND selected_image_asset_id = ?",
-                "UPDATE shots SET selected_video_asset_id = NULL WHERE project_id = ? AND selected_video_asset_id = ?",
             ] {
-                let result = if statement.contains("project_id = ? AND asset_id = ?")
-                    || statement.contains("project_id = ? AND selected_")
-                {
+                let result = if statement.contains("project_id = ? AND asset_id = ?") {
                     sqlx::query(statement)
                         .bind(project_id)
                         .bind(asset_id.as_str())
@@ -1278,9 +1292,8 @@ mod tests {
             "INSERT INTO shots
              (id, project_id, ordinal, name, prompt_text, prompt_entry_id, prompt_version_id,
               selected_image_asset_id, selected_video_asset_id, created_at, updated_at)
-             VALUES ('shot_delete_test', 'project-1', 0, 'Shot', 'Prompt', NULL, NULL, ?, NULL, ?, ?)",
+             VALUES ('shot_delete_test', 'project-1', 0, 'Shot', 'Prompt', NULL, NULL, NULL, NULL, ?, ?)",
         )
-        .bind(image.id.as_str())
         .bind(&now)
         .bind(&now)
         .execute(&pool)
@@ -1324,13 +1337,6 @@ mod tests {
         .await
         .expect("relation count");
         assert_eq!(relation_count, 0);
-        let selected_image: Option<String> = sqlx::query_scalar(
-            "SELECT selected_image_asset_id FROM shots WHERE id = 'shot_delete_test'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("shot should remain");
-        assert!(selected_image.is_none());
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM generation_snapshots WHERE task_id = ?",

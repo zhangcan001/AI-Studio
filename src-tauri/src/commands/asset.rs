@@ -1007,7 +1007,7 @@ fn map_asset_deletion_error(error: AssetDeletionError) -> AppError {
         AssetDeletionError::InvalidInput(message) => AppError::invalid_input(message),
         AssetDeletionError::NotFound(message) => AppError::asset_not_found(message),
         AssetDeletionError::Blocked(inspection) => AppError::asset_deletion_blocked(
-            "一个或多个素材仍被活动任务或生产队列使用。",
+            "一个或多个素材仍有受保护的引用，不能删除。",
             serde_json::to_value(inspection).unwrap_or_default(),
         ),
         AssetDeletionError::FilesystemBoundary(message) => {
