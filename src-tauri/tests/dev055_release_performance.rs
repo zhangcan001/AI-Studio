@@ -1636,23 +1636,23 @@ async fn dev055_real_500_shots_resolve_in_bulk_and_enforce_the_limit() {
     );
     assert_eq!(
         harness.counters.scope_reference_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.shot_profile_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(
         harness.counters.shot_reference_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.profile_list_bulk.load(Ordering::SeqCst), 4);
     assert_eq!(harness.counters.costume_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(harness.counters.revision_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(
         harness.counters.reference_set_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(
         harness.counters.reference_item_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.asset_bulk.load(Ordering::SeqCst), 1);
     assert_no_single_shot_bulk_fallbacks(&harness.counters);
@@ -1718,23 +1718,23 @@ async fn dev055_readiness_500_has_one_resolver_runtime_and_definition_bulk_contr
     );
     assert_eq!(
         harness.counters.scope_reference_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.shot_profile_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(
         harness.counters.shot_reference_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.profile_list_bulk.load(Ordering::SeqCst), 4);
     assert_eq!(harness.counters.costume_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(harness.counters.revision_bulk.load(Ordering::SeqCst), 1);
     assert_eq!(
         harness.counters.reference_set_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(
         harness.counters.reference_item_bulk.load(Ordering::SeqCst),
-        1
+        0
     );
     assert_eq!(harness.counters.asset_bulk.load(Ordering::SeqCst), 1);
     assert_no_single_shot_bulk_fallbacks(&harness.counters);
