@@ -1,0 +1,9 @@
+AI Studio Desktop Application
+Copyright (c) 2026 AI Studio Contributors. All rights reserved.
+
+This software is provided as a standalone local-first desktop application.
+User-created projects, prompts, images, videos, and ComfyUI workflows remain
+the exclusive property of the user and are stored locally on the user's device.
+
+Third-party open-source components bundled with or used by this software are
+licensed under their respective licenses as listed in THIRD_PARTY_LICENSES.md.
