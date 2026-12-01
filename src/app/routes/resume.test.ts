@@ -21,6 +21,22 @@ describe("versioned route resume", () => {
     expect(withoutMissingShot({ kind: "create", projectId: "A", stage: "video", shotId: "deleted" }, [])).toEqual({ kind: "create", projectId: "A", stage: "video", shotId: undefined });
     expect(parseRoute({ kind: "runs", projectId: "A", filter: "invalid" })).toEqual({ kind: "runs", projectId: "A" });
   });
+  it("resumes settings with a retired reference set route in the original project", () => {
+    const retiredDetail = {
+      kind: "library",
+      projectId: "A",
+      filter: "reference-sets",
+      resource: { kind: "reference-set", id: "set-1" },
+    };
+    const legacy = { lastProjectId: "B", lastWorkspace: "assets" };
+    const library = { kind: "library", projectId: "A" };
+    const settings = { kind: "system-settings", section: "general", returnTo: retiredDetail };
+    expect(resolveResume({ version: 2, route: retiredDetail }, legacy, ["A", "B"])).toEqual(library);
+    expect(resolveResume({ version: 2, route: settings }, legacy, ["A", "B"])).toEqual({
+      kind: "system-settings", section: "general", returnTo: library,
+    });
+    expect(resolveResume({ version: 2, route: settings }, legacy, ["B"])).toEqual({ kind: "project-list" });
+  });
   it("restarts every parent route and retains review filters", () => {
     for (const route of [{ kind: "project", projectId: "A", page: "overview" }, { kind: "runs", projectId: "A" }, { kind: "library", projectId: "A" }, { kind: "runs", projectId: "A", context: { collectionFilter: { kind: "review", state: "PENDING" } } }] as const) {
       writeRouteResume(route);

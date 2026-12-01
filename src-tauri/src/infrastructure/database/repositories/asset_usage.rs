@@ -1071,7 +1071,7 @@ async fn load_profile_usage(
                 None,
                 Some(profile_type.as_str().to_owned()),
                 Some(row.reference_set_id),
-                true,
+                false,
                 format!("参考集“{}”将此档案作为 owner。", row.reference_set_name),
             ),
         );

@@ -526,6 +526,42 @@ impl AssetRepository for SqliteAssetRepository {
                 };
                 result.map_err(map_sqlx_error)?;
             }
+            let memberships: Vec<(String, i64)> = sqlx::query_as(
+                "DELETE FROM reference_set_items
+                 WHERE asset_id = ? AND reference_set_id IN (
+                     SELECT id FROM reference_sets WHERE project_id = ?
+                 )
+                 RETURNING reference_set_id, ordinal",
+            )
+            .bind(asset_id.as_str())
+            .bind(project_id)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+            for (set_id, removed_ordinal) in memberships {
+                // Advance in order to avoid unique-slot collisions and keep old backups valid.
+                let later_ordinals: Vec<i64> = sqlx::query_scalar(
+                    "SELECT ordinal FROM reference_set_items
+                     WHERE reference_set_id = ? AND ordinal > ? ORDER BY ordinal",
+                )
+                .bind(&set_id)
+                .bind(removed_ordinal)
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(map_sqlx_error)?;
+                for ordinal in later_ordinals {
+                    sqlx::query(
+                        "UPDATE reference_set_items SET ordinal = ?
+                         WHERE reference_set_id = ? AND ordinal = ?",
+                    )
+                    .bind(ordinal - 1)
+                    .bind(&set_id)
+                    .bind(ordinal)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+            }
             let result = sqlx::query("DELETE FROM assets WHERE project_id = ? AND id = ?")
                 .bind(project_id)
                 .bind(asset_id.as_str())

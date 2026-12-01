@@ -1106,6 +1106,113 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
 }
 
 #[tokio::test]
+async fn retired_reference_set_membership_does_not_block_asset_delete() {
+    let f = Fixture::new().await;
+    for id in ["ast_first", "ast_remove", "ast_last", "ast_tail"] {
+        f.asset(id, "prj_default", "image").await;
+    }
+    sqlx::query(
+        "INSERT INTO reference_sets (id, project_id, name, purpose, created_at, updated_at)
+         VALUES ('rs_old', 'prj_default', 'Old set', 'SHOT', 'created', 'created')",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO reference_set_items
+         (reference_set_id, asset_id, ordinal, role, is_primary, created_at)
+         VALUES ('rs_old', 'ast_first', 0, NULL, 0, 'created'),
+                ('rs_old', 'ast_remove', 1, NULL, 0, 'created'),
+                ('rs_old', 'ast_last', 2, 'face', 1, 'created'),
+                ('rs_old', 'ast_tail', 3, NULL, 0, 'created')",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let resource = asset_ref("ast_remove");
+    let operations = f.operations();
+    assert!(
+        operations
+            .deletion_inspect("prj_default", &resource)
+            .await
+            .unwrap()
+            .allowed
+    );
+    operations
+        .delete("prj_default", &resource, true)
+        .await
+        .unwrap();
+    assert!(f.facade().get("prj_default", &resource).await.is_err());
+
+    let members: Vec<(String, i64, Option<String>, i64)> = sqlx::query_as(
+        "SELECT asset_id, ordinal, role, is_primary FROM reference_set_items
+         WHERE reference_set_id = 'rs_old' ORDER BY ordinal",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        members,
+        vec![
+            ("ast_first".into(), 0, None, 0),
+            ("ast_last".into(), 1, Some("face".into()), 1),
+            ("ast_tail".into(), 2, None, 0),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn retired_reference_set_ownership_does_not_block_profile_delete() {
+    let f = Fixture::new().await;
+    let profile_id = f.profile("道具").await;
+    let resource = ResourceRef::Profile {
+        id: profile_id.clone(),
+    };
+    f.asset("ast_reference", "prj_default", "image").await;
+    sqlx::query(
+        "INSERT INTO reference_sets
+         (id, project_id, name, purpose, owner_profile_type, owner_profile_id, created_at, updated_at)
+         VALUES ('rs_owned', 'prj_default', 'Old set', 'PROP', 'PROP', ?, 'created', 'created')",
+    )
+    .bind(profile_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO reference_set_items (reference_set_id, asset_id, ordinal, created_at)
+         VALUES ('rs_owned', 'ast_reference', 0, 'created')",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let operations = f.operations();
+    assert!(
+        operations
+            .deletion_inspect("prj_default", &resource)
+            .await
+            .unwrap()
+            .allowed
+    );
+    operations
+        .delete("prj_default", &resource, true)
+        .await
+        .unwrap();
+    assert!(f.facade().get("prj_default", &resource).await.is_err());
+
+    let set_and_member: (Option<String>, Option<String>, String) = sqlx::query_as(
+        "SELECT r.owner_profile_type, r.owner_profile_id, i.asset_id
+         FROM reference_sets r JOIN reference_set_items i ON i.reference_set_id = r.id
+         WHERE r.id = 'rs_owned'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(set_and_member, (None, None, "ast_reference".into()));
+}
+
+#[tokio::test]
 async fn phase5_target10_delete_inspection_frozen_policy_and_no_side_effects() {
     let f = Fixture::new().await;
     for id in [

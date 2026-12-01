@@ -5,7 +5,7 @@ use crate::domain::consistency::{
     ProfileRevisionStatus, ProfileType, PropProfile, SceneProfile, StyleProfile,
 };
 use async_trait::async_trait;
-use sqlx::SqlitePool;
+use sqlx::{Executor, Sqlite, SqliteConnection, SqlitePool};
 
 #[derive(Clone)]
 pub struct SqliteConsistencyProfileRepository {
@@ -299,8 +299,8 @@ async fn list_profiles_for_type(
     }
 }
 
-async fn find_profile_for_type(
-    pool: &SqlitePool,
+async fn find_profile_for_type<'e>(
+    executor: impl Executor<'e, Database = Sqlite>,
     project_id: &str,
     profile_type: ProfileType,
     profile_id: &str,
@@ -315,7 +315,7 @@ async fn find_profile_for_type(
         )
         .bind(project_id)
         .bind(profile_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .map_err(map_sqlx_error)?
         .map(|row| row.into_domain().map(ConsistencyProfileRecord::Character))
@@ -329,7 +329,7 @@ async fn find_profile_for_type(
         )
         .bind(project_id)
         .bind(profile_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .map_err(map_sqlx_error)?
         .map(|row| row.into_domain().map(ConsistencyProfileRecord::Scene))
@@ -343,7 +343,7 @@ async fn find_profile_for_type(
         )
         .bind(project_id)
         .bind(profile_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .map_err(map_sqlx_error)?
         .map(|row| row.into_domain().map(ConsistencyProfileRecord::Prop))
@@ -356,7 +356,7 @@ async fn find_profile_for_type(
         )
         .bind(project_id)
         .bind(profile_id)
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .map_err(map_sqlx_error)?
         .map(|row| row.into_domain().map(ConsistencyProfileRecord::Style))
@@ -561,7 +561,7 @@ async fn update_profile_record(
 }
 
 async fn ensure_profile_not_referenced(
-    pool: &SqlitePool,
+    connection: &mut SqliteConnection,
     project_id: &str,
     profile_type: ProfileType,
     profile_id: &str,
@@ -576,7 +576,7 @@ async fn ensure_profile_not_referenced(
     .bind(project_id)
     .bind(profile_type)
     .bind(profile_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await
     .map_err(map_sqlx_error)?;
     if count > 0 {
@@ -586,29 +586,12 @@ async fn ensure_profile_not_referenced(
     }
 
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)
-         FROM reference_sets
-         WHERE project_id = ? AND owner_profile_type = ? AND owner_profile_id = ?",
-    )
-    .bind(project_id)
-    .bind(profile_type)
-    .bind(profile_id)
-    .fetch_one(pool)
-    .await
-    .map_err(map_sqlx_error)?;
-    if count > 0 {
-        return Err(RepositoryError::integrity(format!(
-            "profile {profile_id} owns {count} reference set(s)"
-        )));
-    }
-
-    let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM profile_revisions
          WHERE profile_type = ? AND profile_id = ?",
     )
     .bind(profile_type)
     .bind(profile_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await
     .map_err(map_sqlx_error)?;
     if count > 0 {
@@ -622,7 +605,7 @@ async fn ensure_profile_not_referenced(
             "SELECT COUNT(*) FROM costume_variants WHERE character_profile_id = ?",
         )
         .bind(profile_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(map_sqlx_error)?;
         if count > 0 {
@@ -640,7 +623,7 @@ async fn ensure_profile_not_referenced(
         )
         .bind(profile_id)
         .bind(profile_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await
         .map_err(map_sqlx_error)?;
         if count > 0 {
@@ -762,45 +745,65 @@ impl ConsistencyProfileRepository for SqliteConsistencyProfileRepository {
         profile_type: ProfileType,
         profile_id: &str,
     ) -> Result<bool, RepositoryError> {
-        if find_profile_for_type(&self.pool, project_id, profile_type, profile_id)
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_error)?;
+        if find_profile_for_type(&mut *transaction, project_id, profile_type, profile_id)
             .await?
             .is_none()
         {
             return Ok(false);
         }
 
-        ensure_profile_not_referenced(&self.pool, project_id, profile_type, profile_id).await?;
+        ensure_profile_not_referenced(&mut transaction, project_id, profile_type, profile_id)
+            .await?;
         let result = match profile_type {
             ProfileType::Character => {
                 sqlx::query("DELETE FROM character_profiles WHERE project_id = ? AND id = ?")
                     .bind(project_id)
                     .bind(profile_id)
-                    .execute(&self.pool)
+                    .execute(&mut *transaction)
                     .await
             }
             ProfileType::Scene => {
                 sqlx::query("DELETE FROM scene_profiles WHERE project_id = ? AND id = ?")
                     .bind(project_id)
                     .bind(profile_id)
-                    .execute(&self.pool)
+                    .execute(&mut *transaction)
                     .await
             }
             ProfileType::Prop => {
                 sqlx::query("DELETE FROM prop_profiles WHERE project_id = ? AND id = ?")
                     .bind(project_id)
                     .bind(profile_id)
-                    .execute(&self.pool)
+                    .execute(&mut *transaction)
                     .await
             }
             ProfileType::Style => {
                 sqlx::query("DELETE FROM style_profiles WHERE project_id = ? AND id = ?")
                     .bind(project_id)
                     .bind(profile_id)
-                    .execute(&self.pool)
+                    .execute(&mut *transaction)
                     .await
             }
         }
         .map_err(map_sqlx_error)?;
+        // Keep the retired set and its members valid for backup after deleting its owner.
+        if result.rows_affected() == 1 {
+            sqlx::query(
+                "UPDATE reference_sets SET owner_profile_type = NULL, owner_profile_id = NULL
+                 WHERE project_id = ? AND owner_profile_type = ? AND owner_profile_id = ?",
+            )
+            .bind(project_id)
+            .bind(profile_type.as_str())
+            .bind(profile_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+        transaction.commit().await.map_err(map_sqlx_error)?;
         Ok(result.rows_affected() == 1)
     }
 
