@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { publishProductChange } from "../../product/productChanges";
 import { GeneratorSettingsPage } from "./GeneratorSettingsPage";
 import { GENERATOR_BINDINGS_CHANGED, LAST_GENERATOR_SESSION_KEY, type GeneratorBindingSummary, type GeneratorOption } from "../../product/types";
 const api = vi.hoisted(() => ({ overview: vi.fn(), list: vi.fn(), set: vi.fn() }));
-vi.mock("../../product/client", () => ({ productClient: { project: { getOverview: api.overview, generatorBindingSet: api.set }, creation: { generatorsList: api.list } } }));
+vi.mock("../../product/client", () => ({ productClient: { project: { getOverview: api.overview, generatorBindingSet: async (projectId:string, request:import("../../product/types").GeneratorBindingSetRequest) => { const result = await api.set(projectId,request); publishProductChange("product_generator_binding_set", {projectId,request}, result); return result; } }, creation: { generatorsList: api.list } } }));
 const native = vi.hoisted(() => ({ listen: vi.fn(), query: vi.fn(), toggle: vi.fn(), importPath: vi.fn() }));
 vi.mock("@tauri-apps/api/webview", () => ({getCurrentWebview: () => ({onDragDropEvent: native.listen})}));
 vi.mock("../../services/workflowClient", () => ({

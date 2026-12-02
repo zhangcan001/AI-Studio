@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { publishProductChange } from "../../product/productChanges";
+import type { ProductCommands } from "../../product/transport";
 import { StoryEntitiesSection } from "./StoryEntitiesSection";
 import type { StoryEntity } from "../../types/storyEntity";
 import { STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), imageGet: vi.fn(), libList: vi.fn(), tagsList: vi.fn() }));
-vi.mock("../../product/client", () => ({ productClient: { storyEntities: { list: api.list, create: api.create, update: api.update, delete: api.delete }, library: { imageGet: api.imageGet, list: api.libList, tagsList: api.tagsList } } }));
+vi.mock("../../product/client", () => ({ productClient: { storyEntities: { list: api.list, create: async (request: ProductCommands["product_story_entity_create"]["args"]["request"]) => { const result = await api.create(request); publishProductChange("product_story_entity_create", {request}, result); return result; }, update: async (request: ProductCommands["product_story_entity_update"]["args"]["request"]) => { const result = await api.update(request); publishProductChange("product_story_entity_update", {request}, result); return result; }, delete: async (projectId:string, id:string) => { const result = await api.delete(projectId,id); publishProductChange("product_story_entity_delete", {projectId,id}, result); return result; } }, library: { imageGet: api.imageGet, list: api.libList, tagsList: api.tagsList } } }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const entity: StoryEntity = { id: "e1", projectId: "p", kind: "character", name: "苏蔓", description: "", coverAssetId: "a1", imageAssetIds: ["a1"], createdAt: "", updatedAt: "" };
@@ -66,7 +68,7 @@ it("keeps accepted mutation invalidation after unmount without reloading the old
     const readCount = api.list.mock.calls.length;
     view.unmount();
     await act(async () => { pending.resolve(entity); });
-    expect(notified).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(notified).toHaveBeenCalledTimes(1));
     expect(api.list).toHaveBeenCalledTimes(readCount);
   } finally { window.removeEventListener(STORY_ENTITIES_CHANGED, notified); }
 });

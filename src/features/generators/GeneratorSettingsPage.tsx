@@ -161,7 +161,6 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       await productClient.project.generatorBindingSet(projectId, { stage, mode, selectionRef, expectedRevision: current?.revision ?? null, expectedBindingInstanceId: current?.bindingInstanceId ?? null });
       committed = true;
       retainedConflictKeysRef.current.delete(key);
-      notifyBindingsChanged(projectId);
     } catch (e) {
       if (token !== generation.current) {
         locked.current = false;
@@ -220,7 +219,6 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         if (token !== generation.current) return;
         savedCount += 1;
       }
-      if (savedCount > 0) notifyBindingsChanged(projectId);
       for (const item of dirtySlots) retainedConflictKeysRef.current.delete(item.key);
       if (token === generation.current) {
         await refresh(token, true);
@@ -230,7 +228,6 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         }
       }
     } catch (e) {
-      if (savedCount > 0) notifyBindingsChanged(projectId);
       if (token !== generation.current) return;
       for (const item of dirtySlots.slice(0, savedCount)) retainedConflictKeysRef.current.delete(item.key);
       for (const item of dirtySlots.slice(savedCount)) retainedConflictKeysRef.current.add(item.key);

@@ -3,6 +3,7 @@ import {act,cleanup,renderHook} from "@testing-library/react";
 import {afterEach,expect,it,vi} from "vitest";
 import {useLibraryController} from "./LibraryController";
 import {useRunsController} from "../runs/RunsController";
+import { publishProductChange } from "../../product/productChanges";
 import {invalidateRuns,subscribeRunInvalidation} from "../../product/runInvalidation";
 const state=vi.hoisted(()=>({subscribed:0,unsubscribed:0,active:0,library:{list:vi.fn(),get:vi.fn(),relationsGet:vi.fn(),versionsGet:vi.fn(),resourceEdit:vi.fn()},run:{list:vi.fn()}}));
 vi.mock("../../product/client",()=>({productClient:{library:state.library,run:state.run}}));
@@ -20,7 +21,7 @@ it("phase12_case10 one edit refresh preserves external project poll freshness an
  const resource={kind:"prompt",id:"prompt-a"} as const;
  state.library.list.mockImplementation(async project=>({items:[],nextCursor:null,coverage:project,coverageMessage:project}));
  state.library.get.mockImplementation(async project=>({kind:"prompt",prompt:{id:resource.id,projectId:project,name:"fresh",versions:[]}}));
- state.library.relationsGet.mockResolvedValue([]);state.library.versionsGet.mockResolvedValue({kind:"prompt",versions:[]});state.library.resourceEdit.mockResolvedValue({});
+ state.library.relationsGet.mockResolvedValue([]);state.library.versionsGet.mockResolvedValue({kind:"prompt",versions:[]});state.library.resourceEdit.mockImplementation(async (projectId,request)=>{publishProductChange("product_library_resource_edit",{projectId,request},undefined as never);return {};});
  state.run.list.mockResolvedValue({items:[],nextCursor:null,coverage:"recent"});
  const navigate=vi.fn();const view=renderHook(({project})=>useLibraryController({route:{kind:"library",projectId:project,filter:"prompts",resource},navigate}),{initialProps:{project:"project-a"}});
  await drain();expect(state.active).toBe(1);expect(vi.getTimerCount()).toBe(1);
@@ -30,7 +31,7 @@ it("phase12_case10 one edit refresh preserves external project poll freshness an
  await act(async()=>{await vi.advanceTimersByTimeAsync(200);});await drain();
  expect(state.library.resourceEdit).toHaveBeenCalledTimes(1);
  for(const name of ["list","get","relationsGet","versionsGet"] as const)expect(state.library[name]).toHaveBeenCalledTimes(1);
- expect(other).toHaveBeenCalledWith("project-a", undefined);expect(view.result.current.detail).toMatchObject({prompt:{projectId:"project-a"}});
+ expect(other).toHaveBeenCalledWith("project-a", {library:true});expect(view.result.current.detail).toMatchObject({prompt:{projectId:"project-a"}});
  // The next real event must not be swallowed by a stale self-origin token.
  act(()=>invalidateRuns("project-a"));await act(async()=>{await vi.advanceTimersByTimeAsync(150);});await drain();expect(state.library.list).toHaveBeenCalledTimes(2);
  view.rerender({project:"project-b"});await drain();expect(view.result.current.detail).toMatchObject({prompt:{projectId:"project-b"}});

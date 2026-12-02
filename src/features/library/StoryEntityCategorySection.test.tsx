@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { publishProductChange } from "../../product/productChanges";
+import type { ProductCommands } from "../../product/transport";
 import { StoryEntityCategorySection } from "./StoryEntityCategorySection";
 import type { AssetView } from "../../types/asset";
 import { STORY_ENTITIES_CHANGED, type StoryEntityKind } from "../../types/storyEntity";
@@ -13,7 +15,7 @@ const pickerMock = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), imageGet: vi.fn(), thumbnailGet: vi.fn(), importImages: vi.fn() }));
 vi.mock("../../product/client", () => ({
   productClient: {
-    storyEntities: { list: api.list, create: api.create, update: api.update, delete: api.delete, importImages: api.importImages },
+    storyEntities: { list: api.list, create: async (request: ProductCommands["product_story_entity_create"]["args"]["request"]) => { const result = await api.create(request); publishProductChange("product_story_entity_create", {request}, result); return result; }, update: async (request: ProductCommands["product_story_entity_update"]["args"]["request"]) => { const result = await api.update(request); publishProductChange("product_story_entity_update", {request}, result); return result; }, delete: async (projectId:string, id:string) => { const result = await api.delete(projectId,id); publishProductChange("product_story_entity_delete", {projectId,id}, result); return result; }, importImages: api.importImages },
     library: { imageGet: api.imageGet, thumbnailGet: api.thumbnailGet },
   },
 }));
@@ -196,7 +198,7 @@ it("still dispatches STORY_ENTITIES_CHANGED when unmounted immediately after sav
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
     view.unmount();
     await act(async () => { resolveUpdate(); });
-    expect(listener).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
   } finally {
     window.removeEventListener(STORY_ENTITIES_CHANGED, listener);
   }

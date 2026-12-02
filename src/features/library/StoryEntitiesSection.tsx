@@ -3,7 +3,6 @@ import { productClient } from "../../product/client";
 import { toMediaByteArray } from "../../product/libraryTypes";
 import type { StoryEntity, StoryEntityKind } from "../../types/storyEntity";
 import { entityAvatarAssetId } from "../../types/storyEntity";
-import { emitStoryEntitiesChanged } from "../../services/appEvents";
 import { requestConfirm } from "../../services/confirmDialog";
 import { ImageAssetPicker } from "../../components/ImageAssetPicker";
 import { appearanceLanguageHint } from "../../product/promptLanguage";
@@ -98,7 +97,6 @@ export function StoryEntitiesSection({ projectId }: { projectId: string }) {
       const payload = { name: draftName, description: draftDesc, coverAssetId: draftCover, imageAssetIds: draftImages };
       if (editing) await productClient.storyEntities.update({ projectId, id: editing.id, ...payload });
       else await productClient.storyEntities.create({ projectId, kind: draftKind, ...payload });
-      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || latestScope.current !== scope) return;
       setEditing(null); setCreating(false);
       await reload();
@@ -112,7 +110,6 @@ export function StoryEntitiesSection({ projectId }: { projectId: string }) {
     setBusy(true);
     try {
       await productClient.storyEntities.delete(projectId, entity.id);
-      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || latestScope.current !== scope) return;
       await reload();
     } catch (cause) {

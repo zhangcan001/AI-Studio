@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHOT_DURATION_SECONDS } from "../../product/shotDuration";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { defaultGenerationValues } from "../../stores/studioStore";
 import type { GeneratorOption } from "../../product/types";
@@ -301,7 +300,6 @@ export function VisualBatchBoard(props: {
         return;
       }
       attachImagesInOrder(images);
-      invalidateRuns(projectId, { library: true });
       emitToast(`已载入 ${images.length} 张分镜图（按自然顺序排列）`, "success");
     } catch (cause) {
       setError(`导入图片失败：${normalizeProductError(cause).message}`);
@@ -495,7 +493,6 @@ export function VisualBatchBoard(props: {
       }
       writesCompleted = true;
       invalidateVideoInputs(projectId);
-      invalidateRuns(projectId, { library: false });
       setCreatedCount(createdShotIds.length);
       setRows([]);
       emitToast(`已创建 ${createdShotIds.length} 个分镜并完成绑图与配参`, "success");
@@ -515,7 +512,6 @@ export function VisualBatchBoard(props: {
           }
         }
         invalidateVideoInputs(projectId);
-        invalidateRuns(projectId, { library: false });
         if (creatingShot || retained.length > 0) {
           setRetryBlocked(true);
           const uncertain = creatingShot ? "一次创建请求结果无法确认。" : "";

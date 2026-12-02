@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppRoute } from "../../app/routes/types";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { invalidateRuns, subscribeRunInvalidation } from "../../product/runInvalidation";
+import { subscribeRunInvalidation } from "../../product/runInvalidation";
 import { runRecoveryPresentation } from "./runRecoveryPresentation";
 import type { ProductRun, RunInput, RunList, RunResult } from "../../product/types";
 import { useStudioStore } from "../../stores/studioStore";
@@ -97,7 +97,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
   async function mutate(action: () => Promise<unknown>) {
     if (actionLock.current) return false;
     actionLock.current = true; setBusy(true); setActionError(undefined); const owner = scope;
-    try { await action(); invalidateRuns(route.projectId); return true; }
+    try { await action(); return true; }
     catch (error) { if (owner === liveScope.current) setActionError(normalizeProductError(error).message); return false; }
     finally { actionLock.current = false; setBusy(false); }
   }
@@ -243,18 +243,11 @@ export function useRunsController({ route, navigate }: RunsProps) {
     if (detail.projectId !== route.projectId || detail.ref.id !== route.run?.id || detail.ref.source !== route.run?.source
       || !detail.detail?.sources.some(source => source.id === shotId && source.stage === "video")) return false;
     const expectedRevision = result.reviewRevision;
-    let reviewed = false;
     return mutate(async () => {
-      try {
-        await productClient.run.resultReview(route.projectId, { runRef: detail.ref, assetId: result.assetId, decision: "APPROVED", comment, expectedRevision });
-        reviewed = true;
-        onReviewed?.();
-        await productClient.creation.selectResult(route.projectId, shotId, "video", result.assetId);
-        emitToast("已审核通过并选为镜头结果", "success");
-      } catch (cause) {
-        if (reviewed) invalidateRuns(route.projectId);
-        throw cause;
-      }
+      await productClient.run.resultReview(route.projectId, { runRef: detail.ref, assetId: result.assetId, decision: "APPROVED", comment, expectedRevision });
+      onReviewed?.();
+      await productClient.creation.selectResult(route.projectId, shotId, "video", result.assetId);
+      emitToast("已审核通过并选为镜头结果", "success");
     });
   };
   const review = async (result: RunResult, decision: "APPROVED" | "REJECTED", comment = "") => {

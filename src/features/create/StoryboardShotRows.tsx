@@ -12,7 +12,6 @@ import type { DraftValue } from "../../types/generation";
 import { explicitEntityMentions, parseShotPrompt, resolvePreset, resolvePromptSettings, type ParsedShotPrompt, type ResolutionPresetLike } from "./shotPromptParser";
 import { defaultGenerator, draftFor } from "./createModel";
 import type { VideoInputView } from "../../types/shotVideoInput";
-import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs, subscribeVideoInputInvalidation } from "../../product/videoInputInvalidation";
 import { candidateReviewSummary, hasPendingReview, reviewLabel, coverAsset, runProgressText, runPercent, shotDuration, shotResolution, storyboardStatusLabels, storyboardStatusText, selectedResultRejected, type StoryboardShot, type StoryboardShotStatus } from "./storyboardModel";
 import { shotDurationMax, editableDurationIssue } from "../../product/shotDuration";
@@ -401,11 +400,11 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
     const active = item.run;
     if (!active || !active.availableActions.includes("CANCEL")) return;
     if (!(await requestConfirm({ title: "取消生成", message: `取消分镜「${item.name}」的生成？正在生成的视频会被中断，已生成的视频和素材会保留。`, confirmLabel: "取消生成", tone: "danger" }))) return;
-    void run(async () => { await productClient.run.cancel(projectId, active.ref); invalidateRuns(projectId, { library: false }); setNote("已取消生成"); onChanged(); });
+    void run(async () => { await productClient.run.cancel(projectId, active.ref); setNote("已取消生成"); onChanged(); });
   };
   const remove = async () => {
     if (!(await requestConfirm({ title: "删除分镜", message: `删除分镜「${item.name}」？此操作不可撤销。`, confirmLabel: "确认删除", tone: "danger" }))) return;
-    void run(async () => { await productClient.creation.deleteShot(projectId, item.id); invalidateRuns(projectId, { library: false }); onChanged(); });
+    void run(async () => { await productClient.creation.deleteShot(projectId, item.id); onChanged(); });
   };
   const selectionRef = item.shot?.selectionRef ?? null;
   useEffect(() => { if (pendingSelection === selectionRef) setPendingSelection(undefined); }, [pendingSelection, selectionRef]);
@@ -721,7 +720,6 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
     const ack = await productClient.creation.generate({ ...base, submissionIdempotencyKey: attempt.key });
     if (ack.accepted) {
       if (generationAttempt.current === attempt) generationAttempt.current = null;
-      invalidateRuns(projectId, { library: false });
     }
     if (token !== scopeEpoch.current) return; // Accepted Queue work remains owned by the backend.
     if (ack.accepted) setAcceptedRun(ack.runRef);
@@ -810,7 +808,7 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
       </div>
       {item.candidates.length > 0 && <div className="shot-row-strip" aria-label="候选结果">{item.candidates.map(asset => <div key={asset.id}>
         <button type="button" title={`预览：${asset.name}`} aria-label={`预览候选 ${asset.name}`} onClick={() => lightbox?.open({kind:"video",projectId,asset})}><CandidateThumbnail asset={asset} playable={false} /></button>
-        <button type="button" title={asset.reviewState==="REJECTED"?"此视频已退回，请先重新审核后再选用。":undefined} disabled={disabled || asset.reviewState==="REJECTED" || item.shot?.selectedResultId === asset.id} onClick={() => void run(async () => { await productClient.creation.selectResult(projectId, item.id, "video", asset.id); invalidateRuns(projectId, { library: false }); onChanged(); })}>{item.shot?.selectedResultId === asset.id ? asset.reviewState === "REJECTED" ? "已选用（已退回）" : "已选用" : `选用 ${asset.name}`}</button>
+        <button type="button" title={asset.reviewState==="REJECTED"?"此视频已退回，请先重新审核后再选用。":undefined} disabled={disabled || asset.reviewState==="REJECTED" || item.shot?.selectedResultId === asset.id} onClick={() => void run(async () => { await productClient.creation.selectResult(projectId, item.id, "video", asset.id); onChanged(); })}>{item.shot?.selectedResultId === asset.id ? asset.reviewState === "REJECTED" ? "已选用（已退回）" : "已选用" : `选用 ${asset.name}`}</button>
         <small>{reviewLabel(asset.reviewState)}</small>
       </div>)}</div>}
     </div>

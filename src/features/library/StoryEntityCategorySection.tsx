@@ -1,11 +1,10 @@
-import { emitStoryEntitiesChanged, emitToast } from "../../services/appEvents";
+import { emitToast } from "../../services/appEvents";
 import { requestConfirm, withConfirm } from "../../services/confirmDialog";
 import { LibraryThumbnail, LibraryThumbnailScope } from "./LibraryThumbnail";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImageAssetPicker } from "../../components/ImageAssetPicker";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { appearanceLanguageHint } from "../../product/promptLanguage";
 import { entityAvatarAssetId } from "../../types/storyEntity";
@@ -165,7 +164,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
       };
       if (editing) await productClient.storyEntities.update({ projectId, id: editing.id, ...payload });
       else await productClient.storyEntities.create({ projectId, kind, ...payload });
-      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || scope !== scopeEpoch.current) return;
       closeEditor();
       await reload();
@@ -191,18 +189,10 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
     setError(undefined);
     setNotice(undefined);
     let created = 0;
-    let notified = false;
-    const notifyEntitiesChanged = () => {
-      if (created > 0 && !notified) {
-        notified = true;
-        emitStoryEntitiesChanged(projectId);
-      }
-    };
     const failures: string[] = [];
     try {
       const result = await productClient.storyEntities.importImages(projectId);
       if (result.imported.length > 0) {
-        invalidateRuns(projectId);
         invalidateVideoInputs(projectId);
       }
       if (!mounted.current || scope !== scopeEpoch.current || result.cancelled) return;
@@ -217,7 +207,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
       }
       for (const asset of result.imported) {
         if (!mounted.current || scope !== scopeEpoch.current) {
-          notifyEntitiesChanged();
           return;
         }
         const name = filenameStem(asset.originalName || asset.name);
@@ -239,7 +228,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
           failures.push(`${asset.originalName || asset.name}：${entityError(cause)}`);
         }
       }
-      notifyEntitiesChanged();
       if (!mounted.current || scope !== scopeEpoch.current) return;
       await reload();
       if (!mounted.current || scope !== scopeEpoch.current) return;
@@ -252,7 +240,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
     } catch (cause) {
       if (mounted.current && scope === scopeEpoch.current) setError(entityError(cause));
     } finally {
-      notifyEntitiesChanged();
       if (mounted.current && scope === scopeEpoch.current) setBusy(false);
     }
   }
@@ -265,7 +252,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
     setNotice(undefined);
     try {
       await productClient.storyEntities.delete(projectId, entity.id);
-      emitStoryEntitiesChanged(projectId);
       if (!mounted.current || scope !== scopeEpoch.current) return;
       await reload();
       if (mounted.current && scope === scopeEpoch.current) {
@@ -406,7 +392,6 @@ export function StoryEntityCategorySection({ projectId, kind, onDirtyChange }: {
           try {
             const res = await productClient.storyEntities.importImages(projectId);
             if (res.imported.length > 0) {
-              invalidateRuns(projectId);
               invalidateVideoInputs(projectId);
             }
             if (!mounted.current || scope !== scopeEpoch.current || editorSession !== editorSessionRef.current) return;

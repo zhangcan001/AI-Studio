@@ -2,7 +2,6 @@ import { emitToast } from "../../services/appEvents";
 import { requestConfirm, withConfirm } from "../../services/confirmDialog";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useProjectSessionState } from "../../hooks/useProjectSessionState";
@@ -141,7 +140,6 @@ export function LibraryPage(props:LibraryProps) {
         failureMessage=normalizeProductError(cause).message;
       }
     }
-    if(deletedKeys.length>0)invalidateRuns(project);
     if(owner.current!==project){if(token===batchEpoch.current)setBatchBusy(false);return;}
     const remainingSelected=selectedKeys.filter(k=>!deletedKeys.includes(k));
     const remainingAllowed=targets.filter(ref=>!deletedKeys.includes(resourceKey(ref)));

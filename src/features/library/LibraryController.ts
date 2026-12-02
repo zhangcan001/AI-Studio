@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppRoute } from "../../app/routes/types";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { invalidateRuns, subscribeRunInvalidation } from "../../product/runInvalidation";
+import { subscribeRunInvalidation } from "../../product/runInvalidation";
 import type { LibraryDeletionInspection, LibraryDetail, LibraryEditRequest, LibraryList, LibraryRelation, LibraryVersions, LibraryTag, LibrarySourceKind, ResourceRef } from "../../product/libraryTypes";
 import { useStudioStore } from "../../stores/studioStore";
 import { categoryFor, resourceKey, type LibraryRoute } from "./libraryModel";
@@ -52,7 +52,6 @@ export function useLibraryController({route,navigate}:LibraryProps) {
   const pages=useRef<{owner:string;index:number;starts:LibraryList["nextCursor"][]}>({owner:"",index:0,starts:[null]});
   const tagsOwner=useRef<string|undefined>(undefined);
   const readInFlight=useRef(false);
-  const selfEditInvalidation=useRef(false);
   const category=categoryFor(route);const queryScope=JSON.stringify([route.projectId,category,search.trim(),favoriteOnly,tagId,sourceKind]);
   const scope=JSON.stringify([queryScope,resourceKey(route.resource)]);
   const liveScope=useRef(scope);liveScope.current=scope;
@@ -113,7 +112,6 @@ export function useLibraryController({route,navigate}:LibraryProps) {
     // their existing invalidation semantics: real edits must supersede old reads.
     const unsubscribe=subscribeRunInvalidation((project,options)=>{
       if(project!==route.projectId||options?.library===false||options?.statusOnly)return;
-      if(selfEditInvalidation.current){selfEditInvalidation.current=false;return;}
       clearTimeout(event);event=setTimeout(()=>void refresh({background:true}),150);
     });
     const timer=setInterval(()=>{if(!readInFlight.current&&document.visibilityState!=="hidden")void refresh({tags:false,background:true});},5000);
@@ -125,12 +123,9 @@ export function useLibraryController({route,navigate}:LibraryProps) {
     finally{actionLock.current=false;setBusy(false);}
   }
   const inspectDelete=()=>mutate(async()=>{if(!route.resource)return;const result=await productClient.library.deletionInspect(route.projectId,route.resource);if(liveScope.current===scope){inspectionOpen.current=true;setInspection(result);}});
-  const confirmDelete=()=>mutate(async()=>{if(!route.resource||!inspection?.allowed)return;await productClient.library.delete(route.projectId,route.resource,true);invalidateRuns(route.projectId);if(liveScope.current===scope){inspectionOpen.current=false;setInspection(undefined);setNotice("资源已删除；历史任务和运行记录仍保留。");navigate({...route,resource:undefined});}});
+  const confirmDelete=()=>mutate(async()=>{if(!route.resource||!inspection?.allowed)return;await productClient.library.delete(route.projectId,route.resource,true);if(liveScope.current===scope){inspectionOpen.current=false;setInspection(undefined);setNotice("资源已删除；历史任务和运行记录仍保留。");navigate({...route,resource:undefined});}});
   const edit=(request:LibraryEditRequest)=>mutate(async()=>{await productClient.library.resourceEdit(route.projectId,request);
-    // Dispatch is synchronous: only this publication is self-originated. Never
-    // suppress later external events or the polling fallback.
-    selfEditInvalidation.current=true;try{invalidateRuns(route.projectId);}finally{selfEditInvalidation.current=false;}
-    if(liveScope.current===scope){inspectionOpen.current=false;setInspection(undefined);await refresh();}});
+    if(liveScope.current===scope){inspectionOpen.current=false;setInspection(undefined);}});
   const savedReturn=useStudioStore(state=>state.creationLabReturn);
   const returnRoute=savedReturn?.route?.projectId===route.projectId && savedReturn.scope===`${savedReturn.route.projectId}:${savedReturn.route.shotId ?? ""}:${savedReturn.route.stage}` ? savedReturn.route : undefined;
   const useInCreation=(stage?: "image" | "video")=>mutate(async()=>{
