@@ -1443,7 +1443,13 @@ impl ProductionQueueService {
     pub async fn commit_start_admitted(
         self: &Arc<Self>,
         detail: &ProductionBatchDetail,
+        admission: &OwnedMutexGuard<()>,
     ) -> Result<(), ProductionQueueError> {
+        if !Arc::ptr_eq(OwnedMutexGuard::mutex(admission), &self.admission_gate) {
+            return Err(ProductionQueueError::InvalidState(
+                "admission guard belongs to another queue".into(),
+            ));
+        }
         // Re-read only queue state while holding the lock. The worker checks
         // execution availability and media again before submitting.
         let current = self
@@ -1490,7 +1496,7 @@ impl ProductionQueueService {
         let detail = self.inspect_start_admitted(project_id, batch_id).await?;
         self.validate_start_inputs(&detail).await?;
         let _admission = self.acquire_runtime_configuration_admission().await;
-        self.commit_start_admitted(&detail).await
+        self.commit_start_admitted(&detail, &_admission).await
     }
 
     pub async fn pause(

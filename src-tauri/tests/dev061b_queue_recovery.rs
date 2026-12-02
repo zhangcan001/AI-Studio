@@ -1034,9 +1034,27 @@ async fn admitted_start_seams_do_not_reacquire_the_existing_admission_gate() {
     assert_eq!(detail.batch.id.as_str(), batch_id);
     assert_eq!(detail.batch.status, ProductionBatchStatus::Ready);
 
+    let unrelated = Arc::new(tokio::sync::Mutex::new(())).lock_owned().await;
+    let error = services
+        .queue
+        .commit_start_admitted(&detail, &unrelated)
+        .await
+        .expect_err("a lock from another owner cannot authorize this queue");
+    assert!(matches!(error, ProductionQueueError::InvalidState(message)
+        if message == "admission guard belongs to another queue"));
+    assert_eq!(
+        services
+            .queue
+            .get(PROJECT_ID, &batch_id)
+            .await
+            .unwrap()
+            .batch
+            .status,
+        ProductionBatchStatus::Ready
+    );
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        services.queue.commit_start_admitted(&detail),
+        services.queue.commit_start_admitted(&detail, &gate),
     )
     .await
     .expect("commit_start_admitted must not wait for the already-held gate")
@@ -1067,11 +1085,15 @@ async fn admitted_start_commit_does_not_spawn_after_a_zero_row_batch_update() {
         .await
         .expect("the ready batch should be readable");
 
+    let gate = services
+        .queue
+        .acquire_runtime_configuration_admission()
+        .await;
     let mut stale_detail = detail.clone();
     stale_detail.batch.project_id = "prj_missing".to_owned();
     let error = services
         .queue
-        .commit_start_admitted(&stale_detail)
+        .commit_start_admitted(&stale_detail, &gate)
         .await
         .expect_err("a zero-row batch update must fail closed");
     assert!(matches!(

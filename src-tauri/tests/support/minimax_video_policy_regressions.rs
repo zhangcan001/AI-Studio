@@ -521,7 +521,18 @@ async fn retired_pending_retry_partial_resume_and_restored_reexecution_are_denie
         .await
         .is_err());
     assert!(
-        f.services.queue.commit_start_admitted(&old).await.is_err(),
+        {
+            let gate = f
+                .services
+                .queue
+                .acquire_runtime_configuration_admission()
+                .await;
+            f.services
+                .queue
+                .commit_start_admitted(&old, &gate)
+                .await
+                .is_err()
+        },
         "a historical detail is not a start authorization token"
     );
     assert!(f
