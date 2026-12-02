@@ -466,59 +466,19 @@ impl AssetRepository for SqliteAssetRepository {
             }
         }
 
-        for asset_id in asset_ids {
-            // A shot selection can change after the application preflight.
-            let selected_by: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM shots WHERE project_id = ?
-                 AND (selected_image_asset_id = ? OR selected_video_asset_id = ?)
-                 ORDER BY ordinal, id LIMIT 1",
-            )
-            .bind(project_id)
-            .bind(asset_id.as_str())
-            .bind(asset_id.as_str())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(map_sqlx_error)?;
-            if let Some(shot_id) = selected_by {
-                return Err(RepositoryError::AssetSelectedKeyframe {
-                    asset_id: asset_id.as_str().to_owned(),
-                    shot_id,
+        let references =
+            super::asset_deletion::load_references(&mut transaction, project_id, asset_ids).await?;
+        for reference in references {
+            let reasons = reference.blocking_reasons();
+            if !reasons.is_empty() {
+                return Err(RepositoryError::AssetDeletionBlocked {
+                    asset_id: reference.asset_id.as_str().to_owned(),
+                    reasons,
                 });
             }
-            // Re-read classification inside the delete transaction: inspection
-            // cannot authorize a review that subsequently gained actual audit facts.
-            let review: Option<(String, i64, String)> = sqlx::query_as(
-                "SELECT decision, revision, comment FROM artifact_reviews WHERE project_id = ? AND artifact_id = ? LIMIT 1",
-            )
-            .bind(project_id)
-            .bind(asset_id.as_str())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(map_sqlx_error)?;
-            if review.is_some_and(|(decision, revision, comment)| !crate::application::ports::asset_deletion_repository::artifact_review_is_placeholder(&decision, revision, &comment)) {
-                return Err(RepositoryError::integrity(
-                    "meaningful artifact review history prevents safe Asset deletion under schema 038",
-                ));
-            }
-            let lineage_id: Option<String> = sqlx::query_scalar(
-                "SELECT lineage.id
-                 FROM generation_asset_versions lineage
-                 INNER JOIN asset_versions versions ON versions.id = lineage.asset_version_id
-                 WHERE versions.project_id = ? AND versions.asset_id = ?
-                 LIMIT 1",
-            )
-            .bind(project_id)
-            .bind(asset_id.as_str())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(map_sqlx_error)?;
-            if let Some(lineage_id) = lineage_id {
-                return Err(RepositoryError::integrity(format!(
-                    "asset {} is referenced by generation asset version {}",
-                    asset_id.as_str(),
-                    lineage_id
-                )));
-            }
+        }
+
+        for asset_id in asset_ids {
             for statement in [
                 "DELETE FROM task_output_assets WHERE asset_id = ?",
                 "DELETE FROM asset_tag_links WHERE project_id = ? AND asset_id = ?",
@@ -901,7 +861,9 @@ impl TaskOutputAssetMappingRow {
 #[cfg(test)]
 mod tests {
     use super::SqliteAssetRepository;
-    use crate::application::ports::{AssetRepository, TaskOutputAssetMapping, TaskRepository};
+    use crate::application::ports::{
+        AssetRepository, RepositoryError, TaskOutputAssetMapping, TaskRepository,
+    };
     use crate::domain::{Asset, AssetId, Task, TaskId};
     use crate::infrastructure::database::{
         initialize,
@@ -1219,6 +1181,16 @@ mod tests {
             .await
             .expect("asset and mapping should insert");
 
+        let error = repository
+            .delete_by_ids("project-1", std::slice::from_ref(&image.id))
+            .await
+            .expect_err("an active source task still protects its output");
+        assert!(matches!(
+            error,
+            RepositoryError::AssetDeletionBlocked { .. }
+        ));
+        sqlx::query("UPDATE tasks SET status = 'SUCCEEDED', queued_at = created_at, started_at = created_at, finished_at = created_at WHERE id = ?")
+            .bind(task.id.as_str()).execute(&_pool).await.unwrap();
         // Schema038 creates only an automatic placeholder; it is not audit history.
         repository
             .delete_by_ids("project-1", std::slice::from_ref(&image.id))
@@ -1318,10 +1290,24 @@ mod tests {
         .await
         .expect("snapshot fixture");
 
+        let blocked = repository
+            .delete_by_ids("project-1", std::slice::from_ref(&image.id))
+            .await
+            .expect_err("shot references must protect the asset inside the transaction");
+        assert!(
+            matches!(blocked, RepositoryError::AssetDeletionBlocked { reasons, .. }
+            if reasons.iter().any(|reason| reason.contains("shot_delete_test")))
+        );
+        sqlx::query("DELETE FROM shot_reference_assets WHERE shot_id = 'shot_delete_test'")
+            .execute(&pool)
+            .await
+            .expect("explicitly unbind the shot reference");
+        sqlx::query("UPDATE tasks SET status = 'SUCCEEDED', queued_at = created_at, started_at = created_at, finished_at = created_at WHERE id = ?")
+            .bind(task.id.as_str()).execute(&pool).await.unwrap();
         repository
             .delete_by_ids("project-1", std::slice::from_ref(&image.id))
             .await
-            .expect("asset relations should delete");
+            .expect("unprotected asset relations should delete");
         let relation_count: i64 = sqlx::query_scalar(
             "SELECT
                 (SELECT COUNT(*) FROM asset_tag_links WHERE asset_id = ?)

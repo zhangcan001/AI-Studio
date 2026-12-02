@@ -16,9 +16,9 @@ pub enum RepositoryError {
     Integrity {
         message: String,
     },
-    AssetSelectedKeyframe {
+    AssetDeletionBlocked {
         asset_id: String,
-        shot_id: String,
+        reasons: Vec<String>,
     },
     WorkflowVersionConflict {
         workflow_id: String,
@@ -109,8 +109,8 @@ impl fmt::Display for RepositoryError {
             Self::Integrity { message } => {
                 write!(formatter, "repository integrity error: {message}")
             }
-            Self::AssetSelectedKeyframe { asset_id, shot_id } => {
-                write!(formatter, "asset {asset_id} is selected as a keyframe by shot {shot_id}")
+            Self::AssetDeletionBlocked { asset_id, reasons } => {
+                write!(formatter, "asset {asset_id} has protected references: {}", reasons.join("; "))
             }
             Self::WorkflowVersionConflict { workflow_id, version } => write!(
                 formatter,

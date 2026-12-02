@@ -1110,7 +1110,7 @@ async fn phase5_target9_persisted_relations_distinguish_inputs_and_outputs() {
 }
 
 #[tokio::test]
-async fn asset_delete_rolls_back_if_shot_selects_keyframe_after_preflight() {
+async fn asset_delete_rolls_back_if_protected_references_change_after_preflight() {
     struct SelectionAfterPreflight {
         pool: SqlitePool,
         select: &'static str,
@@ -1127,7 +1127,10 @@ async fn asset_delete_rolls_back_if_shot_selects_keyframe_after_preflight() {
                 .references_for(project_id, asset_ids)
                 .await?;
             // Commit the competing selection after inspection has read the blockers.
-            sqlx::query(self.select).execute(&self.pool).await.unwrap();
+            sqlx::raw_sql(self.select)
+                .execute(&self.pool)
+                .await
+                .unwrap();
             Ok(references)
         }
     }
@@ -1142,6 +1145,16 @@ async fn asset_delete_rolls_back_if_shot_selects_keyframe_after_preflight() {
             "video",
             "UPDATE shots SET selected_video_asset_id = 'ast_keyframe' WHERE id = 'sht_pick'",
             (None, Some("ast_keyframe".to_owned())),
+        ),
+        (
+            "image",
+            "INSERT INTO story_entities (id, project_id, kind, name, cover_asset_id, created_at, updated_at) VALUES ('sht_pick', 'prj_default', 'character', 'sht_pick', 'ast_keyframe', 'now', 'now')",
+            (None, None),
+        ),
+        (
+            "image",
+            "INSERT INTO story_entities (id, project_id, kind, name, created_at, updated_at) VALUES ('sht_pick', 'prj_default', 'character', 'sht_pick', 'now', 'now'); INSERT INTO story_entity_images (entity_id, asset_id, ordinal, created_at) VALUES ('sht_pick', 'ast_keyframe', 0, 'now')",
+            (None, None),
         ),
     ] {
         let f = Fixture::new().await;

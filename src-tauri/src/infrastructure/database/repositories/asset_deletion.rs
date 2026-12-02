@@ -94,411 +94,416 @@ impl AssetDeletionRepository for SqliteAssetDeletionRepository {
         project_id: &str,
         asset_ids: &[AssetId],
     ) -> Result<Vec<AssetDeletionReferences>, RepositoryError> {
-        if asset_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let selected = asset_ids
-            .iter()
-            .map(|asset_id| asset_id.as_str().to_owned())
-            .collect::<HashSet<_>>();
-        let mut references = asset_ids
-            .iter()
-            .cloned()
-            .map(|asset_id| {
-                (
-                    asset_id.as_str().to_owned(),
-                    AssetDeletionReferences {
-                        asset_id,
-                        ..Default::default()
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>();
+        let mut connection = self.pool.acquire().await.map_err(map_sqlx_error)?;
+        load_references(&mut connection, project_id, asset_ids).await
+    }
+}
 
-        let queue_rows = sqlx::query_as::<_, QueueReferenceRow>(
-            "SELECT i.id AS item_id, i.status, i.values_json, i.task_id
+pub(super) async fn load_references(
+    connection: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    asset_ids: &[AssetId],
+) -> Result<Vec<AssetDeletionReferences>, RepositoryError> {
+    if asset_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let selected = asset_ids
+        .iter()
+        .map(|asset_id| asset_id.as_str().to_owned())
+        .collect::<HashSet<_>>();
+    let mut references = asset_ids
+        .iter()
+        .cloned()
+        .map(|asset_id| {
+            (
+                asset_id.as_str().to_owned(),
+                AssetDeletionReferences {
+                    asset_id,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
+
+    let queue_rows = sqlx::query_as::<_, QueueReferenceRow>(
+        "SELECT i.id AS item_id, i.status, i.values_json, i.task_id
              FROM production_batch_items i
              INNER JOIN production_batches b ON b.id = i.batch_id
              WHERE b.project_id = ?",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        for row in queue_rows {
-            let values: Value = serde_json::from_str(&row.values_json).map_err(|error| {
-                RepositoryError::serialization("production values_json", error.to_string())
-            })?;
-            let status = ProductionBatchItemStatus::parse(&row.status)
-                .map_err(|error| map_domain_error("production batch item status", error))?;
-            for asset_id in extract_asset_ids(&values) {
-                if !selected.contains(&asset_id) {
-                    continue;
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(map_sqlx_error)?;
+    for row in queue_rows {
+        let values: Value = serde_json::from_str(&row.values_json).map_err(|error| {
+            RepositoryError::serialization("production values_json", error.to_string())
+        })?;
+        let status = ProductionBatchItemStatus::parse(&row.status)
+            .map_err(|error| map_domain_error("production batch item status", error))?;
+        for asset_id in extract_asset_ids(&values) {
+            if !selected.contains(&asset_id) {
+                continue;
+            }
+            let reference = references
+                .get_mut(&asset_id)
+                .expect("selected asset reference");
+            if status.is_terminal() {
+                if let Some(task_id) = row.task_id.as_deref().and_then(parse_task_id) {
+                    push_unique(&mut reference.historical_task_ids, task_id);
                 }
-                let reference = references
-                    .get_mut(&asset_id)
-                    .expect("selected asset reference");
-                if status.is_terminal() {
-                    if let Some(task_id) = row.task_id.as_deref().and_then(parse_task_id) {
-                        push_unique(&mut reference.historical_task_ids, task_id);
-                    }
-                } else if !reference.active_production_item_ids.contains(&row.item_id) {
-                    reference
-                        .active_production_item_ids
-                        .push(row.item_id.clone());
-                }
+            } else if !reference.active_production_item_ids.contains(&row.item_id) {
+                reference
+                    .active_production_item_ids
+                    .push(row.item_id.clone());
             }
         }
+    }
 
-        let task_rows = sqlx::query_as::<_, TaskReferenceRow>(
-            "SELECT t.id AS task_id, t.status,
+    let task_rows = sqlx::query_as::<_, TaskReferenceRow>(
+        "SELECT t.id AS task_id, t.status,
                     s.user_inputs_json, s.resolved_inputs_json
              FROM tasks t
              LEFT JOIN generation_snapshots s ON s.task_id = t.id
              WHERE t.project_id = ?",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        for row in task_rows {
-            let status = TaskStatus::try_from_db(&row.status)
-                .map_err(|error| map_domain_error("task status", error))?;
-            let mut task_assets = HashSet::new();
-            if let Some(json) = row.user_inputs_json.as_deref() {
-                let value =
-                    parse_json("snapshot user_inputs_json", Some(json))?.ok_or_else(|| {
-                        RepositoryError::serialization("snapshot user_inputs_json", "missing value")
-                    })?;
-                task_assets.extend(extract_asset_ids(&value));
-            }
-            if let Some(json) = row.resolved_inputs_json.as_deref() {
-                let value =
-                    parse_json("snapshot resolved_inputs_json", Some(json))?.ok_or_else(|| {
-                        RepositoryError::serialization(
-                            "snapshot resolved_inputs_json",
-                            "missing value",
-                        )
-                    })?;
-                task_assets.extend(extract_asset_ids(&value));
-            }
-            for asset_id in task_assets {
-                if !selected.contains(&asset_id) {
-                    continue;
-                }
-                let reference = references
-                    .get_mut(&asset_id)
-                    .expect("selected asset reference");
-                let task_id = TaskId::parse(row.task_id.clone())
-                    .map_err(|error| map_domain_error("task id", error))?;
-                push_unique(&mut reference.snapshot_input_task_ids, task_id.clone());
-                if status.is_terminal() {
-                    push_unique(&mut reference.historical_task_ids, task_id);
-                } else {
-                    push_unique(&mut reference.active_task_ids, task_id);
-                }
-            }
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(map_sqlx_error)?;
+    for row in task_rows {
+        let status = TaskStatus::try_from_db(&row.status)
+            .map_err(|error| map_domain_error("task status", error))?;
+        let mut task_assets = HashSet::new();
+        if let Some(json) = row.user_inputs_json.as_deref() {
+            let value = parse_json("snapshot user_inputs_json", Some(json))?.ok_or_else(|| {
+                RepositoryError::serialization("snapshot user_inputs_json", "missing value")
+            })?;
+            task_assets.extend(extract_asset_ids(&value));
         }
-
-        let source_rows = sqlx::query_as::<_, SourceTaskRow>(
-            "SELECT a.id AS asset_id, t.id AS task_id, t.status
-             FROM assets a
-             INNER JOIN tasks t ON t.id = a.source_task_id
-             WHERE a.project_id = ? AND t.project_id = a.project_id",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        for row in source_rows {
-            if !selected.contains(&row.asset_id) {
+        if let Some(json) = row.resolved_inputs_json.as_deref() {
+            let value =
+                parse_json("snapshot resolved_inputs_json", Some(json))?.ok_or_else(|| {
+                    RepositoryError::serialization("snapshot resolved_inputs_json", "missing value")
+                })?;
+            task_assets.extend(extract_asset_ids(&value));
+        }
+        for asset_id in task_assets {
+            if !selected.contains(&asset_id) {
                 continue;
             }
-            let status = TaskStatus::try_from_db(&row.status)
-                .map_err(|error| map_domain_error("source task status", error))?;
-            let task_id = TaskId::parse(row.task_id)
-                .map_err(|error| map_domain_error("source task id", error))?;
             let reference = references
-                .get_mut(&row.asset_id)
+                .get_mut(&asset_id)
                 .expect("selected asset reference");
+            let task_id = TaskId::parse(row.task_id.clone())
+                .map_err(|error| map_domain_error("task id", error))?;
+            push_unique(&mut reference.snapshot_input_task_ids, task_id.clone());
             if status.is_terminal() {
-                push_unique(&mut reference.historical_source_task_ids, task_id.clone());
                 push_unique(&mut reference.historical_task_ids, task_id);
             } else {
                 push_unique(&mut reference.active_task_ids, task_id);
             }
         }
+    }
 
-        let artifact_reviews = sqlx::query_as::<_, (String, String, String, i64, String)>(
+    let source_rows = sqlx::query_as::<_, SourceTaskRow>(
+        "SELECT a.id AS asset_id, t.id AS task_id, t.status
+             FROM assets a
+             INNER JOIN tasks t ON t.id = a.source_task_id
+             WHERE a.project_id = ? AND t.project_id = a.project_id",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(map_sqlx_error)?;
+    for row in source_rows {
+        if !selected.contains(&row.asset_id) {
+            continue;
+        }
+        let status = TaskStatus::try_from_db(&row.status)
+            .map_err(|error| map_domain_error("source task status", error))?;
+        let task_id = TaskId::parse(row.task_id)
+            .map_err(|error| map_domain_error("source task id", error))?;
+        let reference = references
+            .get_mut(&row.asset_id)
+            .expect("selected asset reference");
+        if status.is_terminal() {
+            push_unique(&mut reference.historical_source_task_ids, task_id.clone());
+            push_unique(&mut reference.historical_task_ids, task_id);
+        } else {
+            push_unique(&mut reference.active_task_ids, task_id);
+        }
+    }
+
+    let artifact_reviews = sqlx::query_as::<_, (String, String, String, i64, String)>(
             "SELECT id, artifact_id, decision, revision, comment FROM artifact_reviews WHERE project_id = ?",
-        ).bind(project_id).fetch_all(&self.pool).await.map_err(map_sqlx_error)?;
-        for (id, asset, decision, revision, comment) in artifact_reviews {
-            if let Some(reference) = references.get_mut(&asset) {
-                let target = if crate::application::ports::asset_deletion_repository::artifact_review_is_placeholder(&decision, revision, &comment) {
+        ).bind(project_id).fetch_all(&mut *connection).await.map_err(map_sqlx_error)?;
+    for (id, asset, decision, revision, comment) in artifact_reviews {
+        if let Some(reference) = references.get_mut(&asset) {
+            let target = if crate::application::ports::asset_deletion_repository::artifact_review_is_placeholder(&decision, revision, &comment) {
                     &mut reference.placeholder_artifact_review_ids
                 } else {
                     &mut reference.meaningful_artifact_review_ids
                 };
-                push_unique(target, id);
-            }
+            push_unique(target, id);
         }
+    }
 
-        let review_rows = sqlx::query_as::<_, ReviewReferenceRow>(
-            "SELECT id AS review_id, result_asset_id
+    let review_rows = sqlx::query_as::<_, ReviewReferenceRow>(
+        "SELECT id AS review_id, result_asset_id
              FROM production_item_reviews
              WHERE project_id = ? AND result_asset_id IS NOT NULL",
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        for row in review_rows {
-            if !selected.contains(&row.result_asset_id) {
-                continue;
-            }
-            let reference = references
-                .get_mut(&row.result_asset_id)
-                .expect("selected asset reference");
-            push_unique(&mut reference.historical_review_ids, row.review_id);
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(map_sqlx_error)?;
+    for row in review_rows {
+        if !selected.contains(&row.result_asset_id) {
+            continue;
         }
+        let reference = references
+            .get_mut(&row.result_asset_id)
+            .expect("selected asset reference");
+        push_unique(&mut reference.historical_review_ids, row.review_id);
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT versions.asset_id, lineage.id AS link_id
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT versions.asset_id, lineage.id AS link_id
              FROM generation_asset_versions lineage
              INNER JOIN asset_versions versions ON versions.id = lineage.asset_version_id
              WHERE versions.project_id = ",
-        );
-        query
-            .push_bind(project_id)
-            .push(" AND versions.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") ORDER BY lineage.id ASC");
-        let rows = query
-            .build_query_as::<GenerationAssetVersionReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            if let Some(reference) = references.get_mut(&row.asset_id) {
-                push_unique(&mut reference.generation_asset_version_ids, row.link_id);
-            }
+    );
+    query
+        .push_bind(project_id)
+        .push(" AND versions.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") ORDER BY lineage.id ASC");
+    let rows = query
+        .build_query_as::<GenerationAssetVersionReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        if let Some(reference) = references.get_mut(&row.asset_id) {
+            push_unique(&mut reference.generation_asset_version_ids, row.link_id);
         }
+    }
 
-        // Semantic relations are live references.  Each query is explicitly
-        // constrained by the requested project because the relation tables
-        // intentionally do not all carry their own project_id.
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT rsi.asset_id, rs.id AS reference_set_id
+    // Semantic relations are live references.  Each query is explicitly
+    // constrained by the requested project because the relation tables
+    // intentionally do not all carry their own project_id.
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT rsi.asset_id, rs.id AS reference_set_id
              FROM reference_set_items rsi
              INNER JOIN reference_sets rs ON rs.id = rsi.reference_set_id
              WHERE rs.project_id = ",
-        );
-        query.push_bind(project_id).push(" AND rsi.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(")");
-        let rows = query
-            .build_query_as::<ReferenceSetReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            if let Some(reference) = references.get_mut(&row.asset_id) {
-                push_unique(&mut reference.reference_set_ids, row.reference_set_id);
-            }
+    );
+    query.push_bind(project_id).push(" AND rsi.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(")");
+    let rows = query
+        .build_query_as::<ReferenceSetReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        if let Some(reference) = references.get_mut(&row.asset_id) {
+            push_unique(&mut reference.reference_set_ids, row.reference_set_id);
         }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT cover_asset_id, name FROM story_entities WHERE project_id = ",
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT cover_asset_id, name FROM story_entities WHERE project_id = ",
+    );
+    query.push_bind(project_id).push(" AND cover_asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") ORDER BY id");
+    let rows = query
+        .build_query_as::<(String, String)>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for (asset_id, name) in rows {
+        push_unique(
+            &mut references
+                .get_mut(&asset_id)
+                .expect("selected asset reference")
+                .story_entity_cover_names,
+            name,
         );
-        query.push_bind(project_id).push(" AND cover_asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") ORDER BY id");
-        let rows = query
-            .build_query_as::<(String, String)>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for (asset_id, name) in rows {
-            push_unique(
-                &mut references
-                    .get_mut(&asset_id)
-                    .expect("selected asset reference")
-                    .story_entity_cover_names,
-                name,
-            );
-        }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT images.asset_id, entities.name
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT images.asset_id, entities.name
              FROM story_entity_images images
              JOIN story_entities entities ON entities.id = images.entity_id
              WHERE entities.project_id = ",
+    );
+    query
+        .push_bind(project_id)
+        .push(" AND images.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") ORDER BY entities.id");
+    let rows = query
+        .build_query_as::<(String, String)>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for (asset_id, name) in rows {
+        push_unique(
+            &mut references
+                .get_mut(&asset_id)
+                .expect("selected asset reference")
+                .story_entity_image_names,
+            name,
         );
-        query
-            .push_bind(project_id)
-            .push(" AND images.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") ORDER BY entities.id");
-        let rows = query
-            .build_query_as::<(String, String)>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for (asset_id, name) in rows {
-            push_unique(
-                &mut references
-                    .get_mut(&asset_id)
-                    .expect("selected asset reference")
-                    .story_entity_image_names,
-                name,
-            );
-        }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT aa.asset_id, a.id AS reference_anchor_id
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT aa.asset_id, a.id AS reference_anchor_id
              FROM reference_anchor_assets aa
              INNER JOIN reference_anchors a ON a.id = aa.anchor_id
              WHERE a.project_id = ",
-        );
-        query.push_bind(project_id).push(" AND aa.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(")");
-        let rows = query
-            .build_query_as::<ReferenceAnchorReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            if let Some(reference) = references.get_mut(&row.asset_id) {
-                push_unique(&mut reference.reference_anchor_ids, row.reference_anchor_id);
-            }
+    );
+    query.push_bind(project_id).push(" AND aa.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(")");
+    let rows = query
+        .build_query_as::<ReferenceAnchorReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        if let Some(reference) = references.get_mut(&row.asset_id) {
+            push_unique(&mut reference.reference_anchor_ids, row.reference_anchor_id);
         }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT r.asset_id, r.shot_id
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT r.asset_id, r.shot_id
              FROM shot_reference_assets r
              INNER JOIN shots s ON s.id = r.shot_id
              WHERE s.project_id = ",
-        );
-        query.push_bind(project_id).push(" AND r.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") ORDER BY r.shot_id ASC, r.stage ASC, r.ordinal ASC");
-        let rows = query
-            .build_query_as::<ShotReferenceReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            if let Some(reference) = references.get_mut(&row.asset_id) {
-                push_unique(&mut reference.shot_reference_ids, row.shot_id);
-            }
+    );
+    query.push_bind(project_id).push(" AND r.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") ORDER BY r.shot_id ASC, r.stage ASC, r.ordinal ASC");
+    let rows = query
+        .build_query_as::<ShotReferenceReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        if let Some(reference) = references.get_mut(&row.asset_id) {
+            push_unique(&mut reference.shot_reference_ids, row.shot_id);
         }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT DISTINCT asset_id, shot_id FROM shot_video_input_assets WHERE project_id = ",
-        );
-        query.push_bind(project_id).push(" AND asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") ORDER BY shot_id");
-        for row in query
-            .build_query_as::<ShotReferenceReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?
-        {
-            if let Some(reference) = references.get_mut(&row.asset_id) {
-                push_unique(&mut reference.shot_video_input_ids, row.shot_id);
-            }
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT DISTINCT asset_id, shot_id FROM shot_video_input_assets WHERE project_id = ",
+    );
+    query.push_bind(project_id).push(" AND asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") ORDER BY shot_id");
+    for row in query
+        .build_query_as::<ShotReferenceReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?
+    {
+        if let Some(reference) = references.get_mut(&row.asset_id) {
+            push_unique(&mut reference.shot_video_input_ids, row.shot_id);
         }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT id AS shot_id, selected_image_asset_id, selected_video_asset_id
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT id AS shot_id, selected_image_asset_id, selected_video_asset_id
              FROM shots
              WHERE project_id = ",
-        );
-        query
-            .push_bind(project_id)
-            .push(" AND (selected_image_asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") OR selected_video_asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(")) ORDER BY ordinal ASC, id ASC");
-        let rows = query
-            .build_query_as::<SelectedShotReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            for reference in references.values_mut() {
-                if row.selected_image_asset_id.as_deref() == Some(reference.asset_id.as_str())
-                    || row.selected_video_asset_id.as_deref() == Some(reference.asset_id.as_str())
-                {
-                    push_unique(&mut reference.selected_by_shot_ids, row.shot_id.clone());
-                }
-                if row.selected_image_asset_id.as_deref() == Some(reference.asset_id.as_str()) {
-                    push_unique(
-                        &mut reference.selected_image_by_shot_ids,
-                        row.shot_id.clone(),
-                    );
-                }
-                if row.selected_video_asset_id.as_deref() == Some(reference.asset_id.as_str()) {
-                    push_unique(
-                        &mut reference.selected_video_by_shot_ids,
-                        row.shot_id.clone(),
-                    );
-                }
+    );
+    query
+        .push_bind(project_id)
+        .push(" AND (selected_image_asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") OR selected_video_asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(")) ORDER BY ordinal ASC, id ASC");
+    let rows = query
+        .build_query_as::<SelectedShotReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        for reference in references.values_mut() {
+            if row.selected_image_asset_id.as_deref() == Some(reference.asset_id.as_str())
+                || row.selected_video_asset_id.as_deref() == Some(reference.asset_id.as_str())
+            {
+                push_unique(&mut reference.selected_by_shot_ids, row.shot_id.clone());
+            }
+            if row.selected_image_asset_id.as_deref() == Some(reference.asset_id.as_str()) {
+                push_unique(
+                    &mut reference.selected_image_by_shot_ids,
+                    row.shot_id.clone(),
+                );
+            }
+            if row.selected_video_asset_id.as_deref() == Some(reference.asset_id.as_str()) {
+                push_unique(
+                    &mut reference.selected_video_by_shot_ids,
+                    row.shot_id.clone(),
+                );
             }
         }
+    }
 
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT i.id AS stage_item_id, i.status, i.asset_id, i.source_asset_id
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT i.id AS stage_item_id, i.status, i.asset_id, i.source_asset_id
              FROM production_stage_items i
              INNER JOIN production_stages stage ON stage.id = i.stage_id
              INNER JOIN production_runs run ON run.id = stage.run_id
              WHERE run.project_id = ",
-        );
-        query.push_bind(project_id).push(" AND (i.asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(") OR i.source_asset_id IN (");
-        push_asset_ids(&mut query, asset_ids);
-        query.push(")) ORDER BY i.id ASC");
-        let rows = query
-            .build_query_as::<ProductionStageReferenceRow>()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_error)?;
-        for row in rows {
-            if !is_live_production_status(&row.status) {
-                if let Some(asset_id) = row.asset_id.as_deref() {
-                    if let Some(reference) = references.get_mut(asset_id) {
-                        push_unique(
-                            &mut reference.historical_production_output_ids,
-                            row.stage_item_id.clone(),
-                        );
-                    }
-                }
-                continue;
-            }
-            let mut referenced_assets = row
-                .asset_id
-                .into_iter()
-                .chain(row.source_asset_id)
-                .filter(|asset_id| selected.contains(asset_id));
-            while let Some(asset_id) = referenced_assets.next() {
-                if let Some(reference) = references.get_mut(&asset_id) {
+    );
+    query.push_bind(project_id).push(" AND (i.asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(") OR i.source_asset_id IN (");
+    push_asset_ids(&mut query, asset_ids);
+    query.push(")) ORDER BY i.id ASC");
+    let rows = query
+        .build_query_as::<ProductionStageReferenceRow>()
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    for row in rows {
+        if !is_live_production_status(&row.status) {
+            if let Some(asset_id) = row.asset_id.as_deref() {
+                if let Some(reference) = references.get_mut(asset_id) {
                     push_unique(
-                        &mut reference.active_production_item_ids,
+                        &mut reference.historical_production_output_ids,
                         row.stage_item_id.clone(),
                     );
                 }
             }
+            continue;
         }
-
-        Ok(asset_ids
-            .iter()
-            .filter_map(|asset_id| references.remove(asset_id.as_str()))
-            .collect())
+        let mut referenced_assets = row
+            .asset_id
+            .into_iter()
+            .chain(row.source_asset_id)
+            .filter(|asset_id| selected.contains(asset_id));
+        while let Some(asset_id) = referenced_assets.next() {
+            if let Some(reference) = references.get_mut(&asset_id) {
+                push_unique(
+                    &mut reference.active_production_item_ids,
+                    row.stage_item_id.clone(),
+                );
+            }
+        }
     }
+
+    Ok(asset_ids
+        .iter()
+        .filter_map(|asset_id| references.remove(asset_id.as_str()))
+        .collect())
 }
 
 fn push_unique<T: PartialEq>(items: &mut Vec<T>, value: T) {
