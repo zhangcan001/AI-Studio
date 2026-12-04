@@ -1,4 +1,5 @@
 //! Explicit selected-video delivery. No database, Task or Queue writes.
+use crate::application::media_tool::resolve_media_tool;
 use serde::Serialize;
 use std::{
     fs::{self, OpenOptions},
@@ -411,7 +412,7 @@ fn parse_clip_stream_info(value: &serde_json::Value) -> Result<ClipStreamInfo, S
 }
 
 fn probe_clip_stream_info(path: &Path) -> Result<ClipStreamInfo, String> {
-    let mut command = std::process::Command::new("ffprobe");
+    let mut command = std::process::Command::new(resolve_media_tool("ffprobe"));
     configure_no_window(&mut command);
     let output = command
         .args([
@@ -581,7 +582,7 @@ fn concat_exported_videos(
     let uniform_streams = streams_allow_copy(infos);
 
     if uniform_streams {
-        let mut copy_cmd = std::process::Command::new("ffmpeg");
+        let mut copy_cmd = std::process::Command::new(resolve_media_tool("ffmpeg"));
         configure_no_window(&mut copy_cmd);
         let copy_attempt = copy_cmd
             .current_dir(directory)
@@ -631,7 +632,7 @@ fn concat_exported_videos(
         .filter(|fps| (1..=120).contains(fps))
         .unwrap_or(24);
     let any_audio = infos.iter().any(|i| i.has_audio);
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = std::process::Command::new(resolve_media_tool("ffmpeg"));
     configure_no_window(&mut cmd);
     cmd.current_dir(directory).args([
         "-y",

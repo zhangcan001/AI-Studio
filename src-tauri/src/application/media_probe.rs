@@ -1,6 +1,10 @@
 use async_trait::async_trait;
 use serde_json::Value;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tokio::{process::Command, time::timeout};
 
 // A hung decoder must not prevent a serial import batch from returning its receipt.
@@ -21,6 +25,8 @@ async fn bounded_output(command: &mut Command, budget: Duration) -> Option<std::
         Ok(Err(error)) => {
             tracing::debug!(
                 error_type = std::any::type_name_of_val(&error),
+                error_kind = ?error.kind(),
+                os_error = error.raw_os_error(),
                 "media probe process unavailable"
             );
             None
@@ -67,15 +73,15 @@ pub trait MediaProbe: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub struct CommandMediaProbe {
-    ffprobe: String,
-    ffmpeg: String,
+    ffprobe: PathBuf,
+    ffmpeg: PathBuf,
 }
 
 impl Default for CommandMediaProbe {
     fn default() -> Self {
         Self {
-            ffprobe: "ffprobe".to_owned(),
-            ffmpeg: "ffmpeg".to_owned(),
+            ffprobe: super::media_tool::resolve_media_tool("ffprobe"),
+            ffmpeg: super::media_tool::resolve_media_tool("ffmpeg"),
         }
     }
 }
