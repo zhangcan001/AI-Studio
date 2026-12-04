@@ -1,0 +1,24 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 minimal Native fixture",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_912ce6fe-d187-4b48-b960-03e0d7d0008f",
+      "recipeId": "rcp_abc7e81d-4c40-4e91-868c-46d8cdf967cf"
+    }
+  },
+  "shots": [
+    {
+      "id": "MIN-01",
+      "name": "MIN-01",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] A ceramic cup rests beside a rain-streaked window.\n\noverall_soundscape: Rain taps the glass.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}
