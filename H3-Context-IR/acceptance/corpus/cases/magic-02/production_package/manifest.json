@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "magic-02",
+      "name": "magic-02 月门的回声",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Centered medium-wide; deliberate slow push. Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.\n\noverall_soundscape: Low chime, brief buzz, then air tone.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "借来的信封归还时，让道具改变人物关系。",
+    "claims": [
+      {
+        "text": "借来的信封归还时，让道具改变人物关系。",
+        "provenance": "user",
+        "source": "drama-04"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-04",
+      "name": "drama-04 信封归还",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+      "dialogue": [],
+      "soundscape": "Paper creases and bench fabric shifts.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+          "before_state": "Envelope withheld",
+          "after_state": "Envelope returned; seat open",
+          "camera": "Over-the-shoulder medium shot keeping the envelope visible."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+          "before_state": "Envelope withheld",
+          "after_state": "Envelope returned; seat open"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Over-the-shoulder medium shot keeping the envelope visible. One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.\n\noverall_soundscape: Paper creases and bench fabric shifts.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

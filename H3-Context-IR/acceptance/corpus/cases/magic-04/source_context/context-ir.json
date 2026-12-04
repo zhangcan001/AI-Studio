@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "两个角色的光源位置固定，六边光镜护住门。",
+    "claims": [
+      {
+        "text": "两个角色的光源位置固定，六边光镜护住门。",
+        "provenance": "user",
+        "source": "magic-04"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "magic-04",
+      "name": "magic-04 镜面裂光",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+      "dialogue": [],
+      "soundscape": "Droplets ping against the shield.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+          "before_state": "Door dark behind raised shapes",
+          "after_state": "Door lit, hexagons retracted",
+          "camera": "Wide frontal frame with a low camera height."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+          "before_state": "Door dark behind raised shapes",
+          "after_state": "Door lit, hexagons retracted"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide frontal frame with a low camera height. A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.\n\noverall_soundscape: Droplets ping against the shield.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

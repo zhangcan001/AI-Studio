@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "drama-03",
+      "name": "drama-03 门边迟疑",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-height close-up, the door edge in foreground. A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.\n\noverall_soundscape: Two knocks and a soft hinge.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

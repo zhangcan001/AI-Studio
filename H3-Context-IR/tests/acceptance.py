@@ -1,0 +1,271 @@
+"""Build the 30-case corpus using synthetic media and the checked-in ImageGen still."""
+
+import argparse
+import copy
+import json
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "h3-context-ir-director" / "scripts"))
+import director
+from profile import read_profile
+
+
+def png(path, foreground, radius, grid=False, triangle=False):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    width, height = 192, 108
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            dx, dy = x - width // 2, y - height // 2
+            lit = x % 24 < 2 or y % 18 < 2 if grid else dx * dx + dy * dy <= radius * radius
+            if triangle:
+                lit = -22 <= dy <= 23 and abs(dx) <= (dy + 23) * 0.6
+            rows.extend(foreground if lit else (16, 20, 33))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def make_assets(root):
+    root.mkdir(parents=True, exist_ok=True)
+    specs = [
+        ("blue", "Character", (65, 145, 246), 17, False, False, "Small blue circular marker on a dark field."),
+        ("amber", "Character", (236, 154, 57), 26, False, False, "Larger amber circular marker on a dark field."),
+        ("grid", "Scene", (82, 127, 125), 0, True, False, "Muted teal rectangular grid on a dark field."),
+        ("badge", "Prop", (174, 106, 228), 0, False, True, "Purple triangular marker on a dark field."),
+    ]
+    assets = []
+    for name, category, color, radius, grid, triangle, observation in specs:
+        path = root / f"{name}.png"
+        png(path, color, radius, grid, triangle)
+        assets.append(asset_record(path, name, category, observation, "CPU synthetic fixture"))
+    still = root / "raincup.png"
+    shutil.copyfile(ROOT / "tests" / "assets" / "raincup.png", still)
+    assets.append(asset_record(still, "raincup", "First Frame",
+                  "Matte teal cup with right-side handle, steam, oak sill and rain-streaked gray-blue window.", "Codex ImageGen"))
+    return assets
+
+
+def asset_record(path, name, category, observation, source, kind="image"):
+    return {"id": name, "path": path.name, "sha256": director.file_hash(path), "category": category,
+            "media": kind, "analysis": [{"text": observation, "provenance": "observed", "source": source}],
+            "purpose": "Anchor or reference as assigned by the clip.", "retain": [observation], "allow_changes": []}
+
+
+def make_document(assets):
+    groups = director.load(ROOT / "tests" / "cases.json")
+    doc = {"schema_version": "1.0", "project": {"id": "h3-acceptance", "name": "H3 acceptance corpus"},
+           "user_intent": {"brief": "Thirty scripted acceptance requests", "claims": [], "locked_dialogue": []},
+           "assets": assets, "subjects": [{"id": "Actor", "name": "Actor", "description": "The main on-screen performer."},
+                {"id": "Blue", "name": "Blue Avatar", "description": "a character with a blue circular identity marker", "cover": "blue"},
+                {"id": "Amber", "name": "Amber Avatar", "description": "a character with an amber circular identity marker", "cover": "amber"}],
+           "scenes": [{"id": "Grid", "name": "Grid Hall", "description": "a room with muted teal floor markings", "cover": "grid"}],
+           "props": [{"id": "Badge", "name": "Triangle Badge", "description": "a prop with a purple triangle symbol", "cover": "badge"}],
+           "constraints": [], "clips": []}
+    for group, rows in groups.items():
+        for index, row in enumerate(rows, 1):
+            case = f"{group}-{index:02}"
+            title, brief, action, before, after, camera, sound, *extra = row
+            duration = 8 if group == "continuity" else 5
+            cut = 4000 if group == "continuity" else duration * 1000
+            clip = {"id": case, "name": f"{case} {title}", "episode": group, "duration": duration,
+                    "generation_mode": "T2VA", "aspect_ratio": "16:9", "resolution_preset": "0.4",
+                    "style": "Natural motion with consistent lighting.", "summary": action,
+                    "dialogue": [], "soundscape": sound, "music": "N/A",
+                    "continuity": {"note": "Preserve the final state through the cut."},
+                    "validation": {"semantic_status": "pass", "notes": ["Scripted fixture reviewed against its brief and media."]},
+                    "shots": [], "events": []}
+            doc["user_intent"]["claims"].append({"text": brief, "provenance": "user", "source": case})
+            def beat(number, start, end, description, initial, final, framing):
+                shot = f"s{number}"
+                clip["shots"].append({"id": shot, "start_ms": start, "end_ms": end, "description": description,
+                                      "before_state": initial, "after_state": final, "camera": framing})
+                event = {"id": f"e{number}", "shot": shot, "start_ms": start, "end_ms": end, "actor": "Actor",
+                         "action": description, "before_state": initial, "after_state": final}
+                if number > 1:
+                    event["cause"] = f"e{number - 1}"
+                clip["events"].append(event)
+
+            beat(1, 0, cut, action, before, after, camera)
+            if group == "continuity":
+                if index == 3:
+                    beat(2, cut, 6000, "The window swings open.", after, "Window open at dawn.",
+                         "Cut to the matching closer angle.")
+                    beat(3, 6000, duration * 1000, "A pale strip of dawn light reaches the floor.",
+                         "Window open at dawn.", extra[2], "Floor-height view following the light.")
+                else:
+                    beat(2, cut, duration * 1000, extra[1], after, extra[2], "Cut to the matching closer angle.")
+            elif extra:
+                text = extra[0]
+                doc["user_intent"]["locked_dialogue"].append({"id": case, "text": text, "language": "Chinese"})
+                clip["dialogue"].append({"shot": "s1", "speaker": "Actor", "language": "Chinese", "text": text,
+                                         "start_ms": 3000, "end_ms": 4900, "intent_line": case})
+            if group == "frame":
+                first, *last = [("raincup",), ("blue",), ("blue", "amber"), ("amber", "blue")][index - 1]
+                clip.update(generation_mode="FL2VA" if last else "I2VA", first_frame=first)
+                if last:
+                    clip["last_frame"] = last[0]
+            if group == "reference":
+                ids = [("blue", "amber", "grid"), ("amber", "blue"),
+                       ("grid", "blue", "amber"), ("badge", "blue", "amber")][index - 1]
+                subjects = [["Blue", "Amber", "Grid"], ["Blue", "Amber"],
+                            ["Blue", "Amber", "Grid"], ["Blue", "Amber", "Badge"]][index - 1]
+                clip.update(generation_mode="Ref2VA", subjects=subjects,
+                            references=[{"asset": media_id, "definition": next(asset["analysis"][0]["text"] for asset in assets if asset["id"] == media_id),
+                                         "policy": "fully_preserved", "detail": "Retain the referenced marker or spatial layout.",
+                                         "shots": ["s1"]} for media_id in ids])
+                clip["events"][0].update(actor="Blue", target="Amber", reference_binding=list(ids))
+            doc["clips"].append(clip)
+    return doc
+
+
+def build_suite(database, output):
+    output.mkdir(parents=True, exist_ok=False)
+    media_root = output / "source_media"
+    document = make_document(make_assets(media_root))
+    compiled, entities, media = director.compile_document(document, media_root)
+    profile = read_profile(database)
+    director.publish(compiled, entities, media, profile, output / "combined")
+    for clip in compiled["clips"]:
+        case = clip["id"]
+        one = copy.deepcopy(compiled)
+        one["clips"] = [clip]
+        one["user_intent"]["claims"] = [claim for claim in one["user_intent"]["claims"] if claim["source"] == case]
+        one["user_intent"]["brief"] = one["user_intent"]["claims"][0]["text"]
+        one["user_intent"]["locked_dialogue"] = [line for line in one["user_intent"]["locked_dialogue"] if line["id"] == case]
+        assets_used = set(clip["reference_mapping"])
+        one["assets"] = [asset for asset in one["assets"] if asset["id"] in assets_used]
+        for field in ("subjects", "scenes", "props"):
+            one[field] = [entity for entity in one[field] if entity.get("cover") in assets_used or entity["id"] == "Actor"]
+        if clip["generation_mode"] != "Ref2VA":
+            for field in ("subjects", "scenes", "props"):
+                one[field] = [entity for entity in one[field] if entity["id"] == "Actor"]
+        director.publish(one, entities, media, profile, output / "cases" / case)
+
+
+class Regressions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.root = Path(cls.temp.name)
+        cls.doc = make_document(make_assets(cls.root))
+
+    def compile(self, change):
+        doc = copy.deepcopy(self.doc)
+        change(doc)
+        return director.compile_document(doc, self.root)
+
+    def test_01_missing_media(self):
+        with self.assertRaises(FileNotFoundError):
+            self.compile(lambda doc: doc["assets"][0].update(path="missing.png"))
+
+    def test_02_path_traversal(self):
+        with self.assertRaisesRegex(ValueError, "Invalid source path"):
+            self.compile(lambda doc: doc["assets"][0].update(path="../outside.png"))
+
+    def test_03_wrong_reference(self):
+        with self.assertRaisesRegex(ValueError, "Unbound reference"):
+            self.compile(lambda doc: doc["clips"][23]["shots"][0].update(description="{{asset:missing}}"))
+
+    def test_04_duplicate_asset_ids(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate asset ID"):
+            self.compile(lambda doc: doc["assets"].append(doc["assets"][0]))
+
+    def test_05_timeline_overrun(self):
+        with self.assertRaisesRegex(ValueError, "cover declared duration"):
+            self.compile(lambda doc: doc["clips"][0]["shots"][0].update(end_ms=10000))
+
+    def test_06_missing_keyframe(self):
+        with self.assertRaisesRegex(ValueError, "Mode/assets mismatch"):
+            self.compile(lambda doc: doc["clips"][21].pop("last_frame"))
+
+    def test_07_mode_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "Mode/assets mismatch"):
+            self.compile(lambda doc: doc["clips"][0].update(generation_mode="I2VA"))
+
+    def test_08_identity_conflict(self):
+        with self.assertRaisesRegex(ValueError, "Conflicting entity names"):
+            self.compile(lambda doc: doc["subjects"][1].update(name=doc["subjects"][2]["name"]))
+
+    def test_09_lost_dialogue(self):
+        with self.assertRaisesRegex(ValueError, "Locked dialogue missing"):
+            self.compile(lambda doc: doc["clips"][0]["dialogue"].clear())
+
+    def test_10_unknown_field(self):
+        with self.assertRaisesRegex(ValueError, "Additional properties"):
+            self.compile(lambda doc: doc["clips"][0].update(queueStart=True))
+
+    def test_11_unsupported_workflow(self):
+        doc, entities, media = self.compile(lambda doc: None)
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "result"
+            with self.assertRaisesRegex(ValueError, "Exact installed workflow/recipe pair missing"):
+                director.publish(doc, entities, media, {}, output)
+            self.assertFalse(output.exists())
+
+    def test_12_media_hash_changes(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            self.compile(lambda doc: doc["assets"][0].update(sha256="f" * 64))
+
+    def test_13_last_only_compiles_but_cannot_package(self):
+        def last_only(doc):
+            doc["clips"] = [doc["clips"][20]]
+            doc["user_intent"]["locked_dialogue"] = []
+            clip = doc["clips"][0]
+            clip.update(generation_mode="L2VA", last_frame=clip.pop("first_frame"))
+        doc, _, _ = self.compile(last_only)
+        [clip] = doc["clips"]
+        self.assertIn("<Picture 1> (from [Shot 1]) aligns with the 5.00-second", clip["final_prompt"])
+        with self.assertRaisesRegex(ValueError, "no L2VA input mode"):
+            director.package_rows([clip])
+
+    def test_14_multimodal_numbering_and_package_rejection(self):
+        def multimodal(doc):
+            audio, video = self.root / "test.wav", self.root / "test.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", str(audio)], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=2.5", str(video)], check=True)
+            doc["assets"].extend([asset_record(audio, "tone", "Reference Audio", "Steady tone.", "CPU fixture", "audio"),
+                                  asset_record(video, "film", "Reference Video", "Uniform blue frame.", "CPU fixture", "video")])
+            doc["clips"] = [doc["clips"][23]]
+            doc["user_intent"]["locked_dialogue"] = []
+            clip = doc["clips"][0]
+            for asset in ("tone", "film"):
+                policy = "reference" if asset == "tone" else "weak_reference"
+                clip["references"].append({"asset": asset, "definition": "a test reference", "policy": policy,
+                                           "detail": "Use as assigned.", "shots": ["s1"]})
+            clip["soundscape"] = "Time the pulse from {{asset:tone}}."
+            clip["shots"][0]["description"] += " Follow the blue color in {{asset:film}}."
+        doc, _, _ = self.compile(multimodal)
+        [clip] = doc["clips"]
+        self.assertEqual(clip["reference_mapping"]["tone"], "<Audio 1>")
+        self.assertEqual(clip["reference_mapping"]["film"], "<Video 1>")
+        with self.assertRaisesRegex(ValueError, "accepts image references only"):
+            director.package_rows([clip])
+
+    def test_15_invalid_media_with_valid_hash(self):
+        wrong = self.root / "invalid.png"
+        wrong.write_text("hash matches this plain text", encoding="utf-8")
+        with self.assertRaises((ValueError, subprocess.SubprocessError)):
+            self.compile(lambda doc: doc["assets"][0].update(path=wrong.name, sha256=director.file_hash(wrong)))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "build":
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("database", type=Path)
+        parser.add_argument("output", type=Path)
+        args = parser.parse_args(sys.argv[2:])
+        build_suite(args.database, args.output)
+    else:
+        unittest.main()

@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "倒数第二次看向窗外后，小声道别。",
+    "claims": [
+      {
+        "text": "倒数第二次看向窗外后，小声道别。",
+        "provenance": "user",
+        "source": "drama-05"
+      }
+    ],
+    "locked_dialogue": [
+      {
+        "id": "drama-05",
+        "text": "再见。",
+        "language": "Chinese"
+      }
+    ]
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-05",
+      "name": "drama-05 道别",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+      "dialogue": [
+        {
+          "shot": "s1",
+          "speaker": "Actor",
+          "language": "Chinese",
+          "text": "再见。",
+          "start_ms": 3000,
+          "end_ms": 4900,
+          "intent_line": "drama-05"
+        }
+      ],
+      "soundscape": "Low platform hum and a breath.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+          "before_state": "Passenger looks away",
+          "after_state": "Passenger acknowledges the farewell",
+          "camera": "Close profile through the glass; hold on the reflection."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+          "before_state": "Passenger looks away",
+          "after_state": "Passenger acknowledges the farewell"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Close profile through the glass; hold on the reflection. A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye. At 00:03.000, Actor (S1) says, <d>[Chinese] 再见。</d>\n\noverall_soundscape: Low platform hum and a breath.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

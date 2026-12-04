@@ -1,0 +1,2029 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "Thirty scripted acceptance requests",
+    "claims": [
+      {
+        "text": "雨天车站，一人把座位留给迟到的朋友。对白原样保留。",
+        "provenance": "user",
+        "source": "drama-01"
+      },
+      {
+        "text": "两人沉默片刻，一人把茶推向对方。",
+        "provenance": "user",
+        "source": "drama-02"
+      },
+      {
+        "text": "访客敲门后等，门开时只拍反应。",
+        "provenance": "user",
+        "source": "drama-03"
+      },
+      {
+        "text": "借来的信封归还时，让道具改变人物关系。",
+        "provenance": "user",
+        "source": "drama-04"
+      },
+      {
+        "text": "倒数第二次看向窗外后，小声道别。",
+        "provenance": "user",
+        "source": "drama-05"
+      },
+      {
+        "text": "舞台软剑表演，突出残影、错焦和谢幕。",
+        "provenance": "user",
+        "source": "stage-01"
+      },
+      {
+        "text": "横移拍竹林布景里的双人道具舞。",
+        "provenance": "user",
+        "source": "stage-02"
+      },
+      {
+        "text": "偶戏擂台上，软道具碰面后用灯光切换制造冲击感。",
+        "provenance": "user",
+        "source": "stage-03"
+      },
+      {
+        "text": "排练厅里两个人影错开，地板上的灯圈表现动作节奏。",
+        "provenance": "user",
+        "source": "stage-04"
+      },
+      {
+        "text": "舞台盾牌是泡棉道具，两位演员错身后收动作谢幕。",
+        "provenance": "user",
+        "source": "stage-05"
+      },
+      {
+        "text": "仙侠对峙，青霜同心环遇到琥珀色折线后消散。",
+        "provenance": "user",
+        "source": "magic-01"
+      },
+      {
+        "text": "月门保护村落，屏障只维持三分之二时长。",
+        "provenance": "user",
+        "source": "magic-02"
+      },
+      {
+        "text": "橙色螺旋绕上空平台，蓝色网格下沉回地面。",
+        "provenance": "user",
+        "source": "magic-03"
+      },
+      {
+        "text": "两个角色的光源位置固定，六边光镜护住门。",
+        "provenance": "user",
+        "source": "magic-04"
+      },
+      {
+        "text": "纸鸟与青光带飞过空桥，表现法术耗尽后的环境反馈。",
+        "provenance": "user",
+        "source": "magic-05"
+      },
+      {
+        "text": "空站台上的角色追一把被风吹跑的伞。",
+        "provenance": "user",
+        "source": "chase-01"
+      },
+      {
+        "text": "用玩具车拍迷你城市追逐，保持行进方向。",
+        "provenance": "user",
+        "source": "chase-02"
+      },
+      {
+        "text": "角色追同伴穿过玻璃连廊，在转角失去视线。",
+        "provenance": "user",
+        "source": "chase-03"
+      },
+      {
+        "text": "封闭片场两辆遥控车经过夜景缩微布景，留下一次静止收尾。",
+        "provenance": "user",
+        "source": "chase-04"
+      },
+      {
+        "text": "从生成的青色茶杯首帧开始，固定镜头中看茶杯蒸汽消散。",
+        "provenance": "user",
+        "source": "frame-01"
+      },
+      {
+        "text": "从合成蓝灯首帧开始，光斑缓慢扩散。",
+        "provenance": "user",
+        "source": "frame-02"
+      },
+      {
+        "text": "从蓝色合成灯标向暖橙灯标过渡，用首尾两张图。",
+        "provenance": "user",
+        "source": "frame-03"
+      },
+      {
+        "text": "从暖橙首帧退到蓝色尾帧，构图锚点固定。",
+        "provenance": "user",
+        "source": "frame-04"
+      },
+      {
+        "text": "用两张不同角色标识图和空间背景图，三张只做参考。",
+        "provenance": "user",
+        "source": "reference-01"
+      },
+      {
+        "text": "蓝橙两人并排，参考图按橙后蓝的 ID 顺序确认绑定。",
+        "provenance": "user",
+        "source": "reference-02"
+      },
+      {
+        "text": "方格场景保持透视，角色颜色和参考图一致。",
+        "provenance": "user",
+        "source": "reference-03"
+      },
+      {
+        "text": "颜色保持，带三角标志道具在镜头里完成交接。",
+        "provenance": "user",
+        "source": "reference-04"
+      },
+      {
+        "text": "两镜头表现走廊里的人听见声响，再回头。",
+        "provenance": "user",
+        "source": "continuity-01"
+      },
+      {
+        "text": "两镜头保持纸条从左到右转移的过程。",
+        "provenance": "user",
+        "source": "continuity-02"
+      },
+      {
+        "text": "三个段落连续，按锁扣、开窗、照进第一束光安排。",
+        "provenance": "user",
+        "source": "continuity-03"
+      }
+    ],
+    "locked_dialogue": [
+      {
+        "id": "drama-01",
+        "text": "我给你留了位置。",
+        "language": "Chinese"
+      },
+      {
+        "id": "drama-05",
+        "text": "再见。",
+        "language": "Chinese"
+      }
+    ]
+  },
+  "assets": [
+    {
+      "id": "blue",
+      "path": "blue.png",
+      "sha256": "0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Small blue circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Small blue circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "amber",
+      "path": "amber.png",
+      "sha256": "4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Larger amber circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Larger amber circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "grid",
+      "path": "grid.png",
+      "sha256": "a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e",
+      "category": "Scene",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Muted teal rectangular grid on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Muted teal rectangular grid on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "badge",
+      "path": "badge.png",
+      "sha256": "ab888dfbe5f97b43906270f8468a8610897aa71c85c52fb31136f60d077cf677",
+      "category": "Prop",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Purple triangular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Purple triangular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "raincup",
+      "path": "raincup.png",
+      "sha256": "f5f50fa22f2509df9f132700242e27961fa114abb6e3d047c2fced9b3cb9432b",
+      "category": "First Frame",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Matte teal cup with right-side handle, steam, oak sill and rain-streaked gray-blue window.",
+          "provenance": "observed",
+          "source": "Codex ImageGen"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Matte teal cup with right-side handle, steam, oak sill and rain-streaked gray-blue window."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    },
+    {
+      "id": "Blue",
+      "name": "Blue Avatar",
+      "description": "a character with a blue circular identity marker",
+      "cover": "blue"
+    },
+    {
+      "id": "Amber",
+      "name": "Amber Avatar",
+      "description": "a character with an amber circular identity marker",
+      "cover": "amber"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "Grid",
+      "name": "Grid Hall",
+      "description": "a room with muted teal floor markings",
+      "cover": "grid"
+    }
+  ],
+  "props": [
+    {
+      "id": "Badge",
+      "name": "Triangle Badge",
+      "description": "a prop with a purple triangle symbol",
+      "cover": "badge"
+    }
+  ],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-01",
+      "name": "drama-01 候车的承诺",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+      "dialogue": [
+        {
+          "shot": "s1",
+          "speaker": "Actor",
+          "language": "Chinese",
+          "text": "我给你留了位置。",
+          "start_ms": 3000,
+          "end_ms": 4900,
+          "intent_line": "drama-01"
+        }
+      ],
+      "soundscape": "Rain under the shelter, a cloth scrape.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+          "before_state": "Seat blocked by the bag",
+          "after_state": "Seat offered, eye contact restored",
+          "camera": "Two-shot at seated eye level; hold through the pause."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+          "before_state": "Seat blocked by the bag",
+          "after_state": "Seat offered, eye contact restored"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Two-shot at seated eye level; hold through the pause. A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes. At 00:03.000, Actor (S1) says, <d>[Chinese] 我给你留了位置。</d>\n\noverall_soundscape: Rain under the shelter, a cloth scrape.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "drama-02",
+      "name": "drama-02 茶凉之前",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+      "dialogue": [],
+      "soundscape": "Ceramic slides across wood.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+          "before_state": "Hands withdrawn",
+          "after_state": "Cup accepted, shoulders loosened",
+          "camera": "Static waist-up two-shot with the cup in the center."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+          "before_state": "Hands withdrawn",
+          "after_state": "Cup accepted, shoulders loosened"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Static waist-up two-shot with the cup in the center. Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.\n\noverall_soundscape: Ceramic slides across wood.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "drama-03",
+      "name": "drama-03 门边迟疑",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+      "dialogue": [],
+      "soundscape": "Two knocks and a soft hinge.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+          "before_state": "Visitor braced in darkness",
+          "after_state": "Visitor illuminated and relieved",
+          "camera": "Shoulder-height close-up, the door edge in foreground."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+          "before_state": "Visitor braced in darkness",
+          "after_state": "Visitor illuminated and relieved"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-height close-up, the door edge in foreground. A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.\n\noverall_soundscape: Two knocks and a soft hinge.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "drama-04",
+      "name": "drama-04 信封归还",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+      "dialogue": [],
+      "soundscape": "Paper creases and bench fabric shifts.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+          "before_state": "Envelope withheld",
+          "after_state": "Envelope returned; seat open",
+          "camera": "Over-the-shoulder medium shot keeping the envelope visible."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.",
+          "before_state": "Envelope withheld",
+          "after_state": "Envelope returned; seat open"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Over-the-shoulder medium shot keeping the envelope visible. One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.\n\noverall_soundscape: Paper creases and bench fabric shifts.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "drama-05",
+      "name": "drama-05 道别",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+      "dialogue": [
+        {
+          "shot": "s1",
+          "speaker": "Actor",
+          "language": "Chinese",
+          "text": "再见。",
+          "start_ms": 3000,
+          "end_ms": 4900,
+          "intent_line": "drama-05"
+        }
+      ],
+      "soundscape": "Low platform hum and a breath.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+          "before_state": "Passenger looks away",
+          "after_state": "Passenger acknowledges the farewell",
+          "camera": "Close profile through the glass; hold on the reflection."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye.",
+          "before_state": "Passenger looks away",
+          "after_state": "Passenger acknowledges the farewell"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Close profile through the glass; hold on the reflection. A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye. At 00:03.000, Actor (S1) says, <d>[Chinese] 再见。</d>\n\noverall_soundscape: Low platform hum and a breath.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "stage-01",
+      "name": "stage-01 软剑彩排",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+      "dialogue": [],
+      "soundscape": "Fabric swishes and a heel tap.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+          "before_state": "Performers poised under separate lights",
+          "after_state": "Both performers bow",
+          "camera": "Wide proscenium framing; slight dolly during the ribbon sweep."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+          "before_state": "Performers poised under separate lights",
+          "after_state": "Both performers bow"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide proscenium framing; slight dolly during the ribbon sweep. Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.\n\noverall_soundscape: Fabric swishes and a heel tap.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "stage-02",
+      "name": "stage-02 竹影对舞",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two dancers pass behind alternating strips of bamboo shadow, trailing loose ribbons. The ribbons fall as they come to rest.",
+      "dialogue": [],
+      "soundscape": "Canvas leaves rustle over a soft drum hit.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two dancers pass behind alternating strips of bamboo shadow, trailing loose ribbons. The ribbons fall as they come to rest.",
+          "before_state": "Dancers enter opposite shadows",
+          "after_state": "Both stop with ribbons lowered",
+          "camera": "Wide parallel track at walking speed."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two dancers pass behind alternating strips of bamboo shadow, trailing loose ribbons. The ribbons fall as they come to rest.",
+          "before_state": "Dancers enter opposite shadows",
+          "after_state": "Both stop with ribbons lowered"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide parallel track at walking speed. Two dancers pass behind alternating strips of bamboo shadow, trailing loose ribbons. The ribbons fall as they come to rest.\n\noverall_soundscape: Canvas leaves rustle over a soft drum hit.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "stage-03",
+      "name": "stage-03 木偶擂台",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+      "dialogue": [],
+      "soundscape": "Wooden clack and audience murmur.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+          "before_state": "Puppets separated above the stage",
+          "after_state": "Puppets separated in silhouette",
+          "camera": "Low miniature-stage medium shot; hold the floor line."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+          "before_state": "Puppets separated above the stage",
+          "after_state": "Puppets separated in silhouette"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Low miniature-stage medium shot; hold the floor line. Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.\n\noverall_soundscape: Wooden clack and audience murmur.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "stage-04",
+      "name": "stage-04 影子合练",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two shadows cross a grid of light, expand as the performers pass the lamps, and settle into mirror poses.",
+      "dialogue": [],
+      "soundscape": "Soles brush the floor in alternating beats.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two shadows cross a grid of light, expand as the performers pass the lamps, and settle into mirror poses.",
+          "before_state": "Shadows distinct at opposite edges",
+          "after_state": "Shadows rest in mirror poses",
+          "camera": "Locked view of the floor from balcony height."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two shadows cross a grid of light, expand as the performers pass the lamps, and settle into mirror poses.",
+          "before_state": "Shadows distinct at opposite edges",
+          "after_state": "Shadows rest in mirror poses"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked view of the floor from balcony height. Two shadows cross a grid of light, expand as the performers pass the lamps, and settle into mirror poses.\n\noverall_soundscape: Soles brush the floor in alternating beats.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "stage-05",
+      "name": "stage-05 盾牌道具谢幕",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+      "dialogue": [],
+      "soundscape": "Confetti patters against foam.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+          "before_state": "Props held at waist height",
+          "after_state": "Props lowered at the curtain line",
+          "camera": "Three-quarter wide shot with a gentle pullback."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+          "before_state": "Props held at waist height",
+          "after_state": "Props lowered at the curtain line"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Three-quarter wide shot with a gentle pullback. Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.\n\noverall_soundscape: Confetti patters against foam.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "magic-01",
+      "name": "magic-01 霜环与星痕",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "The teal caster sends concentric frost rings across the platform. Amber zigzag sparks meet their rim; both dissolve into drifting motes.",
+      "dialogue": [],
+      "soundscape": "A glassy swell and soft crackles.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "The teal caster sends concentric frost rings across the platform. Amber zigzag sparks meet their rim; both dissolve into drifting motes.",
+          "before_state": "Two distinct auras gather",
+          "after_state": "Both auras dim to motes",
+          "camera": "Wide side view keeping both sources visible."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "The teal caster sends concentric frost rings across the platform. Amber zigzag sparks meet their rim; both dissolve into drifting motes.",
+          "before_state": "Two distinct auras gather",
+          "after_state": "Both auras dim to motes"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide side view keeping both sources visible. The teal caster sends concentric frost rings across the platform. Amber zigzag sparks meet their rim; both dissolve into drifting motes.\n\noverall_soundscape: A glassy swell and soft crackles.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "magic-02",
+      "name": "magic-02 月门的回声",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+      "dialogue": [],
+      "soundscape": "Low chime, brief buzz, then air tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+          "before_state": "Arch dark and open",
+          "after_state": "Arch quiet after shield collapse",
+          "camera": "Centered medium-wide; deliberate slow push."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+          "before_state": "Arch dark and open",
+          "after_state": "Arch quiet after shield collapse"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Centered medium-wide; deliberate slow push. Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.\n\noverall_soundscape: Low chime, brief buzz, then air tone.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "magic-03",
+      "name": "magic-03 浮岛斗法",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+      "dialogue": [],
+      "soundscape": "Air whistles and resolves into the wind.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+          "before_state": "Helix and lattice separated",
+          "after_state": "Both spells fade along distinct paths",
+          "camera": "Very wide lateral orbit of modest amplitude."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+          "before_state": "Helix and lattice separated",
+          "after_state": "Both spells fade along distinct paths"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Very wide lateral orbit of modest amplitude. An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.\n\noverall_soundscape: Air whistles and resolves into the wind.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "magic-04",
+      "name": "magic-04 镜面裂光",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+      "dialogue": [],
+      "soundscape": "Droplets ping against the shield.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+          "before_state": "Door dark behind raised shapes",
+          "after_state": "Door lit, hexagons retracted",
+          "camera": "Wide frontal frame with a low camera height."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.",
+          "before_state": "Door dark behind raised shapes",
+          "after_state": "Door lit, hexagons retracted"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide frontal frame with a low camera height. A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.\n\noverall_soundscape: Droplets ping against the shield.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "magic-05",
+      "name": "magic-05 纸鸟过桥",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+      "dialogue": [],
+      "soundscape": "Paper flutter and water dripping.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+          "before_state": "Paper crane at bridge entrance",
+          "after_state": "Paper crane exits as reflections fade",
+          "camera": "Tracking side view, then settle without a cut."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+          "before_state": "Paper crane at bridge entrance",
+          "after_state": "Paper crane exits as reflections fade"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Tracking side view, then settle without a cut. A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.\n\noverall_soundscape: Paper flutter and water dripping.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "chase-01",
+      "name": "chase-01 站台追伞",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A gust pushes a closed umbrella along the empty platform. A traveller follows its movement, then smiles when it catches beside a bench.",
+      "dialogue": [],
+      "soundscape": "Gust, rattling handle, quick footsteps.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A gust pushes a closed umbrella along the empty platform. A traveller follows its movement, then smiles when it catches beside a bench.",
+          "before_state": "Umbrella slips from the hand",
+          "after_state": "Umbrella stopped beside the bench",
+          "camera": "Side-following medium wide; keep movement screen right."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A gust pushes a closed umbrella along the empty platform. A traveller follows its movement, then smiles when it catches beside a bench.",
+          "before_state": "Umbrella slips from the hand",
+          "after_state": "Umbrella stopped beside the bench"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Side-following medium wide; keep movement screen right. A gust pushes a closed umbrella along the empty platform. A traveller follows its movement, then smiles when it catches beside a bench.\n\noverall_soundscape: Gust, rattling handle, quick footsteps.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "chase-02",
+      "name": "chase-02 夜景模型车",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+      "dialogue": [],
+      "soundscape": "Toy wheels whir and tiny motor hum.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+          "before_state": "Two miniature cars enter frame left",
+          "after_state": "Both exit frame right",
+          "camera": "Table-height tracking wide shot."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+          "before_state": "Two miniature cars enter frame left",
+          "after_state": "Both exit frame right"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Table-height tracking wide shot. A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.\n\noverall_soundscape: Toy wheels whir and tiny motor hum.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "chase-03",
+      "name": "chase-03 玻璃连廊",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+      "dialogue": [],
+      "soundscape": "Echoing footsteps turn to soft room tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+          "before_state": "Red coat visible at a distance",
+          "after_state": "Only the traveller's reflection visible",
+          "camera": "Shoulder-level follow with the corner at frame right."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+          "before_state": "Red coat visible at a distance",
+          "after_state": "Only the traveller's reflection visible"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-level follow with the corner at frame right. A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.\n\noverall_soundscape: Echoing footsteps turn to soft room tone.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "chase-04",
+      "name": "chase-04 双车穿景",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two remotely operated scale models glide past a painted skyline and stop beneath a marquee; their reflections settle on the wet tabletop.",
+      "dialogue": [],
+      "soundscape": "Small wheels buzz, then fall quiet.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two remotely operated scale models glide past a painted skyline and stop beneath a marquee; their reflections settle on the wet tabletop.",
+          "before_state": "Both scale models moving right",
+          "after_state": "Both models stopped beneath marquee",
+          "camera": "Wide locked shot with miniature reflections in foreground."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two remotely operated scale models glide past a painted skyline and stop beneath a marquee; their reflections settle on the wet tabletop.",
+          "before_state": "Both scale models moving right",
+          "after_state": "Both models stopped beneath marquee"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide locked shot with miniature reflections in foreground. Two remotely operated scale models glide past a painted skyline and stop beneath a marquee; their reflections settle on the wet tabletop.\n\noverall_soundscape: Small wheels buzz, then fall quiet.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "frame-01",
+      "name": "frame-01 雨窗茶杯",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "I2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+      "dialogue": [],
+      "soundscape": "Fine rain taps against the window.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+          "before_state": "Cup fixed with visible steam",
+          "after_state": "Cup fixed as the steam thins",
+          "camera": "Locked medium close shot, cool window light above warm oak."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+          "before_state": "Cup fixed with visible steam",
+          "after_state": "Cup fixed as the steam thins"
+        }
+      ],
+      "first_frame": "raincup",
+      "reference_mapping": {
+        "raincup": "<Picture 1>"
+      },
+      "final_prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked medium close shot, cool window light above warm oak. Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.\n\noverall_soundscape: Fine rain taps against the window.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "frame-02",
+      "name": "frame-02 蓝灯亮起",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "I2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+      "dialogue": [],
+      "soundscape": "A low electrical hum.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+          "before_state": "Small blue circle centered",
+          "after_state": "Broader blue circle centered",
+          "camera": "Locked front-facing shot; no camera motion."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+          "before_state": "Small blue circle centered",
+          "after_state": "Broader blue circle centered"
+        }
+      ],
+      "first_frame": "blue",
+      "reference_mapping": {
+        "blue": "<Picture 1>"
+      },
+      "final_prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked front-facing shot; no camera motion. The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.\n\noverall_soundscape: A low electrical hum.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "frame-03",
+      "name": "frame-03 灯标过渡",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "FL2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.",
+      "dialogue": [],
+      "soundscape": "A tone rises gently and settles.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.",
+          "before_state": "Small centered blue circle",
+          "after_state": "Larger centered amber circle",
+          "camera": "Continuous frame with centered circles and no cut."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.",
+          "before_state": "Small centered blue circle",
+          "after_state": "Larger centered amber circle"
+        }
+      ],
+      "first_frame": "blue",
+      "last_frame": "amber",
+      "reference_mapping": {
+        "blue": "<Picture 1>",
+        "amber": "<Picture 2>"
+      },
+      "final_prompt": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Continuous frame with centered circles and no cut. The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.\n\noverall_soundscape: A tone rises gently and settles.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "frame-04",
+      "name": "frame-04 收光到蓝",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "FL2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "The amber disc contracts slowly as the color cools. It reaches the small blue circle centered against the unchanged background.",
+      "dialogue": [],
+      "soundscape": "An airy tone fades to silence.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "The amber disc contracts slowly as the color cools. It reaches the small blue circle centered against the unchanged background.",
+          "before_state": "Larger centered amber circle",
+          "after_state": "Small centered blue circle",
+          "camera": "Fixed shot at the same scale until the last frame."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "The amber disc contracts slowly as the color cools. It reaches the small blue circle centered against the unchanged background.",
+          "before_state": "Larger centered amber circle",
+          "after_state": "Small centered blue circle"
+        }
+      ],
+      "first_frame": "amber",
+      "last_frame": "blue",
+      "reference_mapping": {
+        "amber": "<Picture 1>",
+        "blue": "<Picture 2>"
+      },
+      "final_prompt": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Fixed shot at the same scale until the last frame. The amber disc contracts slowly as the color cools. It reaches the small blue circle centered against the unchanged background.\n\noverall_soundscape: An airy tone fades to silence.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "reference-01",
+      "name": "reference-01 人物与光标",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+      "dialogue": [],
+      "soundscape": "A soft electronic double pulse.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+          "before_state": "Two avatars on opposite sides",
+          "after_state": "Two avatars meet on the centerline",
+          "camera": "Wide fixed two-shot with symmetrical spacing."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+          "before_state": "Two avatars on opposite sides",
+          "after_state": "Two avatars meet on the centerline",
+          "target": "Amber",
+          "reference_binding": [
+            "blue",
+            "amber",
+            "grid"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber",
+        "Grid"
+      ],
+      "references": [
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "grid",
+          "definition": "Muted teal rectangular grid on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "blue": "<Picture 1>",
+        "amber": "<Picture 2>",
+        "grid": "<Picture 3>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 1>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 2>.\n<Picture 1> is Small blue circular marker on a dark field.\n<Picture 2> is Larger amber circular marker on a dark field.\n<Picture 3> is Muted teal rectangular grid on a dark field.\n\nsummary:\n[reference generation] <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Wide fixed two-shot with symmetrical spacing. <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\noverall_soundscape:\nA soft electronic double pulse.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "reference-02",
+      "name": "reference-02 身份互换误差",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+      "dialogue": [],
+      "soundscape": "A single light footfall and room tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+          "before_state": "Blue seated, Amber entering",
+          "after_state": "Blue seated, Amber stopped at right",
+          "camera": "Gently track from left to right with both in frame."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+          "before_state": "Blue seated, Amber entering",
+          "after_state": "Blue seated, Amber stopped at right",
+          "target": "Amber",
+          "reference_binding": [
+            "amber",
+            "blue"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber"
+      ],
+      "references": [
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "amber": "<Picture 1>",
+        "blue": "<Picture 2>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 1>.\n<Picture 1> is Larger amber circular marker on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Gently track from left to right with both in frame. <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\noverall_soundscape:\nA single light footfall and room tone.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "reference-03",
+      "name": "reference-03 空间保持",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+      "dialogue": [],
+      "soundscape": "Quiet footfalls on an even floor.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+          "before_state": "Blue left and Amber distant",
+          "after_state": "Blue at first mark, Amber remains distant",
+          "camera": "High medium-wide, floor marks visible."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+          "before_state": "Blue left and Amber distant",
+          "after_state": "Blue at first mark, Amber remains distant",
+          "target": "Amber",
+          "reference_binding": [
+            "grid",
+            "blue",
+            "amber"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber",
+        "Grid"
+      ],
+      "references": [
+        {
+          "asset": "grid",
+          "definition": "Muted teal rectangular grid on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "grid": "<Picture 1>",
+        "blue": "<Picture 2>",
+        "amber": "<Picture 3>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Picture 1> is Muted teal rectangular grid on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] High medium-wide, floor marks visible. <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\noverall_soundscape:\nQuiet footfalls on an even floor.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "reference-04",
+      "name": "reference-04 道具交接",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Blue}} offers {{subject:Badge}} to {{subject:Amber}}. The colored triangle stays visible as Amber receives it.",
+      "dialogue": [],
+      "soundscape": "A soft click and fabric rustle.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Blue}} offers {{subject:Badge}} to {{subject:Amber}}. The colored triangle stays visible as Amber receives it.",
+          "before_state": "Blue holds the triangle",
+          "after_state": "Amber holds the triangle",
+          "camera": "Waist-high medium two-shot, object in foreground center."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Blue}} offers {{subject:Badge}} to {{subject:Amber}}. The colored triangle stays visible as Amber receives it.",
+          "before_state": "Blue holds the triangle",
+          "after_state": "Amber holds the triangle",
+          "target": "Amber",
+          "reference_binding": [
+            "badge",
+            "blue",
+            "amber"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber",
+        "Badge"
+      ],
+      "references": [
+        {
+          "asset": "badge",
+          "definition": "Purple triangular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "badge": "<Picture 1>",
+        "blue": "<Picture 2>",
+        "amber": "<Picture 3>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Subject 3> is a prop with a purple triangle symbol, drawing appearance from <Picture 1>.\n<Picture 1> is Purple triangular marker on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> offers <Subject 3> to <Subject 2>. The colored triangle stays visible as Amber receives it.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Waist-high medium two-shot, object in foreground center. <Subject 1> offers <Subject 3> to <Subject 2>. The colored triangle stays visible as Amber receives it.\n\noverall_soundscape:\nA soft click and fabric rustle.\n\nnon_diegetic_music:\nN/A"
+    },
+    {
+      "id": "continuity-01",
+      "name": "continuity-01 走廊回望",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A traveller stops beside the bright door, looking down the hall.",
+      "dialogue": [],
+      "soundscape": "Footsteps stop; an off-screen creak.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "A traveller stops beside the bright door, looking down the hall.",
+          "before_state": "Traveller walking toward door",
+          "after_state": "Traveller stopped beside bright door",
+          "camera": "Long eye-level shot down the hallway."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "description": "Cut to a close profile. The traveller turns their eyes back toward the bright door.",
+          "before_state": "Traveller stopped beside bright door",
+          "after_state": "Traveller looks back toward the door",
+          "camera": "Cut to the matching closer angle."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "A traveller stops beside the bright door, looking down the hall.",
+          "before_state": "Traveller walking toward door",
+          "after_state": "Traveller stopped beside bright door"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "Cut to a close profile. The traveller turns their eyes back toward the bright door.",
+          "before_state": "Traveller stopped beside bright door",
+          "after_state": "Traveller looks back toward the door",
+          "cause": "e1"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Long eye-level shot down the hallway. A traveller stops beside the bright door, looking down the hall.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. Cut to a close profile. The traveller turns their eyes back toward the bright door.\n\noverall_soundscape: Footsteps stop; an off-screen creak.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "continuity-02",
+      "name": "continuity-02 纸条接力",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "One actor moves a folded note halfway across the table.",
+      "dialogue": [],
+      "soundscape": "Paper brushes wood.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "One actor moves a folded note halfway across the table.",
+          "before_state": "Left actor holds folded note",
+          "after_state": "Folded note halfway across table",
+          "camera": "Overhead close shot of the stationary table."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "description": "The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.",
+          "before_state": "Folded note halfway across table",
+          "after_state": "Right actor holds folded note",
+          "camera": "Cut to the matching closer angle."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "One actor moves a folded note halfway across the table.",
+          "before_state": "Left actor holds folded note",
+          "after_state": "Folded note halfway across table"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.",
+          "before_state": "Folded note halfway across table",
+          "after_state": "Right actor holds folded note",
+          "cause": "e1"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Overhead close shot of the stationary table. One actor moves a folded note halfway across the table.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.\n\noverall_soundscape: Paper brushes wood.\n\nnon_diegetic_music: N/A"
+    },
+    {
+      "id": "continuity-03",
+      "name": "continuity-03 晨窗开合",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A person approaches a closed morning window and lifts its latch.",
+      "dialogue": [],
+      "soundscape": "A latch clicks and faint outside air enters.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "A person approaches a closed morning window and lifts its latch.",
+          "before_state": "Window closed and latched",
+          "after_state": "Window closed with latch lifted",
+          "camera": "Medium side shot holding the hand and latch."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 6000,
+          "description": "The window swings open.",
+          "before_state": "Window closed with latch lifted",
+          "after_state": "Window open at dawn.",
+          "camera": "Cut to the matching closer angle."
+        },
+        {
+          "id": "s3",
+          "start_ms": 6000,
+          "end_ms": 8000,
+          "description": "A pale strip of dawn light reaches the floor.",
+          "before_state": "Window open at dawn.",
+          "after_state": "Window open and light on the floor",
+          "camera": "Floor-height view following the light."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "A person approaches a closed morning window and lifts its latch.",
+          "before_state": "Window closed and latched",
+          "after_state": "Window closed with latch lifted"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 6000,
+          "actor": "Actor",
+          "action": "The window swings open.",
+          "before_state": "Window closed with latch lifted",
+          "after_state": "Window open at dawn.",
+          "cause": "e1"
+        },
+        {
+          "id": "e3",
+          "shot": "s3",
+          "start_ms": 6000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "A pale strip of dawn light reaches the floor.",
+          "before_state": "Window open at dawn.",
+          "after_state": "Window open and light on the floor",
+          "cause": "e2"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Medium side shot holding the hand and latch. A person approaches a closed morning window and lifts its latch.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The window swings open.\n[Shot 3] At 00:06.000, Floor-height view following the light. A pale strip of dawn light reaches the floor.\n\noverall_soundscape: A latch clicks and faint outside air enters.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

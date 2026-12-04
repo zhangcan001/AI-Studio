@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "continuity-01",
+      "name": "continuity-01 走廊回望",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Long eye-level shot down the hallway. A traveller stops beside the bright door, looking down the hall.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. Cut to a close profile. The traveller turns their eyes back toward the bright door.\n\noverall_soundscape: Footsteps stop; an off-screen creak.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 8,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

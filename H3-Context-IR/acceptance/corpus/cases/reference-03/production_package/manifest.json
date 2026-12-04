@@ -1,0 +1,65 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "reference": {
+      "workflowVersionId": "wfv_639bb8e6-cf8d-483e-b76e-0da0cd3748da",
+      "recipeId": "rcp_0da9737e-d73a-48ef-9ded-ac536a3d82d1"
+    }
+  },
+  "characters": [
+    {
+      "name": "Blue Avatar",
+      "kind": "character",
+      "description": "a character with a blue circular identity marker",
+      "images": [
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+      ],
+      "cover": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+    },
+    {
+      "name": "Amber Avatar",
+      "kind": "character",
+      "description": "a character with an amber circular identity marker",
+      "images": [
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+      ],
+      "cover": "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+    },
+    {
+      "name": "Grid Hall",
+      "kind": "scene",
+      "description": "a room with muted teal floor markings",
+      "images": [
+        "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png"
+      ],
+      "cover": "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png"
+    }
+  ],
+  "shots": [
+    {
+      "id": "reference-03",
+      "name": "reference-03 空间保持",
+      "mode": "reference",
+      "prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Picture 1> is Muted teal rectangular grid on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] High medium-wide, floor marks visible. <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\noverall_soundscape:\nQuiet footfalls on an even floor.\n\nnon_diegetic_music:\nN/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "references": [
+        "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png",
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+      ],
+      "characters": [
+        "Blue Avatar",
+        "Amber Avatar",
+        "Grid Hall"
+      ]
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

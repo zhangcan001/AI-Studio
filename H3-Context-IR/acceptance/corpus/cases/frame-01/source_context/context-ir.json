@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "从生成的青色茶杯首帧开始，固定镜头中看茶杯蒸汽消散。",
+    "claims": [
+      {
+        "text": "从生成的青色茶杯首帧开始，固定镜头中看茶杯蒸汽消散。",
+        "provenance": "user",
+        "source": "frame-01"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "raincup",
+      "path": "raincup.png",
+      "sha256": "f5f50fa22f2509df9f132700242e27961fa114abb6e3d047c2fced9b3cb9432b",
+      "category": "First Frame",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Matte teal cup with right-side handle, steam, oak sill and rain-streaked gray-blue window.",
+          "provenance": "observed",
+          "source": "Codex ImageGen"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Matte teal cup with right-side handle, steam, oak sill and rain-streaked gray-blue window."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "frame-01",
+      "name": "frame-01 雨窗茶杯",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "I2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+      "dialogue": [],
+      "soundscape": "Fine rain taps against the window.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+          "before_state": "Cup fixed with visible steam",
+          "after_state": "Cup fixed as the steam thins",
+          "camera": "Locked medium close shot, cool window light above warm oak."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.",
+          "before_state": "Cup fixed with visible steam",
+          "after_state": "Cup fixed as the steam thins"
+        }
+      ],
+      "first_frame": "raincup",
+      "reference_mapping": {
+        "raincup": "<Picture 1>"
+      },
+      "final_prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked medium close shot, cool window light above warm oak. Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.\n\noverall_soundscape: Fine rain taps against the window.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

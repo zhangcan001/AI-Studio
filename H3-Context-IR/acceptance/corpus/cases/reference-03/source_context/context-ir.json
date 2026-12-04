@@ -1,0 +1,200 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "方格场景保持透视，角色颜色和参考图一致。",
+    "claims": [
+      {
+        "text": "方格场景保持透视，角色颜色和参考图一致。",
+        "provenance": "user",
+        "source": "reference-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "blue",
+      "path": "blue.png",
+      "sha256": "0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Small blue circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Small blue circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "amber",
+      "path": "amber.png",
+      "sha256": "4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Larger amber circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Larger amber circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "grid",
+      "path": "grid.png",
+      "sha256": "a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e",
+      "category": "Scene",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Muted teal rectangular grid on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Muted teal rectangular grid on a dark field."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    },
+    {
+      "id": "Blue",
+      "name": "Blue Avatar",
+      "description": "a character with a blue circular identity marker",
+      "cover": "blue"
+    },
+    {
+      "id": "Amber",
+      "name": "Amber Avatar",
+      "description": "a character with an amber circular identity marker",
+      "cover": "amber"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "Grid",
+      "name": "Grid Hall",
+      "description": "a room with muted teal floor markings",
+      "cover": "grid"
+    }
+  ],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "reference-03",
+      "name": "reference-03 空间保持",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+      "dialogue": [],
+      "soundscape": "Quiet footfalls on an even floor.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+          "before_state": "Blue left and Amber distant",
+          "after_state": "Blue at first mark, Amber remains distant",
+          "camera": "High medium-wide, floor marks visible."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Blue}} crosses the location in {{asset:grid}}, stopping at the first floor marking. {{subject:Amber}} stays beyond the last mark.",
+          "before_state": "Blue left and Amber distant",
+          "after_state": "Blue at first mark, Amber remains distant",
+          "target": "Amber",
+          "reference_binding": [
+            "grid",
+            "blue",
+            "amber"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber",
+        "Grid"
+      ],
+      "references": [
+        {
+          "asset": "grid",
+          "definition": "Muted teal rectangular grid on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "grid": "<Picture 1>",
+        "blue": "<Picture 2>",
+        "amber": "<Picture 3>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Picture 1> is Muted teal rectangular grid on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] High medium-wide, floor marks visible. <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\noverall_soundscape:\nQuiet footfalls on an even floor.\n\nnon_diegetic_music:\nN/A"
+    }
+  ]
+}

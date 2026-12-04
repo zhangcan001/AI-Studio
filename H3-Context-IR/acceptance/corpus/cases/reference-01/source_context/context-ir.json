@@ -1,0 +1,200 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "用两张不同角色标识图和空间背景图，三张只做参考。",
+    "claims": [
+      {
+        "text": "用两张不同角色标识图和空间背景图，三张只做参考。",
+        "provenance": "user",
+        "source": "reference-01"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "blue",
+      "path": "blue.png",
+      "sha256": "0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Small blue circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Small blue circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "amber",
+      "path": "amber.png",
+      "sha256": "4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Larger amber circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Larger amber circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "grid",
+      "path": "grid.png",
+      "sha256": "a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e",
+      "category": "Scene",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Muted teal rectangular grid on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Muted teal rectangular grid on a dark field."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    },
+    {
+      "id": "Blue",
+      "name": "Blue Avatar",
+      "description": "a character with a blue circular identity marker",
+      "cover": "blue"
+    },
+    {
+      "id": "Amber",
+      "name": "Amber Avatar",
+      "description": "a character with an amber circular identity marker",
+      "cover": "amber"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "Grid",
+      "name": "Grid Hall",
+      "description": "a room with muted teal floor markings",
+      "cover": "grid"
+    }
+  ],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "reference-01",
+      "name": "reference-01 人物与光标",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+      "dialogue": [],
+      "soundscape": "A soft electronic double pulse.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+          "before_state": "Two avatars on opposite sides",
+          "after_state": "Two avatars meet on the centerline",
+          "camera": "Wide fixed two-shot with symmetrical spacing."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Blue}} waits on the left as {{subject:Amber}} crosses in from the right. Use the centerline from {{asset:grid}} to keep their spacing clear.",
+          "before_state": "Two avatars on opposite sides",
+          "after_state": "Two avatars meet on the centerline",
+          "target": "Amber",
+          "reference_binding": [
+            "blue",
+            "amber",
+            "grid"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber",
+        "Grid"
+      ],
+      "references": [
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "grid",
+          "definition": "Muted teal rectangular grid on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "blue": "<Picture 1>",
+        "amber": "<Picture 2>",
+        "grid": "<Picture 3>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 1>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 2>.\n<Picture 1> is Small blue circular marker on a dark field.\n<Picture 2> is Larger amber circular marker on a dark field.\n<Picture 3> is Muted teal rectangular grid on a dark field.\n\nsummary:\n[reference generation] <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Wide fixed two-shot with symmetrical spacing. <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\noverall_soundscape:\nA soft electronic double pulse.\n\nnon_diegetic_music:\nN/A"
+    }
+  ]
+}

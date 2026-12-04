@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "drama-01",
+      "name": "drama-01 候车的承诺",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Two-shot at seated eye level; hold through the pause. A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes. At 00:03.000, Actor (S1) says, <d>[Chinese] 我给你留了位置。</d>\n\noverall_soundscape: Rain under the shelter, a cloth scrape.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

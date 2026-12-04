@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "drama-05",
+      "name": "drama-05 道别",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Close profile through the glass; hold on the reflection. A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye. At 00:03.000, Actor (S1) says, <d>[Chinese] 再见。</d>\n\noverall_soundscape: Low platform hum and a breath.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

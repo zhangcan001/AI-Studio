@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "两镜头表现走廊里的人听见声响，再回头。",
+    "claims": [
+      {
+        "text": "两镜头表现走廊里的人听见声响，再回头。",
+        "provenance": "user",
+        "source": "continuity-01"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "continuity-01",
+      "name": "continuity-01 走廊回望",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A traveller stops beside the bright door, looking down the hall.",
+      "dialogue": [],
+      "soundscape": "Footsteps stop; an off-screen creak.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "A traveller stops beside the bright door, looking down the hall.",
+          "before_state": "Traveller walking toward door",
+          "after_state": "Traveller stopped beside bright door",
+          "camera": "Long eye-level shot down the hallway."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "description": "Cut to a close profile. The traveller turns their eyes back toward the bright door.",
+          "before_state": "Traveller stopped beside bright door",
+          "after_state": "Traveller looks back toward the door",
+          "camera": "Cut to the matching closer angle."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "A traveller stops beside the bright door, looking down the hall.",
+          "before_state": "Traveller walking toward door",
+          "after_state": "Traveller stopped beside bright door"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "Cut to a close profile. The traveller turns their eyes back toward the bright door.",
+          "before_state": "Traveller stopped beside bright door",
+          "after_state": "Traveller looks back toward the door",
+          "cause": "e1"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Long eye-level shot down the hallway. A traveller stops beside the bright door, looking down the hall.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. Cut to a close profile. The traveller turns their eyes back toward the bright door.\n\noverall_soundscape: Footsteps stop; an off-screen creak.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "firstLast": {
+      "workflowVersionId": "wfv_b920982e-b98b-4761-872a-414fcde351f3",
+      "recipeId": "rcp_9d4d936e-9b95-4a98-a4a9-70ad85917fb4"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "frame-03",
+      "name": "frame-03 灯标过渡",
+      "mode": "firstLast",
+      "prompt": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Continuous frame with centered circles and no cut. The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.\n\noverall_soundscape: A tone rises gently and settles.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+      "lastFrame": "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

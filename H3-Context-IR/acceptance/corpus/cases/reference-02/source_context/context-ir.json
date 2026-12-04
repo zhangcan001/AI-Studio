@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "蓝橙两人并排，参考图按橙后蓝的 ID 顺序确认绑定。",
+    "claims": [
+      {
+        "text": "蓝橙两人并排，参考图按橙后蓝的 ID 顺序确认绑定。",
+        "provenance": "user",
+        "source": "reference-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "blue",
+      "path": "blue.png",
+      "sha256": "0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Small blue circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Small blue circular marker on a dark field."
+      ],
+      "allow_changes": []
+    },
+    {
+      "id": "amber",
+      "path": "amber.png",
+      "sha256": "4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Larger amber circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Larger amber circular marker on a dark field."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    },
+    {
+      "id": "Blue",
+      "name": "Blue Avatar",
+      "description": "a character with a blue circular identity marker",
+      "cover": "blue"
+    },
+    {
+      "id": "Amber",
+      "name": "Amber Avatar",
+      "description": "a character with an amber circular identity marker",
+      "cover": "amber"
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "reference-02",
+      "name": "reference-02 身份互换误差",
+      "episode": "reference",
+      "duration": 5,
+      "generation_mode": "Ref2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+      "dialogue": [],
+      "soundscape": "A single light footfall and room tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+          "before_state": "Blue seated, Amber entering",
+          "after_state": "Blue seated, Amber stopped at right",
+          "camera": "Gently track from left to right with both in frame."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Blue",
+          "action": "{{subject:Amber}} enters first and stops on the right. {{subject:Blue}} remains seated on the left, its blue icon clearly visible.",
+          "before_state": "Blue seated, Amber entering",
+          "after_state": "Blue seated, Amber stopped at right",
+          "target": "Amber",
+          "reference_binding": [
+            "amber",
+            "blue"
+          ]
+        }
+      ],
+      "subjects": [
+        "Blue",
+        "Amber"
+      ],
+      "references": [
+        {
+          "asset": "amber",
+          "definition": "Larger amber circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        },
+        {
+          "asset": "blue",
+          "definition": "Small blue circular marker on a dark field.",
+          "policy": "fully_preserved",
+          "detail": "Retain the referenced marker or spatial layout.",
+          "shots": [
+            "s1"
+          ]
+        }
+      ],
+      "reference_mapping": {
+        "amber": "<Picture 1>",
+        "blue": "<Picture 2>"
+      },
+      "final_prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 1>.\n<Picture 1> is Larger amber circular marker on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Gently track from left to right with both in frame. <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\noverall_soundscape:\nA single light footfall and room tone.\n\nnon_diegetic_music:\nN/A"
+    }
+  ]
+}

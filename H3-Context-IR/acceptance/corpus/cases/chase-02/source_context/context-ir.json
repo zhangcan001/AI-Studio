@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "用玩具车拍迷你城市追逐，保持行进方向。",
+    "claims": [
+      {
+        "text": "用玩具车拍迷你城市追逐，保持行进方向。",
+        "provenance": "user",
+        "source": "chase-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "chase-02",
+      "name": "chase-02 夜景模型车",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+      "dialogue": [],
+      "soundscape": "Toy wheels whir and tiny motor hum.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+          "before_state": "Two miniature cars enter frame left",
+          "after_state": "Both exit frame right",
+          "camera": "Table-height tracking wide shot."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.",
+          "before_state": "Two miniature cars enter frame left",
+          "after_state": "Both exit frame right"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Table-height tracking wide shot. A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.\n\noverall_soundscape: Toy wheels whir and tiny motor hum.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

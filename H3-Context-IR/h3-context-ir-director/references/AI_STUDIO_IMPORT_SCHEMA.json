@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AI Studio folder batch manifest V1 structural subset",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "ai-studio-shot-batch"
+    },
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generators": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "object",
+          "properties": {
+            "workflowVersionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recipeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workflowVersionId",
+            "recipeId"
+          ],
+          "additionalProperties": false
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "workflowVersionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recipeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workflowVersionId",
+            "recipeId"
+          ],
+          "additionalProperties": false
+        },
+        "firstLast": {
+          "type": "object",
+          "properties": {
+            "workflowVersionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recipeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workflowVersionId",
+            "recipeId"
+          ],
+          "additionalProperties": false
+        },
+        "reference": {
+          "type": "object",
+          "properties": {
+            "workflowVersionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recipeId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "workflowVersionId",
+            "recipeId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "durationSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 11
+        },
+        "aspectRatio": {
+          "enum": [
+            "16:9",
+            "9:16",
+            "1:1",
+            "4:3",
+            "3:4"
+          ]
+        },
+        "resolutionPreset": {
+          "enum": [
+            "0.2",
+            "0.3",
+            "0.4",
+            "0.5",
+            "0.6",
+            "0.7",
+            "0.8",
+            "0.9",
+            "0.98",
+            "1.0",
+            "1.2",
+            "1.5",
+            "1.8",
+            "2.0"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "enum": [
+            "text",
+            "image",
+            "firstLast",
+            "reference"
+          ]
+        },
+        "stage": {
+          "const": "video"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "characters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "character",
+              "scene",
+              "prop",
+              "composition"
+            ]
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "appearanceEn": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cover": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+          }
+        },
+        "required": [
+          "name",
+          "images"
+        ],
+        "additionalProperties": false,
+        "not": {
+          "required": [
+            "description",
+            "appearanceEn"
+          ]
+        }
+      },
+      "maxItems": 100
+    },
+    "shots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "durationSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 11
+          },
+          "aspectRatio": {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ]
+          },
+          "resolutionPreset": {
+            "enum": [
+              "0.2",
+              "0.3",
+              "0.4",
+              "0.5",
+              "0.6",
+              "0.7",
+              "0.8",
+              "0.9",
+              "0.98",
+              "1.0",
+              "1.2",
+              "1.5",
+              "1.8",
+              "2.0"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2048
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2048
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mode": {
+            "enum": [
+              "text",
+              "image",
+              "firstLast",
+              "reference"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "style": {
+            "type": "string",
+            "minLength": 1
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "soundscape": {
+            "type": "string",
+            "minLength": 1
+          },
+          "music": {
+            "type": "string",
+            "minLength": 1
+          },
+          "firstFrame": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+          },
+          "lastFrame": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+            }
+          },
+          "characters": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "openingComposition": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endingComposition": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "description"
+            ]
+          }
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 500
+    },
+    "queue": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "autoStart": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "name",
+    "generators",
+    "shots"
+  ],
+  "additionalProperties": false
+}

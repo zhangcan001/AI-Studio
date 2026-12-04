@@ -1,0 +1,27 @@
+{
+  "hard_checks": "PASS",
+  "ai_studio": "PASS",
+  "video_quality": "NOT_RUN",
+  "packages": [
+    "production_package"
+  ],
+  "clips": {
+    "magic-04": {
+      "semantic_status": "pass",
+      "notes": [
+        "Scripted fixture reviewed against its brief and media."
+      ]
+    }
+  },
+  "native_evidence": {
+    "scope": "combined acceptance manifest",
+    "manifest_sha256": "fd1dafd0f49fc9da5636ff29ee9fe54364b77e72eeda5a658dbb660faee8f8c3",
+    "queue_status": "READY",
+    "tasks": 0,
+    "item": {
+      "case": "magic-04",
+      "mode": "text",
+      "frozen_prompt_and_media": "PASS"
+    }
+  }
+}

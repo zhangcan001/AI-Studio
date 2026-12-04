@@ -1,0 +1,370 @@
+{
+  "source_head": "740ea4d806497d73c4c7b7ccd33d7c7e5e32ba6b",
+  "source_import_tests_passed": 52,
+  "python_regressions_passed": 15,
+  "video_quality": "NOT_RUN",
+  "native": {
+    "minimal": {
+      "manifest_sha256": "52c3dcf6ac897b28dfaaef6b4e092fe399c0960af433ee26206f13ad79734590",
+      "preview": 1,
+      "commit": "completed",
+      "assets": 0,
+      "auto_started": false,
+      "queue_status": "READY",
+      "tasks": 0,
+      "entities": 0,
+      "entity_bindings": 0,
+      "items": [
+        {
+          "case": "MIN-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        }
+      ]
+    },
+    "corpus": {
+      "manifest_sha256": "fd1dafd0f49fc9da5636ff29ee9fe54364b77e72eeda5a658dbb660faee8f8c3",
+      "preview": 30,
+      "commit": "completed",
+      "assets": 5,
+      "auto_started": false,
+      "queue_status": "READY",
+      "tasks": 0,
+      "entities": 4,
+      "entity_bindings": 11,
+      "items": [
+        {
+          "case": "drama-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-01",
+          "mode": "image",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-02",
+          "mode": "image",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-03",
+          "mode": "firstLast",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-04",
+          "mode": "firstLast",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-01",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-02",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-03",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-04",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        }
+      ]
+    },
+    "corpus_final_replay": {
+      "manifest_sha256": "77209f75458b36ecba61ccf958684a16289beee52890cf4caef96c9a34ffcf2c",
+      "preview": 30,
+      "commit": "completed",
+      "assets": 5,
+      "auto_started": false,
+      "queue_status": "READY",
+      "tasks": 0,
+      "entities": 4,
+      "entity_bindings": 11,
+      "items": [
+        {
+          "case": "drama-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "drama-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "stage-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "magic-05",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "chase-04",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-01",
+          "mode": "image",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-02",
+          "mode": "image",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-03",
+          "mode": "firstLast",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "frame-04",
+          "mode": "firstLast",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-01",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-02",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-03",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "reference-04",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-01",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-02",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        },
+        {
+          "case": "continuity-03",
+          "mode": "text",
+          "frozen_prompt_and_media": "PASS"
+        }
+      ]
+    },
+    "veda": {
+      "manifest_sha256": "4db57f78b456e38e3447749601fdca0dd1685d700209b398d1e5226c8872a85a",
+      "preview": 1,
+      "commit": "completed",
+      "assets": 3,
+      "auto_started": false,
+      "queue_status": "READY",
+      "tasks": 0,
+      "entities": 3,
+      "entity_bindings": 3,
+      "items": [
+        {
+          "case": "reference-01",
+          "mode": "reference",
+          "frozen_prompt_and_media": "PASS"
+        }
+      ]
+    }
+  }
+}

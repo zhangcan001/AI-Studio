@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "偶戏擂台上，软道具碰面后用灯光切换制造冲击感。",
+    "claims": [
+      {
+        "text": "偶戏擂台上，软道具碰面后用灯光切换制造冲击感。",
+        "provenance": "user",
+        "source": "stage-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "stage-03",
+      "name": "stage-03 木偶擂台",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+      "dialogue": [],
+      "soundscape": "Wooden clack and audience murmur.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+          "before_state": "Puppets separated above the stage",
+          "after_state": "Puppets separated in silhouette",
+          "camera": "Low miniature-stage medium shot; hold the floor line."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.",
+          "before_state": "Puppets separated above the stage",
+          "after_state": "Puppets separated in silhouette"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Low miniature-stage medium shot; hold the floor line. Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.\n\noverall_soundscape: Wooden clack and audience murmur.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

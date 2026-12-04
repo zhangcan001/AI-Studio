@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "雨天车站，一人把座位留给迟到的朋友。对白原样保留。",
+    "claims": [
+      {
+        "text": "雨天车站，一人把座位留给迟到的朋友。对白原样保留。",
+        "provenance": "user",
+        "source": "drama-01"
+      }
+    ],
+    "locked_dialogue": [
+      {
+        "id": "drama-01",
+        "text": "我给你留了位置。",
+        "language": "Chinese"
+      }
+    ]
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-01",
+      "name": "drama-01 候车的承诺",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+      "dialogue": [
+        {
+          "shot": "s1",
+          "speaker": "Actor",
+          "language": "Chinese",
+          "text": "我给你留了位置。",
+          "start_ms": 3000,
+          "end_ms": 4900,
+          "intent_line": "drama-01"
+        }
+      ],
+      "soundscape": "Rain under the shelter, a cloth scrape.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+          "before_state": "Seat blocked by the bag",
+          "after_state": "Seat offered, eye contact restored",
+          "camera": "Two-shot at seated eye level; hold through the pause."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes.",
+          "before_state": "Seat blocked by the bag",
+          "after_state": "Seat offered, eye contact restored"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Two-shot at seated eye level; hold through the pause. A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes. At 00:03.000, Actor (S1) says, <d>[Chinese] 我给你留了位置。</d>\n\noverall_soundscape: Rain under the shelter, a cloth scrape.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

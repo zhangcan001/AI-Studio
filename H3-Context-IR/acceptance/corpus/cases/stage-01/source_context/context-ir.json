@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "舞台软剑表演，突出残影、错焦和谢幕。",
+    "claims": [
+      {
+        "text": "舞台软剑表演，突出残影、错焦和谢幕。",
+        "provenance": "user",
+        "source": "stage-01"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "stage-01",
+      "name": "stage-01 软剑彩排",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+      "dialogue": [],
+      "soundscape": "Fabric swishes and a heel tap.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+          "before_state": "Performers poised under separate lights",
+          "after_state": "Both performers bow",
+          "camera": "Wide proscenium framing; slight dolly during the ribbon sweep."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.",
+          "before_state": "Performers poised under separate lights",
+          "after_state": "Both performers bow"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide proscenium framing; slight dolly during the ribbon sweep. Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.\n\noverall_soundscape: Fabric swishes and a heel tap.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

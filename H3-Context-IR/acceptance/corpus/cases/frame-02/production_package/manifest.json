@@ -1,0 +1,28 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "image": {
+      "workflowVersionId": "wfv_3cb5d8b8-36de-47d4-a3a2-62ecd9a7edbb",
+      "recipeId": "rcp_cf1b9f27-004b-42f6-b014-2b2f954b5007"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "frame-02",
+      "name": "frame-02 蓝灯亮起",
+      "mode": "image",
+      "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked front-facing shot; no camera motion. The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.\n\noverall_soundscape: A low electrical hum.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

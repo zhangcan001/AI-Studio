@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "两镜头保持纸条从左到右转移的过程。",
+    "claims": [
+      {
+        "text": "两镜头保持纸条从左到右转移的过程。",
+        "provenance": "user",
+        "source": "continuity-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "continuity-02",
+      "name": "continuity-02 纸条接力",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "One actor moves a folded note halfway across the table.",
+      "dialogue": [],
+      "soundscape": "Paper brushes wood.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "One actor moves a folded note halfway across the table.",
+          "before_state": "Left actor holds folded note",
+          "after_state": "Folded note halfway across table",
+          "camera": "Overhead close shot of the stationary table."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "description": "The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.",
+          "before_state": "Folded note halfway across table",
+          "after_state": "Right actor holds folded note",
+          "camera": "Cut to the matching closer angle."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "One actor moves a folded note halfway across the table.",
+          "before_state": "Left actor holds folded note",
+          "after_state": "Folded note halfway across table"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.",
+          "before_state": "Folded note halfway across table",
+          "after_state": "Right actor holds folded note",
+          "cause": "e1"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Overhead close shot of the stationary table. One actor moves a folded note halfway across the table.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.\n\noverall_soundscape: Paper brushes wood.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

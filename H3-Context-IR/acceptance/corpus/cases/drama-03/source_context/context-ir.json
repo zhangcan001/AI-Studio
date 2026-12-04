@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "访客敲门后等，门开时只拍反应。",
+    "claims": [
+      {
+        "text": "访客敲门后等，门开时只拍反应。",
+        "provenance": "user",
+        "source": "drama-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-03",
+      "name": "drama-03 门边迟疑",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+      "dialogue": [],
+      "soundscape": "Two knocks and a soft hinge.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+          "before_state": "Visitor braced in darkness",
+          "after_state": "Visitor illuminated and relieved",
+          "camera": "Shoulder-height close-up, the door edge in foreground."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.",
+          "before_state": "Visitor braced in darkness",
+          "after_state": "Visitor illuminated and relieved"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-height close-up, the door edge in foreground. A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.\n\noverall_soundscape: Two knocks and a soft hinge.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

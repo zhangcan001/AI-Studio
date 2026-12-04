@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "舞台盾牌是泡棉道具，两位演员错身后收动作谢幕。",
+    "claims": [
+      {
+        "text": "舞台盾牌是泡棉道具，两位演员错身后收动作谢幕。",
+        "provenance": "user",
+        "source": "stage-05"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "stage-05",
+      "name": "stage-05 盾牌道具谢幕",
+      "episode": "stage",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+      "dialogue": [],
+      "soundscape": "Confetti patters against foam.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+          "before_state": "Props held at waist height",
+          "after_state": "Props lowered at the curtain line",
+          "camera": "Three-quarter wide shot with a gentle pullback."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.",
+          "before_state": "Props held at waist height",
+          "after_state": "Props lowered at the curtain line"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Three-quarter wide shot with a gentle pullback. Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.\n\noverall_soundscape: Confetti patters against foam.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

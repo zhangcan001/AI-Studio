@@ -1,0 +1,102 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "从合成蓝灯首帧开始，光斑缓慢扩散。",
+    "claims": [
+      {
+        "text": "从合成蓝灯首帧开始，光斑缓慢扩散。",
+        "provenance": "user",
+        "source": "frame-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "blue",
+      "path": "blue.png",
+      "sha256": "0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d",
+      "category": "Character",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "Small blue circular marker on a dark field.",
+          "provenance": "observed",
+          "source": "CPU synthetic fixture"
+        }
+      ],
+      "purpose": "Anchor or reference as assigned by the clip.",
+      "retain": [
+        "Small blue circular marker on a dark field."
+      ],
+      "allow_changes": []
+    }
+  ],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "frame-02",
+      "name": "frame-02 蓝灯亮起",
+      "episode": "frame",
+      "duration": 5,
+      "generation_mode": "I2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+      "dialogue": [],
+      "soundscape": "A low electrical hum.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+          "before_state": "Small blue circle centered",
+          "after_state": "Broader blue circle centered",
+          "camera": "Locked front-facing shot; no camera motion."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.",
+          "before_state": "Small blue circle centered",
+          "after_state": "Broader blue circle centered"
+        }
+      ],
+      "first_frame": "blue",
+      "reference_mapping": {
+        "blue": "<Picture 1>"
+      },
+      "final_prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked front-facing shot; no camera motion. The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.\n\noverall_soundscape: A low electrical hum.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

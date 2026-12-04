@@ -1,0 +1,27 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    }
+  },
+  "characters": [],
+  "shots": [
+    {
+      "id": "continuity-03",
+      "name": "continuity-03 晨窗开合",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Medium side shot holding the hand and latch. A person approaches a closed morning window and lifts its latch.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The window swings open.\n[Shot 3] At 00:06.000, Floor-height view following the light. A pale strip of dawn light reaches the floor.\n\noverall_soundscape: A latch clicks and faint outside air enters.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 8,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

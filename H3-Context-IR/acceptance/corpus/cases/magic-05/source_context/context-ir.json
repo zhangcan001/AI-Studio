@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "纸鸟与青光带飞过空桥，表现法术耗尽后的环境反馈。",
+    "claims": [
+      {
+        "text": "纸鸟与青光带飞过空桥，表现法术耗尽后的环境反馈。",
+        "provenance": "user",
+        "source": "magic-05"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "magic-05",
+      "name": "magic-05 纸鸟过桥",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+      "dialogue": [],
+      "soundscape": "Paper flutter and water dripping.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+          "before_state": "Paper crane at bridge entrance",
+          "after_state": "Paper crane exits as reflections fade",
+          "camera": "Tracking side view, then settle without a cut."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.",
+          "before_state": "Paper crane at bridge entrance",
+          "after_state": "Paper crane exits as reflections fade"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Tracking side view, then settle without a cut. A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.\n\noverall_soundscape: Paper flutter and water dripping.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "三个段落连续，按锁扣、开窗、照进第一束光安排。",
+    "claims": [
+      {
+        "text": "三个段落连续，按锁扣、开窗、照进第一束光安排。",
+        "provenance": "user",
+        "source": "continuity-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "continuity-03",
+      "name": "continuity-03 晨窗开合",
+      "episode": "continuity",
+      "duration": 8,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A person approaches a closed morning window and lifts its latch.",
+      "dialogue": [],
+      "soundscape": "A latch clicks and faint outside air enters.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "description": "A person approaches a closed morning window and lifts its latch.",
+          "before_state": "Window closed and latched",
+          "after_state": "Window closed with latch lifted",
+          "camera": "Medium side shot holding the hand and latch."
+        },
+        {
+          "id": "s2",
+          "start_ms": 4000,
+          "end_ms": 6000,
+          "description": "The window swings open.",
+          "before_state": "Window closed with latch lifted",
+          "after_state": "Window open at dawn.",
+          "camera": "Cut to the matching closer angle."
+        },
+        {
+          "id": "s3",
+          "start_ms": 6000,
+          "end_ms": 8000,
+          "description": "A pale strip of dawn light reaches the floor.",
+          "before_state": "Window open at dawn.",
+          "after_state": "Window open and light on the floor",
+          "camera": "Floor-height view following the light."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 4000,
+          "actor": "Actor",
+          "action": "A person approaches a closed morning window and lifts its latch.",
+          "before_state": "Window closed and latched",
+          "after_state": "Window closed with latch lifted"
+        },
+        {
+          "id": "e2",
+          "shot": "s2",
+          "start_ms": 4000,
+          "end_ms": 6000,
+          "actor": "Actor",
+          "action": "The window swings open.",
+          "before_state": "Window closed with latch lifted",
+          "after_state": "Window open at dawn.",
+          "cause": "e1"
+        },
+        {
+          "id": "e3",
+          "shot": "s3",
+          "start_ms": 6000,
+          "end_ms": 8000,
+          "actor": "Actor",
+          "action": "A pale strip of dawn light reaches the floor.",
+          "before_state": "Window open at dawn.",
+          "after_state": "Window open and light on the floor",
+          "cause": "e2"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Medium side shot holding the hand and latch. A person approaches a closed morning window and lifts its latch.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The window swings open.\n[Shot 3] At 00:06.000, Floor-height view following the light. A pale strip of dawn light reaches the floor.\n\noverall_soundscape: A latch clicks and faint outside air enters.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

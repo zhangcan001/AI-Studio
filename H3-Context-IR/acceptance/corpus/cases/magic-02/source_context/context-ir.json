@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "月门保护村落，屏障只维持三分之二时长。",
+    "claims": [
+      {
+        "text": "月门保护村落，屏障只维持三分之二时长。",
+        "provenance": "user",
+        "source": "magic-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "magic-02",
+      "name": "magic-02 月门的回声",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+      "dialogue": [],
+      "soundscape": "Low chime, brief buzz, then air tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+          "before_state": "Arch dark and open",
+          "after_state": "Arch quiet after shield collapse",
+          "camera": "Centered medium-wide; deliberate slow push."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.",
+          "before_state": "Arch dark and open",
+          "after_state": "Arch quiet after shield collapse"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Centered medium-wide; deliberate slow push. Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.\n\noverall_soundscape: Low chime, brief buzz, then air tone.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "橙色螺旋绕上空平台，蓝色网格下沉回地面。",
+    "claims": [
+      {
+        "text": "橙色螺旋绕上空平台，蓝色网格下沉回地面。",
+        "provenance": "user",
+        "source": "magic-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "magic-03",
+      "name": "magic-03 浮岛斗法",
+      "episode": "magic",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+      "dialogue": [],
+      "soundscape": "Air whistles and resolves into the wind.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+          "before_state": "Helix and lattice separated",
+          "after_state": "Both spells fade along distinct paths",
+          "camera": "Very wide lateral orbit of modest amplitude."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.",
+          "before_state": "Helix and lattice separated",
+          "after_state": "Both spells fade along distinct paths"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Very wide lateral orbit of modest amplitude. An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.\n\noverall_soundscape: Air whistles and resolves into the wind.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

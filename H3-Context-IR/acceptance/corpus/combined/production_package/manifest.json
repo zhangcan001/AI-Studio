@@ -1,0 +1,381 @@
+{
+  "format": "ai-studio-shot-batch",
+  "version": 1,
+  "name": "H3 acceptance corpus",
+  "generators": {
+    "text": {
+      "workflowVersionId": "wfv_cd8aec60-cd80-43ba-bd19-69ef64a5733c",
+      "recipeId": "rcp_b32d6c17-9e1d-4a56-8d9e-839759cb16ba"
+    },
+    "image": {
+      "workflowVersionId": "wfv_3cb5d8b8-36de-47d4-a3a2-62ecd9a7edbb",
+      "recipeId": "rcp_cf1b9f27-004b-42f6-b014-2b2f954b5007"
+    },
+    "firstLast": {
+      "workflowVersionId": "wfv_b920982e-b98b-4761-872a-414fcde351f3",
+      "recipeId": "rcp_9d4d936e-9b95-4a98-a4a9-70ad85917fb4"
+    },
+    "reference": {
+      "workflowVersionId": "wfv_639bb8e6-cf8d-483e-b76e-0da0cd3748da",
+      "recipeId": "rcp_0da9737e-d73a-48ef-9ded-ac536a3d82d1"
+    }
+  },
+  "characters": [
+    {
+      "name": "Blue Avatar",
+      "kind": "character",
+      "description": "a character with a blue circular identity marker",
+      "images": [
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+      ],
+      "cover": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+    },
+    {
+      "name": "Amber Avatar",
+      "kind": "character",
+      "description": "a character with an amber circular identity marker",
+      "images": [
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+      ],
+      "cover": "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+    },
+    {
+      "name": "Grid Hall",
+      "kind": "scene",
+      "description": "a room with muted teal floor markings",
+      "images": [
+        "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png"
+      ],
+      "cover": "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png"
+    },
+    {
+      "name": "Triangle Badge",
+      "kind": "prop",
+      "description": "a prop with a purple triangle symbol",
+      "images": [
+        "media/ab888dfbe5f97b43906270f8468a8610897aa71c85c52fb31136f60d077cf677.png"
+      ],
+      "cover": "media/ab888dfbe5f97b43906270f8468a8610897aa71c85c52fb31136f60d077cf677.png"
+    }
+  ],
+  "shots": [
+    {
+      "id": "drama-01",
+      "name": "drama-01 候车的承诺",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Two-shot at seated eye level; hold through the pause. A traveller lifts a bag from the empty chair and pushes it toward a late arrival, then finally meets their eyes. At 00:03.000, Actor (S1) says, <d>[Chinese] 我给你留了位置。</d>\n\noverall_soundscape: Rain under the shelter, a cloth scrape.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "drama-02",
+      "name": "drama-02 茶凉之前",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Static waist-up two-shot with the cup in the center. Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.\n\noverall_soundscape: Ceramic slides across wood.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "drama-03",
+      "name": "drama-03 门边迟疑",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-height close-up, the door edge in foreground. A visitor waits after a knock. As warm light spills across their face, their tucked chin lifts and their clenched hand opens.\n\noverall_soundscape: Two knocks and a soft hinge.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "drama-04",
+      "name": "drama-04 信封归还",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Over-the-shoulder medium shot keeping the envelope visible. One person holds a sealed envelope between them. The other receives it after a beat and makes space on the bench.\n\noverall_soundscape: Paper creases and bench fabric shifts.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "drama-05",
+      "name": "drama-05 道别",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Close profile through the glass; hold on the reflection. A passenger studies their reflection, briefly glances at a friend, then exhales and says goodbye. At 00:03.000, Actor (S1) says, <d>[Chinese] 再见。</d>\n\noverall_soundscape: Low platform hum and a breath.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "stage-01",
+      "name": "stage-01 软剑彩排",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide proscenium framing; slight dolly during the ribbon sweep. Two costumed performers sweep foam stage swords through separate pools of light. A silver ribbon flares and both settle into a bow.\n\noverall_soundscape: Fabric swishes and a heel tap.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "stage-02",
+      "name": "stage-02 竹影对舞",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide parallel track at walking speed. Two dancers pass behind alternating strips of bamboo shadow, trailing loose ribbons. The ribbons fall as they come to rest.\n\noverall_soundscape: Canvas leaves rustle over a soft drum hit.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "stage-03",
+      "name": "stage-03 木偶擂台",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Low miniature-stage medium shot; hold the floor line. Two marionettes carry oversized padded props. The props meet with a flash of footlights, and the figures swing apart to silhouette.\n\noverall_soundscape: Wooden clack and audience murmur.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "stage-04",
+      "name": "stage-04 影子合练",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked view of the floor from balcony height. Two shadows cross a grid of light, expand as the performers pass the lamps, and settle into mirror poses.\n\noverall_soundscape: Soles brush the floor in alternating beats.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "stage-05",
+      "name": "stage-05 盾牌道具谢幕",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Three-quarter wide shot with a gentle pullback. Two stage performers bring their foam shields into view, sweep apart as gold confetti falls, then lower the props together.\n\noverall_soundscape: Confetti patters against foam.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "magic-01",
+      "name": "magic-01 霜环与星痕",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide side view keeping both sources visible. The teal caster sends concentric frost rings across the platform. Amber zigzag sparks meet their rim; both dissolve into drifting motes.\n\noverall_soundscape: A glassy swell and soft crackles.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "magic-02",
+      "name": "magic-02 月门的回声",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Centered medium-wide; deliberate slow push. Silver crescents revolve around a stone arch, linking into a translucent shield. The outer arcs blink out and the remaining light settles on the stones.\n\noverall_soundscape: Low chime, brief buzz, then air tone.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "magic-03",
+      "name": "magic-03 浮岛斗法",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Very wide lateral orbit of modest amplitude. An orange helix coils above the floating platform as a blue lattice sinks toward its tiles. The shapes diverge and both fade without touching.\n\noverall_soundscape: Air whistles and resolves into the wind.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "magic-04",
+      "name": "magic-04 镜面裂光",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide frontal frame with a low camera height. A chain of violet hexagons projects outward from the gatekeeper, catching silver droplets from above. The hexagons fold inward and the door remains lit.\n\noverall_soundscape: Droplets ping against the shield.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "magic-05",
+      "name": "magic-05 纸鸟过桥",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Tracking side view, then settle without a cut. A teal ribbon coils from a paper crane and follows it under the bridge arch. Its light fades, allowing the puddles to return to gray.\n\noverall_soundscape: Paper flutter and water dripping.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "chase-01",
+      "name": "chase-01 站台追伞",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Side-following medium wide; keep movement screen right. A gust pushes a closed umbrella along the empty platform. A traveller follows its movement, then smiles when it catches beside a bench.\n\noverall_soundscape: Gust, rattling handle, quick footsteps.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "chase-02",
+      "name": "chase-02 夜景模型车",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Table-height tracking wide shot. A green miniature car follows a blue one under model streetlights; both roll rightward out of frame as the tiny lamps streak across their roofs.\n\noverall_soundscape: Toy wheels whir and tiny motor hum.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "chase-03",
+      "name": "chase-03 玻璃连廊",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-level follow with the corner at frame right. A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.\n\noverall_soundscape: Echoing footsteps turn to soft room tone.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "chase-04",
+      "name": "chase-04 双车穿景",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Wide locked shot with miniature reflections in foreground. Two remotely operated scale models glide past a painted skyline and stop beneath a marquee; their reflections settle on the wet tabletop.\n\noverall_soundscape: Small wheels buzz, then fall quiet.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "frame-01",
+      "name": "frame-01 雨窗茶杯",
+      "mode": "image",
+      "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked medium close shot, cool window light above warm oak. Steam rises from the matte teal cup and thins. The cup and its right-facing handle remain still as beads roll down the glass behind it.\n\noverall_soundscape: Fine rain taps against the window.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/f5f50fa22f2509df9f132700242e27961fa114abb6e3d047c2fced9b3cb9432b.png"
+    },
+    {
+      "id": "frame-02",
+      "name": "frame-02 蓝灯亮起",
+      "mode": "image",
+      "prompt": "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Locked front-facing shot; no camera motion. The blue circular light on a dark field widens slightly; the original center and dark margins stay fixed.\n\noverall_soundscape: A low electrical hum.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+    },
+    {
+      "id": "frame-03",
+      "name": "frame-03 灯标过渡",
+      "mode": "firstLast",
+      "prompt": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Continuous frame with centered circles and no cut. The blue circle gradually warms and expands into the amber target shape at the same center, with the background held still.\n\noverall_soundscape: A tone rises gently and settles.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+      "lastFrame": "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+    },
+    {
+      "id": "frame-04",
+      "name": "frame-04 收光到蓝",
+      "mode": "firstLast",
+      "prompt": "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Fixed shot at the same scale until the last frame. The amber disc contracts slowly as the color cools. It reaches the small blue circle centered against the unchanged background.\n\noverall_soundscape: An airy tone fades to silence.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "firstFrame": "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png",
+      "lastFrame": "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+    },
+    {
+      "id": "reference-01",
+      "name": "reference-01 人物与光标",
+      "mode": "reference",
+      "prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 1>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 2>.\n<Picture 1> is Small blue circular marker on a dark field.\n<Picture 2> is Larger amber circular marker on a dark field.\n<Picture 3> is Muted teal rectangular grid on a dark field.\n\nsummary:\n[reference generation] <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Wide fixed two-shot with symmetrical spacing. <Subject 1> waits on the left as <Subject 2> crosses in from the right. Use the centerline from <Picture 3> to keep their spacing clear.\n\noverall_soundscape:\nA soft electronic double pulse.\n\nnon_diegetic_music:\nN/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "references": [
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png",
+        "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png"
+      ],
+      "characters": [
+        "Blue Avatar",
+        "Amber Avatar",
+        "Grid Hall"
+      ]
+    },
+    {
+      "id": "reference-02",
+      "name": "reference-02 身份互换误差",
+      "mode": "reference",
+      "prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 1>.\n<Picture 1> is Larger amber circular marker on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Gently track from left to right with both in frame. <Subject 2> enters first and stops on the right. <Subject 1> remains seated on the left, its blue icon clearly visible.\n\noverall_soundscape:\nA single light footfall and room tone.\n\nnon_diegetic_music:\nN/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "references": [
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png",
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png"
+      ],
+      "characters": [
+        "Blue Avatar",
+        "Amber Avatar"
+      ]
+    },
+    {
+      "id": "reference-03",
+      "name": "reference-03 空间保持",
+      "mode": "reference",
+      "prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Picture 1> is Muted teal rectangular grid on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] High medium-wide, floor marks visible. <Subject 1> crosses the location in <Picture 1>, stopping at the first floor marking. <Subject 2> stays beyond the last mark.\n\noverall_soundscape:\nQuiet footfalls on an even floor.\n\nnon_diegetic_music:\nN/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "references": [
+        "media/a6e27772ba63ce5b5cb053c5fda9faa94d970a722b70bf0a0773cd048970481e.png",
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+      ],
+      "characters": [
+        "Blue Avatar",
+        "Amber Avatar",
+        "Grid Hall"
+      ]
+    },
+    {
+      "id": "reference-04",
+      "name": "reference-04 道具交接",
+      "mode": "reference",
+      "prompt": "subject_definitions:\n<Subject 1> is a character with a blue circular identity marker, drawing appearance from <Picture 2>.\n<Subject 2> is a character with an amber circular identity marker, drawing appearance from <Picture 3>.\n<Subject 3> is a prop with a purple triangle symbol, drawing appearance from <Picture 1>.\n<Picture 1> is Purple triangular marker on a dark field.\n<Picture 2> is Small blue circular marker on a dark field.\n<Picture 3> is Larger amber circular marker on a dark field.\n\nsummary:\n[reference generation] <Subject 1> offers <Subject 3> to <Subject 2>. The colored triangle stays visible as Amber receives it.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Subject 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 1> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 2> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n<Picture 3> (appears in [Shot 1]): fully_preserved - Retain the referenced marker or spatial layout.\n\ndetailed_description:\nNatural motion with consistent lighting.\n[Shot 1] Waist-high medium two-shot, object in foreground center. <Subject 1> offers <Subject 3> to <Subject 2>. The colored triangle stays visible as Amber receives it.\n\noverall_soundscape:\nA soft click and fabric rustle.\n\nnon_diegetic_music:\nN/A",
+      "durationSeconds": 5,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4",
+      "references": [
+        "media/ab888dfbe5f97b43906270f8468a8610897aa71c85c52fb31136f60d077cf677.png",
+        "media/0c17e2e823c4377900b80ef4a5805c609997830c33e1b457676c6df0bdb12a9d.png",
+        "media/4b52e31fffe148647d1b14f131da369a37e2118914b4942671e52eae3b9d89f3.png"
+      ],
+      "characters": [
+        "Blue Avatar",
+        "Amber Avatar",
+        "Triangle Badge"
+      ]
+    },
+    {
+      "id": "continuity-01",
+      "name": "continuity-01 走廊回望",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Long eye-level shot down the hallway. A traveller stops beside the bright door, looking down the hall.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. Cut to a close profile. The traveller turns their eyes back toward the bright door.\n\noverall_soundscape: Footsteps stop; an off-screen creak.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 8,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "continuity-02",
+      "name": "continuity-02 纸条接力",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Overhead close shot of the stationary table. One actor moves a folded note halfway across the table.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The right actor receives the same folded note. Continue the left-to-right movement as the hand closes.\n\noverall_soundscape: Paper brushes wood.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 8,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    },
+    {
+      "id": "continuity-03",
+      "name": "continuity-03 晨窗开合",
+      "mode": "text",
+      "prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Medium side shot holding the hand and latch. A person approaches a closed morning window and lifts its latch.\n[Shot 2] At 00:04.000, Cut to the matching closer angle. The window swings open.\n[Shot 3] At 00:06.000, Floor-height view following the light. A pale strip of dawn light reaches the floor.\n\noverall_soundscape: A latch clicks and faint outside air enters.\n\nnon_diegetic_music: N/A",
+      "durationSeconds": 8,
+      "aspectRatio": "16:9",
+      "resolutionPreset": "0.4"
+    }
+  ],
+  "queue": {
+    "create": true,
+    "autoStart": false
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "角色追同伴穿过玻璃连廊，在转角失去视线。",
+    "claims": [
+      {
+        "text": "角色追同伴穿过玻璃连廊，在转角失去视线。",
+        "provenance": "user",
+        "source": "chase-03"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "chase-03",
+      "name": "chase-03 玻璃连廊",
+      "episode": "chase",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+      "dialogue": [],
+      "soundscape": "Echoing footsteps turn to soft room tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+          "before_state": "Red coat visible at a distance",
+          "after_state": "Only the traveller's reflection visible",
+          "camera": "Shoulder-level follow with the corner at frame right."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.",
+          "before_state": "Red coat visible at a distance",
+          "after_state": "Only the traveller's reflection visible"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Shoulder-level follow with the corner at frame right. A red coat flashes ahead through the glass corridor. The following traveller reaches the corner, slows, and is left with only a reflection.\n\noverall_soundscape: Echoing footsteps turn to soft room tone.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}

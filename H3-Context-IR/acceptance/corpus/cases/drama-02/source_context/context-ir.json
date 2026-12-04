@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-acceptance",
+    "name": "H3 acceptance corpus"
+  },
+  "user_intent": {
+    "brief": "两人沉默片刻，一人把茶推向对方。",
+    "claims": [
+      {
+        "text": "两人沉默片刻，一人把茶推向对方。",
+        "provenance": "user",
+        "source": "drama-02"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [],
+  "subjects": [
+    {
+      "id": "Actor",
+      "name": "Actor",
+      "description": "The main on-screen performer."
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [],
+  "clips": [
+    {
+      "id": "drama-02",
+      "name": "drama-02 茶凉之前",
+      "episode": "drama",
+      "duration": 5,
+      "generation_mode": "T2VA",
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "style": "Natural motion with consistent lighting.",
+      "summary": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+      "dialogue": [],
+      "soundscape": "Ceramic slides across wood.",
+      "music": "N/A",
+      "continuity": {
+        "note": "Preserve the final state through the cut."
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Scripted fixture reviewed against its brief and media."
+        ]
+      },
+      "shots": [
+        {
+          "id": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "description": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+          "before_state": "Hands withdrawn",
+          "after_state": "Cup accepted, shoulders loosened",
+          "camera": "Static waist-up two-shot with the cup in the center."
+        }
+      ],
+      "events": [
+        {
+          "id": "e1",
+          "shot": "s1",
+          "start_ms": 0,
+          "end_ms": 5000,
+          "actor": "Actor",
+          "action": "Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.",
+          "before_state": "Hands withdrawn",
+          "after_state": "Cup accepted, shoulders loosened"
+        }
+      ],
+      "reference_mapping": {},
+      "final_prompt": "integrated_multimodal_description: [Shot 1] Natural motion with consistent lighting. Static waist-up two-shot with the cup in the center. Two people avoid eye contact. One hand slides the warm cup across the table and the other slowly accepts it.\n\noverall_soundscape: Ceramic slides across wood.\n\nnon_diegetic_music: N/A"
+    }
+  ]
+}
