@@ -1,0 +1,23 @@
+subject_definitions:
+<Subject 1> is the woman with a straight dark bob and mustard-yellow windbreaker in <Picture 1>.
+<Subject 2> is the man with short brown curls and a forest-green top in <Picture 1>.
+<Picture 1> provides the rehearsal room, the blue finish post and the small matte red rectangular relay token, along with the two performers' appearances.
+
+summary:
+[reference generation] In an indoor rehearsal, <Subject 1> stays a step ahead of <Subject 2> and passes the blue finish post holding the red token. He stops short and reacts.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - keep her face, bob and yellow jacket.
+<Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved - keep his face, curls and green top.
+<Picture 1> (appears in [Shot 1], [Shot 2]): fully_preserved - keep the designated faces, clothes, room, blue post and one red token. Use the pursuit and side views described below.
+
+detailed_description:
+Realistic rehearsal coverage in even daylight.
+[Shot 1] Track laterally at a medium-wide distance, keeping both runners in profile. <Subject 1> runs screen right gripping the red token, with <Subject 2> following one step behind. The blue post and wooden floor from <Picture 1> come into view ahead on the right.
+[Shot 2] At 00:03.500, cut to a fixed medium-wide side view on the same axis with the runners and post in frame. <Subject 1> passes the blue post first, the token still in her hand. <Subject 2> shortens his steps and stops on the near side of the post. He watches her beyond it, then his shoulders drop.
+
+overall_soundscape:
+Two staggered sets of footfalls on wood, a brief shoe scuff as the man stops, and low rehearsal room tone.
+
+non_diegetic_music:
+N/A

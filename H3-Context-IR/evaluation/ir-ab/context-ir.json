@@ -1,0 +1,295 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "h3-ir-ab",
+    "name": "H3 Relay Study"
+  },
+  "user_intent": {
+    "brief": "Two seven-second Ref2VA clips from DIRECTOR_BRIEF.md under matched conditions.",
+    "claims": [
+      {
+        "text": "In the chase, the yellow performer crosses the right-hand blue post first with the token; the green performer stops short, looks at her and drops his shoulders.",
+        "provenance": "authored",
+        "source": "DIRECTOR_BRIEF.md/chase"
+      },
+      {
+        "text": "In the handoff, the green performer takes a visible grip before the yellow performer releases, then looks up and nods.",
+        "provenance": "authored",
+        "source": "DIRECTOR_BRIEF.md/handoff"
+      }
+    ],
+    "locked_dialogue": []
+  },
+  "assets": [
+    {
+      "id": "stage",
+      "path": "relay-stage.png",
+      "sha256": "6b952d6121d828ff1cf326af7a7e3c568cc4695f60bbe776897c6fe606430bb3",
+      "category": "Reference Image",
+      "media": "image",
+      "analysis": [
+        {
+          "text": "The image shows two adult performers, a mustard windbreaker, a forest-green top, one red rectangular token, a blue post, and a wooden floor.",
+          "provenance": "observed",
+          "source": "Codex ImageGen relay-stage.png"
+        }
+      ],
+      "purpose": "Cast, wardrobe, token, location and post reference.",
+      "retain": [
+        "Identity and wardrobe of each performer.",
+        "Blue post, wooden floor and the red rectangular relay token."
+      ],
+      "allow_changes": [
+        "Poses, actor blocking and camera angle."
+      ]
+    }
+  ],
+  "subjects": [
+    {
+      "id": "yellow",
+      "name": "Relay Study Yellow Performer",
+      "description": "the woman with a straight dark bob and mustard-yellow windbreaker",
+      "cover": "stage"
+    },
+    {
+      "id": "green",
+      "name": "Relay Study Green Performer",
+      "description": "the man with short brown curls and a forest-green top",
+      "cover": "stage"
+    }
+  ],
+  "scenes": [],
+  "props": [],
+  "constraints": [
+    {
+      "text": "Natural room sound without dialogue, subtitles or non-diegetic music.",
+      "provenance": "authored",
+      "source": "DIRECTOR_BRIEF.md"
+    },
+    {
+      "text": "Keep one red relay token. Retain the cast, finish post and room design of the same photograph.",
+      "provenance": "authored",
+      "source": "DIRECTOR_BRIEF.md"
+    }
+  ],
+  "clips": [
+    {
+      "id": "chase",
+      "name": "Chase",
+      "generation_mode": "Ref2VA",
+      "duration": 7,
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "subjects": [
+        "yellow",
+        "green"
+      ],
+      "shots": [
+        {
+          "id": "c1",
+          "start_ms": 0,
+          "end_ms": 3500,
+          "camera": "Medium-wide lateral tracking shot in profile.",
+          "description": "Keep both runners in frame.",
+          "before_state": "The yellow performer is ahead with the red token; the green performer is one step back.",
+          "after_state": "Both runners are approaching the same blue post, the yellow performer one step ahead with the token."
+        },
+        {
+          "id": "c2",
+          "start_ms": 3500,
+          "end_ms": 7000,
+          "camera": "On the same axis, cut to a fixed medium-wide side view.",
+          "description": "Hold both runners and the post in view.",
+          "before_state": "Both runners are approaching the same blue post, the yellow performer one step ahead with the token.",
+          "after_state": "The performers are on opposite sides of the post, and the green performer has lowered his shoulders."
+        }
+      ],
+      "events": [
+        {
+          "id": "ce1",
+          "shot": "c1",
+          "start_ms": 0,
+          "end_ms": 3500,
+          "actor": "yellow",
+          "action": "{{subject:yellow}} runs screen right gripping the red relay token, with {{subject:green}} one step behind. The blue post from {{asset:stage}} comes into view ahead.",
+          "before_state": "The yellow performer is ahead with the red token; the green performer is one step back.",
+          "after_state": "Both runners are approaching the same blue post, the yellow performer one step ahead with the token."
+        },
+        {
+          "id": "ce2",
+          "shot": "c2",
+          "start_ms": 3500,
+          "end_ms": 4700,
+          "actor": "yellow",
+          "action": "Still moving screen right, {{subject:yellow}} crosses the blue post first, holding the red token as {{subject:green}} approaches.",
+          "before_state": "Both runners are approaching the same blue post, the yellow performer one step ahead with the token.",
+          "after_state": "The yellow performer has crossed first and still holds the token.",
+          "cause": "ce1"
+        },
+        {
+          "id": "ce3",
+          "shot": "c2",
+          "start_ms": 4700,
+          "end_ms": 6000,
+          "actor": "green",
+          "action": "{{subject:green}} shortens his steps, plants his feet on the near side of the post, and looks toward {{subject:yellow}} beyond it.",
+          "before_state": "The yellow performer has crossed first and still holds the token.",
+          "after_state": "The green performer has stopped on the near side and is looking toward the yellow performer.",
+          "cause": "ce2"
+        },
+        {
+          "id": "ce4",
+          "shot": "c2",
+          "start_ms": 6000,
+          "end_ms": 7000,
+          "actor": "green",
+          "action": "{{subject:green}} lets his shoulders fall while {{subject:yellow}} still holds the token beyond him.",
+          "before_state": "The green performer has stopped on the near side and is looking toward the yellow performer.",
+          "after_state": "The performers are on opposite sides of the post, and the green performer has lowered his shoulders.",
+          "cause": "ce3"
+        }
+      ],
+      "style": "Realistic rehearsal coverage in even daylight.",
+      "summary": "{{subject:yellow}} crosses the blue post first with the red token. {{subject:green}} stops before the post and reacts.",
+      "references": [
+        {
+          "asset": "stage",
+          "definition": "the appearance, rehearsal-room, blue-post and red-token reference",
+          "policy": "fully_preserved",
+          "detail": "Identity, wardrobe, room, blue post and the one red relay token are retained. The shot descriptions supply the blocking and camera angles.",
+          "shots": [
+            "c1",
+            "c2"
+          ]
+        }
+      ],
+      "dialogue": [],
+      "soundscape": "Two staggered sets of footfalls on wood, a brief shoe scuff as the man stops, and low rehearsal room tone.",
+      "music": "N/A",
+      "continuity": {
+        "note": "The director's brief fixes the screen axis, prop ownership and reaction order.",
+        "event_driven": true
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Compared with the frozen shared director brief before rendering."
+        ]
+      }
+    },
+    {
+      "id": "handoff",
+      "name": "Handoff",
+      "generation_mode": "Ref2VA",
+      "duration": 7,
+      "aspect_ratio": "16:9",
+      "resolution_preset": "0.4",
+      "subjects": [
+        "yellow",
+        "green"
+      ],
+      "shots": [
+        {
+          "id": "h1",
+          "start_ms": 0,
+          "end_ms": 2500,
+          "camera": "Front-facing waist-up two-shot.",
+          "description": "Keep both hands in the two-shot.",
+          "before_state": "The yellow performer is on the left holding the token; the green performer is on the right, empty-handed.",
+          "after_state": "The yellow performer still holds the red token; the green performer's empty hand is extended."
+        },
+        {
+          "id": "h2",
+          "start_ms": 2500,
+          "end_ms": 5000,
+          "camera": "Cut to both sets of hands on the same side of the axis.",
+          "description": "Keep the single token visible throughout the close-up.",
+          "before_state": "The yellow performer still holds the red token; the green performer's empty hand is extended.",
+          "after_state": "The green performer alone holds the token and the yellow performer has drawn back her empty hand."
+        },
+        {
+          "id": "h3",
+          "start_ms": 5000,
+          "end_ms": 7000,
+          "camera": "Cut back to the front-facing two-shot on the same axis.",
+          "description": "Hold both performers through the nod.",
+          "before_state": "The green performer alone holds the token and the yellow performer has drawn back her empty hand.",
+          "after_state": "The green performer still holds the token and has looked up and nodded at the yellow performer."
+        }
+      ],
+      "events": [
+        {
+          "id": "he1",
+          "shot": "h1",
+          "start_ms": 0,
+          "end_ms": 2500,
+          "actor": "green",
+          "action": "In the wood-floor rehearsal room from {{asset:stage}}, {{subject:yellow}} holds the only red token on screen left. {{subject:green}}, on screen right, extends an empty hand.",
+          "before_state": "The yellow performer is on the left holding the token; the green performer is on the right, empty-handed.",
+          "after_state": "The yellow performer still holds the red token; the green performer's empty hand is extended."
+        },
+        {
+          "id": "he2",
+          "shot": "h2",
+          "start_ms": 2500,
+          "end_ms": 3700,
+          "actor": "green",
+          "action": "The red token moves left to right, still held by {{subject:yellow}}. {{subject:green}} closes his fingers around it while she still supports it.",
+          "before_state": "The yellow performer still holds the red token; the green performer's empty hand is extended.",
+          "after_state": "The green performer has closed his fingers on the token, which the yellow performer still supports.",
+          "cause": "he1"
+        },
+        {
+          "id": "he3",
+          "shot": "h2",
+          "start_ms": 3700,
+          "end_ms": 5000,
+          "actor": "yellow",
+          "action": "With {{subject:green}} visibly gripping the red token, {{subject:yellow}} opens her fingers and withdraws her empty hand.",
+          "before_state": "The green performer has closed his fingers on the token, which the yellow performer still supports.",
+          "after_state": "The green performer alone holds the token and the yellow performer has drawn back her empty hand.",
+          "cause": "he2"
+        },
+        {
+          "id": "he4",
+          "shot": "h3",
+          "start_ms": 5000,
+          "end_ms": 7000,
+          "actor": "green",
+          "action": "{{subject:green}} still holds the red token alone; {{subject:yellow}} is empty-handed. He raises his gaze from the token to her and gives one small nod.",
+          "before_state": "The green performer alone holds the token and the yellow performer has drawn back her empty hand.",
+          "after_state": "The green performer still holds the token and has looked up and nodded at the yellow performer.",
+          "cause": "he3"
+        }
+      ],
+      "style": "Realistic rehearsal coverage in even daylight.",
+      "summary": "{{subject:yellow}} passes the red token to {{subject:green}}. His grip is in place before she releases it, and he looks up and nods.",
+      "references": [
+        {
+          "asset": "stage",
+          "definition": "the appearance, rehearsal-room, blue-post and red-token reference",
+          "policy": "fully_preserved",
+          "detail": "Identity, wardrobe, room, blue post and the one red relay token are retained. The shot descriptions supply the blocking and camera angles.",
+          "shots": [
+            "h1",
+            "h2",
+            "h3"
+          ]
+        }
+      ],
+      "dialogue": [],
+      "soundscape": "Low rehearsal room tone, light fabric movement and the soft contact of fingers on the token as it changes hands.",
+      "music": "N/A",
+      "continuity": {
+        "note": "The director's brief fixes the screen axis, prop ownership and reaction order.",
+        "event_driven": true
+      },
+      "validation": {
+        "semantic_status": "pass",
+        "notes": [
+          "Compared with the frozen shared director brief before rendering."
+        ]
+      }
+    }
+  ]
+}
