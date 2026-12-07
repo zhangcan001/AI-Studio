@@ -304,7 +304,7 @@ def package_rows(clips):
         require(mode in MODES, f"AI Studio folder importer has no {mode} input mode: {clip['id']}")
         require(4 <= clip["duration"] <= 11 and clip["aspect_ratio"] != "21:9",
                 f"AI Studio H3 duration or aspect unsupported: {clip['id']}")
-        require(len(prompt) <= 4000, f"AI Studio prompt exceeds 4000 characters: {clip['id']}")
+        require(len(prompt) <= 8000, f"AI Studio prompt exceeds 8000 characters: {clip['id']}")
         require("@" not in prompt, f"AI Studio reserves @ for entity resolution: {clip['id']}")
         require(clip["validation"]["semantic_status"] == "pass", f"Semantic review pending: {clip['id']}")
         require(all(label.startswith("<Picture ") for label in clip["reference_mapping"].values()),

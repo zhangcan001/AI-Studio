@@ -252,6 +252,8 @@ pub mod folder_batch_import_service {
     use sha2::{Digest, Sha256};
     use std::collections::{BTreeMap, BTreeSet};
 
+    const MAX_PROMPT_CHARS: usize = 8_000;
+
     #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
     #[serde(rename_all = "camelCase")]
     pub enum Mode {
@@ -601,8 +603,11 @@ pub mod folder_batch_import_service {
                         "存在同名镜头；可填写后缀并重新校验",
                     ));
                 }
-                if shot.prompt.trim().is_empty() || shot.prompt.chars().count() > 4000 {
-                    errors.push(failure("INVALID_MANIFEST", "提示词应为 1–4000 字"));
+                if shot.prompt.trim().is_empty() || shot.prompt.chars().count() > MAX_PROMPT_CHARS {
+                    errors.push(failure(
+                        "INVALID_MANIFEST",
+                        format!("提示词应为 1–{MAX_PROMPT_CHARS} 字"),
+                    ));
                 }
                 let generator = manifest.generators.get(&mode).cloned();
                 if generator.as_ref().is_none_or(|g| {
@@ -4667,6 +4672,21 @@ pub mod folder_batch_import_service {
                 rows[0].row_key,
                 normalize(&m, Some(" copy"), &[])[0].row_key
             );
+        }
+        #[test]
+        fn folder_prompt_accepts_8000_unicode_scalars_and_rejects_8001() {
+            let mut manifest = manifest();
+            let prompt = "镜🎬".repeat(4_000);
+            manifest.shots[0].prompt = prompt.clone();
+            let rows = normalize(&manifest, None, &[]);
+            assert!(rows[0].errors.is_empty());
+            assert_eq!(rows[0].prompt, prompt);
+
+            manifest.shots[0].prompt.push('尾');
+            let rows = normalize(&manifest, None, &[]);
+            assert_eq!(rows[0].errors.len(), 1);
+            assert_eq!(rows[0].errors[0].code, "INVALID_MANIFEST");
+            assert_eq!(rows[0].errors[0].message, "提示词应为 1–8000 字");
         }
         #[test]
         fn rejects_unknown_schema_versions_duplicate_ids_and_entities() {

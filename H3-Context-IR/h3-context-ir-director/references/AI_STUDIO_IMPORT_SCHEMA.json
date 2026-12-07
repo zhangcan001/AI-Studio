@@ -283,12 +283,12 @@
           "prompt": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 4000
+            "maxLength": 8000
           },
           "description": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 4000
+            "maxLength": 8000
           },
           "style": {
             "type": "string",
