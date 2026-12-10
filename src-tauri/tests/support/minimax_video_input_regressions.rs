@@ -457,7 +457,7 @@ fn formal_scope(f: &Fixture, id: &str, index: usize) -> ShotVideoInputScope {
     }
 }
 
-async fn managed_media(
+pub(super) async fn managed_media(
     f: &Fixture,
     template: &Asset,
     kind: ai_studio_lib::domain::AssetType,

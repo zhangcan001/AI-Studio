@@ -32,6 +32,13 @@ use std::collections::BTreeMap;
 #[path = "minimax_video_input_regressions.rs"]
 mod phase2_inputs;
 
+const PHASE2_MODE_PACKAGES: [&str; 4] = [
+    "minimax_h3_fl2va_t2v_quality_2_2_0",
+    "minimax_h3_fl2va_i2v_quality_2_2_0",
+    "minimax_h3_fl2va_first_last_quality_2_2_0",
+    "minimax_h3_reference_video_quality_2_2_0",
+];
+
 struct Fixture {
     _owned: tempfile::TempDir,
     root: PathBuf,
@@ -39,7 +46,8 @@ struct Fixture {
     registry: Arc<WorkflowRegistryService>,
     comfy: Arc<ControlledComfy>,
     services: Services,
-    pairs: Vec<(String, String)>,
+    pairs: [(String, String); 4],
+    approved_pairs: BTreeMap<&'static str, (String, String)>,
 }
 
 async fn fixture() -> Fixture {
@@ -107,27 +115,31 @@ async fn fixture_with_capability(capability: bool) -> Fixture {
     }
     let runtime = Arc::new(SqliteWorkflowRuntimeRepository::new(pool.clone()));
     let versions = runtime.list_versions().await.unwrap();
-    let pairs = AUTHORIZED_PACKAGES
-        .iter()
+    let approved_pairs = AUTHORIZED_PACKAGES
+        .into_iter()
         .map(|name| {
             let v = versions
                 .iter()
                 .find(|v| v.package_name.as_deref() == Some(name))
                 .unwrap();
             (
-                v.workflow_version_id.clone(),
-                v.recipes[0].recipe_id.clone(),
+                name,
+                (
+                    v.workflow_version_id.clone(),
+                    v.recipes[0].recipe_id.clone(),
+                ),
             )
         })
-        .collect::<Vec<_>>();
+        .collect::<BTreeMap<_, _>>();
+    let pairs = PHASE2_MODE_PACKAGES.map(|name| approved_pairs[name].clone());
     if capability {
         // This owned environment enables only the installed approved test products.
         // Preserve legacy definitions, but do not let their intentionally missing
         // plugins block the environment-wide Comfy preflight for this fixture.
         let state = SqliteWorkflowRuntimeStateRepository::new(pool.clone());
         for version in &versions {
-            if !pairs
-                .iter()
+            if !approved_pairs
+                .values()
                 .any(|(id, _)| *id == version.workflow_version_id)
             {
                 state
@@ -189,6 +201,7 @@ async fn fixture_with_capability(capability: bool) -> Fixture {
         comfy,
         services,
         pairs,
+        approved_pairs,
     }
 }
 
@@ -260,7 +273,9 @@ async fn all_approved_exact_products_admit_and_compile_without_changing_recipe_b
         .import_bytes(PROJECT_ID, "last.png", &png_bytes([100, 110, 120, 255]))
         .await
         .unwrap();
-    for (name, (version, recipe_id)) in AUTHORIZED_PACKAGES.iter().zip(&f.pairs) {
+    let audio =
+        phase2_inputs::managed_media(&f, &image, ai_studio_lib::domain::AssetType::Audio).await;
+    for (name, (version, recipe_id)) in &f.approved_pairs {
         assert!(
             f.registry
                 .is_available_for_new_generation(version, recipe_id)
@@ -291,6 +306,12 @@ async fn all_approved_exact_products_admit_and_compile_without_changing_recipe_b
                     request.items[0].values.insert(
                         key.clone(),
                         GenerationInputValue::ImageAssets(vec![image.id.clone()]),
+                    );
+                }
+                InputDefinition::Audios { required: true, .. } => {
+                    request.items[0].values.insert(
+                        key.clone(),
+                        GenerationInputValue::AudioAssets(vec![audio.id.clone()]),
                     );
                 }
                 _ => {}
