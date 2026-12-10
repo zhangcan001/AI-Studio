@@ -4163,9 +4163,9 @@ mod tests {
         );
         let first = service.sync().await.unwrap();
         assert_eq!(first.invalid, 0, "{:?}", first.errors);
-        assert_eq!(first.inserted, 11);
+        assert_eq!(first.inserted, 15);
         let second = service.sync().await.unwrap();
-        assert_eq!(second.reused, 11);
+        assert_eq!(second.reused, 15);
         assert_eq!(second.inserted, 0);
         let versions = SqliteWorkflowRuntimeRepository::new(pool.clone())
             .list_versions_for_workflow("wfl_minimax_h3_reference_standard")
@@ -4466,8 +4466,8 @@ mod tests {
         ensure_installed(directory.path()).unwrap();
         let installed = std::fs::read_dir(directory.path()).unwrap().count();
         assert_eq!(
-            installed, 11,
-            "four quality modes, standard, four Veda versions, and two Pika packages install"
+            installed, 15,
+            "four quality modes, four flagship packages, standard, four Veda versions, and two Pika packages install"
         );
         assert!(!directory
             .path()

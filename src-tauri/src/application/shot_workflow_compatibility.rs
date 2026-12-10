@@ -275,30 +275,55 @@ mod tests {
     }
 
     #[test]
-    fn four_authorized_recipe_shapes_are_complete_without_legacy_ref2va_image_bounds() {
+    fn quality_and_flagship_recipes_use_their_declared_shot_inputs() {
         let expected = [
-            ShotVideoInputMode::TextOnly,
-            ShotVideoInputMode::SingleImage {
-                key: "first_frame".into(),
-            },
-            ShotVideoInputMode::FirstLast,
-            ShotVideoInputMode::ReferenceMedia,
+            (
+                "minimax_h3_fl2va_t2v_quality_2_2_0",
+                ShotVideoInputMode::TextOnly,
+            ),
+            (
+                "minimax_h3_fl2va_i2v_quality_2_2_0",
+                ShotVideoInputMode::SingleImage {
+                    key: "first_frame".into(),
+                },
+            ),
+            (
+                "minimax_h3_fl2va_first_last_quality_2_2_0",
+                ShotVideoInputMode::FirstLast,
+            ),
+            (
+                "minimax_h3_reference_video_quality_2_2_0",
+                ShotVideoInputMode::ReferenceMedia,
+            ),
+            (
+                "minimax_h3_fl2va_first_last_selflift_1_0_0",
+                ShotVideoInputMode::FirstLast,
+            ),
+            (
+                "minimax_h3_reference_selflift_cinema_1_0_0",
+                ShotVideoInputMode::ReferenceMedia,
+            ),
+            (
+                "minimax_h3_reference_action_apex_1_0_0",
+                ShotVideoInputMode::ReferenceMedia,
+            ),
+            (
+                "minimax_h3_reference_audiolock_dialogue_1_0_0",
+                ShotVideoInputMode::ReferenceMedia,
+            ),
         ];
-        for (package, mode) in crate::application::minimax_video_product_policy::AUTHORIZED_PACKAGES
-            .into_iter()
-            .zip(expected)
-        {
-            let yaml = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("runtime_packages")
-                    .join(package)
-                    .join("recipe.yaml"),
-            )
-            .unwrap();
-            let recipe = crate::compiler::RecipeParser::parse(&yaml).unwrap();
+        for (package, mode) in expected {
+            assert!(
+                crate::application::minimax_video_product_policy::AUTHORIZED_PACKAGES
+                    .contains(&package)
+            );
+            let embedded = crate::application::builtin_runtime_packages::embedded_package(package)
+                .expect("approved package must be embedded");
+            let yaml = std::str::from_utf8(&embedded.recipe_yaml).unwrap();
+            let recipe = crate::compiler::RecipeParser::parse(yaml).unwrap();
             let classified = classify_shot_recipe(ShotStage::Video, package, &recipe).unwrap();
-            assert_eq!(classified.input_mode, mode);
-            assert!(classified.ref2va_bounds.is_none());
+            assert_eq!(classified.input_mode, mode, "{package}");
+            assert!(classified.ref2va_bounds.is_none(), "{package}");
         }
     }
 

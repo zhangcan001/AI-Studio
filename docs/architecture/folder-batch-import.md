@@ -36,8 +36,10 @@ Replace generator identities below with the **exact installed workflowVersionId 
 Modes:
 - `image`: one explicit `firstFrame`, and a single-image Recipe whose key is `first_frame`.
 - `firstLast`: independent `firstFrame` and `lastFrame`; never infer one from the other.
-- `reference`: `references` plus explicit `@` entity covers; requires the formal three-field ReferenceMedia Recipe. Folder v1 accepts source images only. It does not infer compatibility from workflow names.
-- This directory format does not add a T2V mode; existing T2V production elsewhere is unchanged.
+- `reference`: `references` and `@` entity covers provide images. `referenceVideos` and `referenceAudios` bind to the matching Recipe inputs, and audio requires an image or video.
+- `text`: the prompt supplies the video input.
+
+The manifest's `generators` object provides per-mode defaults. A shot's optional `generator` provides its exact `workflowVersionId` and `recipeId` and takes precedence over the default. Preview validates the pair against the shot's mode and declared media.
 
 `resolutionPreset` is an official MP tag, not a 480p/720p label. Alternatively specify both exact `width` and `height`. Do not combine the two resolution styles at the same level. The formal H3 compiler owns real duration, resolution and media constraints; the manifest's structural envelope does not override a Recipe's narrower limits (including the usual 4-second minimum).
 
