@@ -3165,7 +3165,29 @@ pub mod folder_batch_import_service {
                         }
                         match fingerprint_reference_media(root, &file, kind) {
                             Ok(digest) => {
-                                file_sha256.insert(file, digest);
+                                let Some(services) = &self.commit_services else {
+                                    row_error(
+                                        row,
+                                        failure("MEDIA_PROBE_UNAVAILABLE", "素材检查服务不可用"),
+                                    );
+                                    continue;
+                                };
+                                if services
+                                    .source
+                                    .check_folder_media_metadata(root, &file, kind)
+                                    .await
+                                    .is_ok()
+                                {
+                                    file_sha256.insert(file, digest);
+                                } else {
+                                    row_error(row, failure(
+                                        match kind {
+                                            SourceMediaKind::Audio => "AUDIO_INVALID",
+                                            SourceMediaKind::Video => "VIDEO_INVALID",
+                                        },
+                                        "无法读取参考媒体的时长或视频尺寸，请检查文件并确认 ffprobe 可用",
+                                    ));
+                                }
                             }
                             Err(error) => row_error(row, error),
                         }
@@ -5388,9 +5410,8 @@ pub mod folder_batch_import_service {
             let reference = &mut manifest.shots[1];
             reference.reference_videos = vec!["clip.mp4".into()];
             reference.reference_audios = vec!["line.wav".into()];
-            for file in ["clip.mp4", "line.wav"] {
-                std::fs::write(fixture.root.join(file), b"this is a text file").unwrap();
-            }
+            std::fs::write(fixture.root.join("clip.mp4"), b"this is a text file").unwrap();
+            std::fs::write(fixture.root.join("line.wav"), b"RIFF\x04\x00\x00\x00WAVE").unwrap();
             std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
 
             let view = fixture

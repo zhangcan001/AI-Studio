@@ -1,5 +1,5 @@
 use crate::application::image_inspection::{generate_thumbnail, inspect_bytes};
-use crate::application::media_probe::{CommandMediaProbe, MediaProbe};
+use crate::application::media_probe::{CommandMediaProbe, MediaProbe, VideoMetadata};
 use crate::application::ports::{
     AssetReadStream, AssetRepository, AssetStore, AssetWriteSession, Clock, ProjectRepository,
     RepositoryError,
@@ -457,6 +457,43 @@ impl SourceAssetImportService {
         .await
     }
 
+    pub(crate) async fn check_folder_media_metadata(
+        &self,
+        root: &Path,
+        relative: &str,
+        kind: SourceMediaKind,
+    ) -> Result<(), SourceAssetImportError> {
+        open_import_file(root, relative)
+            .map_err(|error| invalid_source_error(kind, error.to_string()))?;
+        self.required_media_metadata(&root.join(relative), kind)
+            .await
+            .map(|_| ())
+    }
+
+    async fn required_media_metadata(
+        &self,
+        path: &Path,
+        kind: SourceMediaKind,
+    ) -> Result<VideoMetadata, SourceAssetImportError> {
+        let metadata = match kind {
+            SourceMediaKind::Video => self.media_probe.probe_video(path).await,
+            SourceMediaKind::Audio => VideoMetadata {
+                duration_ms: self.media_probe.probe_audio(path).await.duration_ms,
+                ..VideoMetadata::default()
+            },
+        };
+        if metadata.duration_ms.unwrap_or(0) == 0
+            || (kind == SourceMediaKind::Video
+                && (metadata.width.unwrap_or(0) == 0 || metadata.height.unwrap_or(0) == 0))
+        {
+            return Err(invalid_source_error(
+                kind,
+                "media duration or video dimensions could not be read; ffprobe is required",
+            ));
+        }
+        Ok(metadata)
+    }
+
     async fn import_media_file(
         &self,
         project_id: &str,
@@ -558,55 +595,38 @@ impl SourceAssetImportService {
             "source import: media file published, probing started"
         );
         let mut stored_paths = vec![stored.path.clone()];
-        let media_probe = &self.media_probe;
-        let (width, height, duration_ms, thumbnail_path) = match kind {
-            SourceMediaKind::Video => {
-                let metadata = media_probe.probe_video(&stored.path).await;
-                if metadata.width.unwrap_or(0) == 0
-                    || metadata.height.unwrap_or(0) == 0
-                    || metadata.duration_ms.unwrap_or(0) == 0
+        let VideoMetadata {
+            width,
+            height,
+            duration_ms,
+        } = match self.required_media_metadata(&stored.path, kind).await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                self.compensate(&stored_paths).await;
+                return Err(error);
+            }
+        };
+        let thumbnail_path = if kind == SourceMediaKind::Video {
+            if let Some(poster) = self.media_probe.generate_video_poster(&stored.path).await {
+                match self
+                    .asset_store
+                    .write_video_poster(&project_root, &asset_id, &poster)
+                    .await
                 {
-                    self.compensate(&stored_paths).await;
-                    return Err(invalid_source_error(kind, "video could not be decoded with dimensions and duration; ffprobe is required"));
-                }
-                let thumbnail_path = if let Some(poster) =
-                    media_probe.generate_video_poster(&stored.path).await
-                {
-                    match self
-                        .asset_store
-                        .write_video_poster(&project_root, &asset_id, &poster)
-                        .await
-                    {
-                        Ok(stored_poster) => {
-                            stored_paths.push(stored_poster.path.clone());
-                            Some(stored_poster.path.display().to_string())
-                        }
-                        Err(error) => {
-                            tracing::warn!(asset_id = %asset_id, error_type = std::any::type_name_of_val(&error), "source video poster write skipped");
-                            None
-                        }
+                    Ok(stored_poster) => {
+                        stored_paths.push(stored_poster.path.clone());
+                        Some(stored_poster.path.display().to_string())
                     }
-                } else {
-                    None
-                };
-                (
-                    metadata.width,
-                    metadata.height,
-                    metadata.duration_ms,
-                    thumbnail_path,
-                )
-            }
-            SourceMediaKind::Audio => {
-                let metadata = media_probe.probe_audio(&stored.path).await;
-                if metadata.duration_ms.unwrap_or(0) == 0 {
-                    self.compensate(&stored_paths).await;
-                    return Err(invalid_source_error(
-                        kind,
-                        "audio could not be decoded with duration; ffprobe is required",
-                    ));
+                    Err(error) => {
+                        tracing::warn!(asset_id = %asset_id, error_type = std::any::type_name_of_val(&error), "source video poster write skipped");
+                        None
+                    }
                 }
-                (None, None, metadata.duration_ms, None)
+            } else {
+                None
             }
+        } else {
+            None
         };
         tracing::info!(?kind, "source import: media validation complete");
         let metadata = json!({
