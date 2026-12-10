@@ -248,6 +248,7 @@ pub mod workflow_file_service;
 
 /// Folder import coordinates existing authorities; it is not a production executor.
 pub mod folder_batch_import_service {
+    use super::source_asset_import_service::{self, SourceMediaKind};
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use std::collections::{BTreeMap, BTreeSet};
@@ -286,6 +287,9 @@ pub mod folder_batch_import_service {
         pub id: Option<String>,
         pub name: Option<String>,
         pub mode: Option<Mode>,
+        /// Optional per-shot generator override (e.g. route action/dialogue shots to specialized H3 recipes).
+        #[serde(default)]
+        pub generator: Option<Generator>,
         /// Shot description (detailed_description body); `description` is accepted as an alias.
         #[serde(alias = "description")]
         pub prompt: String,
@@ -302,6 +306,10 @@ pub mod folder_batch_import_service {
         pub last_frame: Option<String>,
         #[serde(default)]
         pub references: Vec<String>,
+        #[serde(default)]
+        pub reference_videos: Vec<String>,
+        #[serde(default)]
+        pub reference_audios: Vec<String>,
         #[serde(default)]
         pub characters: Vec<String>,
         /// 构图用途: name of the composition entity governing the opening frame.
@@ -398,6 +406,10 @@ pub mod folder_batch_import_service {
         pub reference_preview: Vec<String>,
         #[serde(skip)]
         pub references: Vec<String>,
+        #[serde(skip)]
+        pub reference_videos: Vec<String>,
+        #[serde(skip)]
+        pub reference_audios: Vec<String>,
         pub errors: Vec<crate::application::shot_bulk_service::BulkIssue>,
         pub warnings: Vec<crate::application::shot_bulk_service::BulkIssue>,
     }
@@ -411,6 +423,21 @@ pub mod folder_batch_import_service {
             && path
                 .split('/')
                 .all(|p| !p.is_empty() && p != "." && p != "..")
+    }
+    fn file_extension(path: &str) -> Option<String> {
+        Path::new(path)
+            .extension()?
+            .to_str()
+            .map(str::to_ascii_lowercase)
+    }
+
+    fn media_kind_for_path(path: &str) -> Option<SourceMediaKind> {
+        let ext = file_extension(path)?;
+        match ext.as_str() {
+            "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" => Some(SourceMediaKind::Audio),
+            "mp4" | "mov" | "webm" | "mkv" => Some(SourceMediaKind::Video),
+            _ => None,
+        }
     }
     /// Names the offending manifest field and its position; validation is unchanged.
     pub(crate) fn manifest_error_message(error: &serde_json::Error) -> String {
@@ -609,7 +636,10 @@ pub mod folder_batch_import_service {
                         format!("提示词应为 1–{MAX_PROMPT_CHARS} 字"),
                     ));
                 }
-                let generator = manifest.generators.get(&mode).cloned();
+                let generator = shot
+                    .generator
+                    .clone()
+                    .or_else(|| manifest.generators.get(&mode).cloned());
                 if generator.as_ref().is_none_or(|g| {
                     g.workflow_version_id.trim().is_empty() || g.recipe_id.trim().is_empty()
                 }) {
@@ -631,6 +661,8 @@ pub mod folder_batch_import_service {
                         shot.first_frame.is_some()
                             && shot.last_frame.is_some()
                             && shot.references.is_empty()
+                            && shot.reference_videos.is_empty()
+                            && shot.reference_audios.is_empty()
                             && shot.characters.is_empty()
                             && !has_at
                     }
@@ -638,6 +670,8 @@ pub mod folder_batch_import_service {
                         shot.first_frame.is_some()
                             && shot.last_frame.is_none()
                             && shot.references.is_empty()
+                            && shot.reference_videos.is_empty()
+                            && shot.reference_audios.is_empty()
                             && shot.characters.is_empty()
                             && !has_at
                     }
@@ -645,6 +679,8 @@ pub mod folder_batch_import_service {
                         shot.first_frame.is_none()
                             && shot.last_frame.is_none()
                             && shot.references.is_empty()
+                            && shot.reference_videos.is_empty()
+                            && shot.reference_audios.is_empty()
                             && shot.characters.is_empty()
                             && !has_at
                     }
@@ -652,6 +688,7 @@ pub mod folder_batch_import_service {
                         shot.first_frame.is_none()
                             && shot.last_frame.is_none()
                             && (!shot.references.is_empty()
+                                || !shot.reference_videos.is_empty()
                                 || super::shot_video_input_service::ref2va_prompt_texts(
                                     &shot.prompt,
                                     &prompt_sections,
@@ -688,6 +725,8 @@ pub mod folder_batch_import_service {
                     .iter()
                     .chain(shot.last_frame.iter())
                     .chain(shot.references.iter())
+                    .chain(shot.reference_videos.iter())
+                    .chain(shot.reference_audios.iter())
                     .any(|p| !safe_relative_path(p))
                 {
                     errors.push(failure("PATH_OUTSIDE_ROOT", "仅接受根目录内安全的相对路径"));
@@ -741,6 +780,8 @@ pub mod folder_batch_import_service {
                     opening_composition: shot.opening_composition.clone(),
                     ending_composition: shot.ending_composition.clone(),
                     references: shot.references.clone(),
+                    reference_videos: shot.reference_videos.clone(),
+                    reference_audios: shot.reference_audios.clone(),
                     errors: errors
                         .into_iter()
                         .map(|e| crate::application::shot_bulk_service::BulkIssue {
@@ -877,6 +918,7 @@ pub mod folder_batch_import_service {
                     id: None,
                     name: Some(format!("镜头 {:03}", i + 1)),
                     mode: Some(mode.clone()),
+                    generator: None,
                     prompt,
                     style: None,
                     summary: None,
@@ -885,6 +927,8 @@ pub mod folder_batch_import_service {
                     first_frame: first,
                     last_frame: None,
                     references,
+                    reference_videos: vec![],
+                    reference_audios: vec![],
                     characters: vec![],
                     opening_composition: None,
                     ending_composition: None,
@@ -2652,6 +2696,7 @@ pub mod folder_batch_import_service {
                     id: None,
                     name: Some(spec.name),
                     mode: Some(shot_mode),
+                    generator: None,
                     prompt: spec.prompt,
                     style: None,
                     summary: None,
@@ -2660,6 +2705,8 @@ pub mod folder_batch_import_service {
                     first_frame,
                     last_frame,
                     references,
+                    reference_videos: vec![],
+                    reference_audios: vec![],
                     characters: vec![],
                     opening_composition: None,
                     ending_composition: None,
@@ -3073,7 +3120,7 @@ pub mod folder_batch_import_service {
                     }
                 }
                 for file in files {
-                    if file_sha256.contains_key(&file) {
+                    if scanned.contains(&file) && file_sha256.contains_key(&file) {
                         continue;
                     }
                     match read_file(
@@ -3087,10 +3134,8 @@ pub mod folder_batch_import_service {
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("");
                             if !scanned.contains(&file)
-                                || super::source_asset_import_service::inspect_import_image(
-                                    name, &bytes,
-                                )
-                                .is_err()
+                                || source_asset_import_service::inspect_import_image(name, &bytes)
+                                    .is_err()
                             {
                                 row_error(
                                     row,
@@ -3104,6 +3149,26 @@ pub mod folder_batch_import_service {
                             }
                         }
                         Err(error) => row_error(row, error),
+                    }
+                }
+                for (media_files, kind) in [
+                    (row.reference_audios.clone(), SourceMediaKind::Audio),
+                    (row.reference_videos.clone(), SourceMediaKind::Video),
+                ] {
+                    for file in media_files {
+                        if media_kind_for_path(&file) != Some(kind) {
+                            row_error(row, invalid_reference_media(kind));
+                            continue;
+                        }
+                        if file_sha256.contains_key(&file) {
+                            continue;
+                        }
+                        match fingerprint_reference_media(root, &file, kind) {
+                            Ok(digest) => {
+                                file_sha256.insert(file, digest);
+                            }
+                            Err(error) => row_error(row, error),
+                        }
                     }
                 }
                 row.reference_count = reference_paths.iter().collect::<BTreeSet<_>>().len();
@@ -3292,11 +3357,15 @@ pub mod folder_batch_import_service {
                 shot_id: None,
             });
     }
-    fn read_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, ImportFailure> {
+    fn checked_import_file(
+        root: &Path,
+        relative: &str,
+        limit: u64,
+    ) -> Result<(std::fs::File, u64), ImportFailure> {
         if !safe_relative_path(relative) {
             return Err(failure("PATH_OUTSIDE_ROOT", "拒绝不安全相对路径"));
         }
-        let file = super::source_asset_import_service::open_import_file(root, relative)
+        let file = source_asset_import_service::open_import_file(root, relative)
             .map_err(|_| failure("FILE_NOT_FOUND", "文件不可安全读取、丢失或已被替换"))?;
         let size = file
             .metadata()
@@ -3305,6 +3374,11 @@ pub mod folder_batch_import_service {
         if size > limit {
             return Err(failure("SCAN_LIMIT_EXCEEDED", "文件超过安全大小限制"));
         }
+        Ok((file, size))
+    }
+
+    fn read_file(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, ImportFailure> {
+        let (file, size) = checked_import_file(root, relative, limit)?;
         let mut bytes = Vec::new();
         file.take(limit + 1)
             .read_to_end(&mut bytes)
@@ -3313,6 +3387,46 @@ pub mod folder_batch_import_service {
             return Err(failure("STALE_PREVIEW", "文件在读取期间发生变化"));
         }
         Ok(bytes)
+    }
+
+    fn invalid_reference_media(kind: SourceMediaKind) -> ImportFailure {
+        match kind {
+            SourceMediaKind::Audio => failure(
+                "AUDIO_INVALID",
+                "参考音频必须是有效的 WAV/MP3/FLAC/OGG/M4A/AAC 文件",
+            ),
+            SourceMediaKind::Video => failure(
+                "VIDEO_INVALID",
+                "参考视频必须是有效的 MP4/MOV/WEBM/MKV 文件",
+            ),
+        }
+    }
+
+    fn fingerprint_reference_media(
+        root: &Path,
+        relative: &str,
+        kind: SourceMediaKind,
+    ) -> Result<String, ImportFailure> {
+        let (mut file, size) = checked_import_file(root, relative, kind.max_bytes())?;
+        let mut prefix = [0; source_asset_import_service::SOURCE_SIGNATURE_BYTES];
+        let len = size.min(prefix.len() as u64) as usize;
+        let prefix = &mut prefix[..len];
+        file.read_exact(prefix)
+            .map_err(|_| invalid_reference_media(kind))?;
+        let extension = file_extension(relative).ok_or_else(|| invalid_reference_media(kind))?;
+        source_asset_import_service::validate_source_signature(kind, &extension, prefix)
+            .map_err(|_| invalid_reference_media(kind))?;
+        let mut hasher = Sha256::new();
+        hasher.update(prefix);
+        let remaining = std::io::copy(
+            &mut file.take(kind.max_bytes() + 1 - len as u64),
+            &mut hasher,
+        )
+        .map_err(|_| invalid_reference_media(kind))?;
+        if remaining + len as u64 != size {
+            return Err(failure("STALE_PREVIEW", "文件在读取期间发生变化"));
+        }
+        Ok(format!("{:x}", hasher.finalize()))
     }
     /// English manifest appearance text for a reused entity whose description
     /// is empty or not English. English text is never overwritten.
@@ -3501,6 +3615,22 @@ pub mod folder_batch_import_service {
                 "reference_images".into(),
                 InputValue::Images(references.to_vec()),
             );
+            if recipe.inputs.contains_key("reference_videos") {
+                values.insert(
+                    "reference_videos".into(),
+                    InputValue::Videos(row.reference_videos.clone()),
+                );
+            } else if !row.reference_videos.is_empty() {
+                return Err(failure("MODE_MISMATCH", "所选 Recipe 不支持参考视频"));
+            }
+            if recipe.inputs.contains_key("reference_audios") {
+                values.insert(
+                    "reference_audios".into(),
+                    InputValue::Audios(row.reference_audios.clone()),
+                );
+            } else if !row.reference_audios.is_empty() {
+                return Err(failure("MODE_MISMATCH", "所选 Recipe 不支持参考音频"));
+            }
         }
         let workflow = WorkflowDocument::parse(definition.workflow_json.clone())
             .map_err(|_| failure("GENERATOR_UNAVAILABLE", "工作流无效"))?;
@@ -3745,6 +3875,8 @@ pub mod folder_batch_import_service {
                     .iter()
                     .chain(r.last_frame.iter())
                     .chain(r.references.iter())
+                    .chain(r.reference_videos.iter())
+                    .chain(r.reference_audios.iter())
             })
             .cloned()
             .collect();
@@ -3883,13 +4015,17 @@ pub mod folder_batch_import_service {
                 }
             }
             for file in &files {
-                let bytes = read_file(
-                    &session.root,
-                    file,
-                    super::source_asset_import_service::MAX_SOURCE_IMAGE_BYTES,
-                )
+                let digest = match media_kind_for_path(file) {
+                    Some(kind) => fingerprint_reference_media(&session.root, file, kind),
+                    None => read_file(
+                        &session.root,
+                        file,
+                        source_asset_import_service::MAX_SOURCE_IMAGE_BYTES,
+                    )
+                    .map(|bytes| sha(&bytes)),
+                }
                 .map_err(|_| failure("STALE_PREVIEW", "引用文件已丢失或无法安全读取"))?;
-                if session.plan.file_sha256.get(file) != Some(&sha(&bytes)) {
+                if session.plan.file_sha256.get(file) != Some(&digest) {
                     return Err(failure("STALE_PREVIEW", "引用文件内容已变化，请重新校验"));
                 }
             }
@@ -4004,13 +4140,34 @@ pub mod folder_batch_import_service {
             let mut assets = BTreeMap::new();
             self.injection("A")?;
             for file in files {
+                let expected_digest = plan
+                    .file_sha256
+                    .get(file)
+                    .ok_or_else(|| stage_failure("A", "STALE_PREVIEW", "缺少预览文件摘要"))?;
+                if let Some(kind) = media_kind_for_path(file) {
+                    let asset = services
+                        .source
+                        .import_verified_folder_media(
+                            project,
+                            &session.root,
+                            file,
+                            kind,
+                            expected_digest,
+                        )
+                        .await
+                        .map_err(|error| source_failure(result, error))?;
+                    let id = asset.id.to_string();
+                    assets.insert(file.clone(), id.clone());
+                    result.imported_asset_ids.push(id);
+                    continue;
+                }
                 let bytes = read_file(
                     &session.root,
                     file,
-                    super::source_asset_import_service::MAX_SOURCE_IMAGE_BYTES,
+                    source_asset_import_service::MAX_SOURCE_IMAGE_BYTES,
                 )
                 .map_err(|_| stage_failure("A", "STALE_PREVIEW", "素材已无法安全读取"))?;
-                if plan.file_sha256.get(file) != Some(&sha(&bytes)) {
+                if *expected_digest != sha(&bytes) {
                     return Err(stage_failure(
                         "A",
                         "STALE_PREVIEW",
@@ -4327,6 +4484,28 @@ pub mod folder_batch_import_service {
                             asset_id: id,
                         }
                     }));
+                    inputs.extend(
+                        row.reference_videos
+                            .iter()
+                            .filter_map(|p| assets.get(p).cloned())
+                            .enumerate()
+                            .map(|(i, id)| ShotVideoInputAsset {
+                                input_key: "reference_videos".into(),
+                                ordinal: i as i64,
+                                asset_id: id,
+                            }),
+                    );
+                    inputs.extend(
+                        row.reference_audios
+                            .iter()
+                            .filter_map(|p| assets.get(p).cloned())
+                            .enumerate()
+                            .map(|(i, id)| ShotVideoInputAsset {
+                                input_key: "reference_audios".into(),
+                                ordinal: i as i64,
+                                asset_id: id,
+                            }),
+                    );
                 }
                 let pair = row
                     .generator
@@ -5201,6 +5380,32 @@ pub mod folder_batch_import_service {
             );
             f.pool.close().await;
         }
+        #[tokio::test]
+        async fn folder_preview_rejects_mislabeled_reference_media_before_writes() {
+            let fixture = preview_fixture().await;
+            let path = fixture.root.join("manifest.json");
+            let mut manifest = parse_manifest(&std::fs::read(&path).unwrap()).unwrap();
+            let reference = &mut manifest.shots[1];
+            reference.reference_videos = vec!["clip.mp4".into()];
+            reference.reference_audios = vec!["line.wav".into()];
+            for file in ["clip.mp4", "line.wav"] {
+                std::fs::write(fixture.root.join(file), b"this is a text file").unwrap();
+            }
+            std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+            let view = fixture
+                .service
+                .pick(TEST_PROJECT, fixture.root.clone())
+                .await
+                .unwrap();
+            assert_eq!(view.valid_count, 1, "{:?}", view.rows);
+            for code in ["VIDEO_INVALID", "AUDIO_INVALID"] {
+                assert!(view.rows[1].errors.iter().any(|issue| issue.code == code));
+            }
+            assert_eq!(count(&fixture.pool, "assets").await, 0);
+            fixture.pool.close().await;
+        }
+
         #[tokio::test]
         async fn rescan_has_versioned_suffix_and_discard_or_expiry_cannot_reopen() {
             let fixture = preview_fixture().await;
@@ -6925,6 +7130,44 @@ pub mod folder_batch_import_service {
             assert_eq!(committed.created_shot_ids.len(), 3);
             assert!(committed.batch_id.is_some());
             f.pool.close().await;
+        }
+
+        #[test]
+        fn per_shot_generator_override_and_reference_audios_parse_cleanly() {
+            let parsed = parse_manifest(br#"{
+                "format": "ai-studio-shot-batch",
+                "version": 1,
+                "name": "Mixed H3 Flagship Batch",
+                "generators": {
+                    "reference": {"workflowVersionId": "wfv-cinema", "recipeId": "rcp-cinema"}
+                },
+                "shots": [
+                    {
+                        "name": "Shot 01 Drama",
+                        "mode": "reference",
+                        "prompt": "Slow dolly in on <Picture 1>.",
+                        "references": ["images/hero.png"]
+                    },
+                    {
+                        "name": "Shot 02 AudioLock Dialogue",
+                        "mode": "reference",
+                        "generator": {"workflowVersionId": "wfv-audiolock", "recipeId": "rcp-audiolock"},
+                        "prompt": "<Picture 1> delivers dialogue synced to locked audio.",
+                        "references": ["images/hero.png"],
+                        "referenceAudios": ["audio/line02.wav"]
+                    }
+                ]
+            }"#).expect("manifest with per-shot generator and referenceAudios should parse");
+            assert_eq!(parsed.shots.len(), 2);
+            assert!(parsed.shots[0].generator.is_none());
+            assert_eq!(
+                parsed.shots[1]
+                    .generator
+                    .as_ref()
+                    .map(|g| g.recipe_id.as_str()),
+                Some("rcp-audiolock")
+            );
+            assert_eq!(parsed.shots[1].reference_audios, vec!["audio/line02.wav"]);
         }
     }
 }

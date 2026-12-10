@@ -154,6 +154,20 @@ def build_suite(database, output):
 
 
 class Regressions(unittest.TestCase):
+    def test_import_schema_accepts_per_shot_generator_and_ordered_media(self):
+        manifest = {
+            "format": "ai-studio-shot-batch", "version": 1, "name": "Mixed media",
+            "generators": {}, "shots": [{
+                "mode": "reference", "prompt": "The clock on <Video 1> ticks in time with <Audio 1>.",
+                "generator": {"workflowVersionId": "wfv-test", "recipeId": "rcp-test"},
+                "referenceVideos": ["media/clock.mp4"], "referenceAudios": ["media/tick.wav"],
+            }],
+        }
+        director.schema_check("AI_STUDIO_IMPORT_SCHEMA.json", manifest)
+        manifest["shots"][0]["referenceAudios"] = ["../outside.wav"]
+        with self.assertRaises(ValueError):
+            director.schema_check("AI_STUDIO_IMPORT_SCHEMA.json", manifest)
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()

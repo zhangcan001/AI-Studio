@@ -1,4 +1,4 @@
-// Runs against an owned Native app and database. Requires an embedded-frontend debug build.
+// Runs against an owned Native app and database with an embedded frontend.
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,10 +71,21 @@ try {
     }
   }
   assert(socket, 'Owned app debugger was unavailable');
+  let page;
   while (Date.now() < deadline) {
-    if (await evaluate("!!window.__TAURI_INTERNALS__?.invoke && !!document.querySelector('.v3-shell')")) break;
+    page = await evaluate("({ url: location.href, ready: !!window.__TAURI_INTERNALS__?.invoke && !!document.querySelector('.v3-shell') })");
+    const url = new URL(page.url);
+    if (url.protocol === 'chrome-error:') break;
+    if (page.ready) {
+      assert(
+        url.protocol === 'tauri:' || (['http:', 'https:'].includes(url.protocol) && url.hostname === 'tauri.localhost'),
+        'Use a Tauri build with the embedded frontend for Native acceptance',
+      );
+      break;
+    }
     await sleep(250);
   }
+  assert(page?.ready, 'Embedded AI Studio frontend failed to load');
   const project = await invoke('project_create', { name: 'H3 isolated acceptance', description: '' });
   result.project = project.id;
   const catalog = await invoke('product_generators_list', { projectId: project.id, stage: 'video' });

@@ -1255,7 +1255,7 @@ mod lifecycle_e2e {
         );
         let fresh = environment.services(CapabilityFixture::Ready, None);
         let fresh_sync = fresh.library_service.sync().await.unwrap();
-        assert_eq!(fresh_sync.packages_found, 11);
+        assert_eq!(fresh_sync.packages_found, 15);
         assert_eq!(fresh_sync.invalid, 0);
         let mut installed = fresh
             .runtime_repository
@@ -1301,8 +1301,8 @@ mod lifecycle_e2e {
             .sync()
             .await
             .expect("fresh runtime package discovery should sync");
-        // Existing installations retain historical Krea2 plus eleven approved video packages.
-        assert_eq!(first_sync.packages_found, 12);
+        // Existing installations retain historical Krea2 plus fifteen approved video packages.
+        assert_eq!(first_sync.packages_found, 16);
         assert_eq!(first_sync.invalid, 0, "{:?}", first_sync.errors);
 
         let versions = services
@@ -1325,7 +1325,11 @@ mod lifecycle_e2e {
             ("wfl_minimax_h3_fl2va_t2v_quality", "2.2.0"),
             ("wfl_minimax_h3_fl2va_i2v_quality", "2.2.0"),
             ("wfl_minimax_h3_fl2va_first_last_quality", "2.2.0"),
+            ("wfl_minimax_h3_fl2va_first_last_selflift", "1.0.0"),
             ("wfl_minimax_h3_reference_video_quality", "2.2.0"),
+            ("wfl_minimax_h3_reference_selflift_cinema", "1.0.0"),
+            ("wfl_minimax_h3_reference_action_apex", "1.0.0"),
+            ("wfl_minimax_h3_reference_audiolock_dialogue", "1.0.0"),
             ("wfl_minimax_h3_reference_standard", "1.0.0"),
             ("wfl_minimax_h3_reference_pika_8step", "1.0.0"),
             ("wfl_minimax_h3_reference_pika_flex_6step", "1.0.0"),
@@ -1376,7 +1380,7 @@ mod lifecycle_e2e {
             )
             .with_new_generation_admission(registry.clone());
         let catalog = catalog_service.list().await.unwrap();
-        assert_eq!(catalog.len(), 8);
+        assert_eq!(catalog.len(), 12);
         let old_pika = catalog
             .iter()
             .position(|v| {
@@ -1506,7 +1510,7 @@ mod lifecycle_e2e {
             .sync()
             .await
             .expect("second runtime package sync should complete");
-        assert_eq!(second_sync.packages_found, 12);
+        assert_eq!(second_sync.packages_found, 16);
         assert_eq!(second_sync.invalid, 0, "{:?}", second_sync.errors);
         let repeated_versions = services
             .runtime_repository

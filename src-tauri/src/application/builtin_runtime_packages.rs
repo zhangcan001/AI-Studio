@@ -13,6 +13,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "builtin_h3_flagship_workflows.rs"]
+mod h3_flagship_workflows;
 #[path = "builtin_pika_flex_reference.rs"]
 mod pika_flex_reference;
 #[path = "builtin_pika_reference.rs"]
@@ -3214,6 +3216,30 @@ const VEDA_REFERENCE_V1_3_WORKFLOW: &str = r####"{
 "####;
 
 const PACKAGES: &[BuiltinPackage] = &[
+    BuiltinPackage {
+        directory: "minimax_h3_reference_selflift_cinema_1_0_0",
+        manifest: h3_flagship_workflows::selflift_cinema::MANIFEST,
+        recipe: h3_flagship_workflows::selflift_cinema::RECIPE,
+        workflow: h3_flagship_workflows::selflift_cinema::WORKFLOW,
+    },
+    BuiltinPackage {
+        directory: "minimax_h3_reference_action_apex_1_0_0",
+        manifest: h3_flagship_workflows::action_apex::MANIFEST,
+        recipe: h3_flagship_workflows::action_apex::RECIPE,
+        workflow: h3_flagship_workflows::action_apex::WORKFLOW,
+    },
+    BuiltinPackage {
+        directory: "minimax_h3_reference_audiolock_dialogue_1_0_0",
+        manifest: h3_flagship_workflows::audiolock_dialogue::MANIFEST,
+        recipe: h3_flagship_workflows::audiolock_dialogue::RECIPE,
+        workflow: h3_flagship_workflows::audiolock_dialogue::WORKFLOW,
+    },
+    BuiltinPackage {
+        directory: "minimax_h3_fl2va_first_last_selflift_1_0_0",
+        manifest: h3_flagship_workflows::first_last_selflift::MANIFEST,
+        recipe: h3_flagship_workflows::first_last_selflift::RECIPE,
+        workflow: h3_flagship_workflows::first_last_selflift::WORKFLOW,
+    },
     BuiltinPackage {
         directory: "minimax_h3_reference_pika_flex_6step_1_0_0",
         manifest: pika_flex_reference::MANIFEST,

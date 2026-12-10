@@ -2,6 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "AI Studio folder batch manifest V1 structural subset",
   "type": "object",
+  "$defs": {
+    "generator": {
+      "type": "object",
+      "properties": {
+        "workflowVersionId": {"type": "string", "minLength": 1},
+        "recipeId": {"type": "string", "minLength": 1}
+      },
+      "required": ["workflowVersionId", "recipeId"],
+      "additionalProperties": false
+    },
+    "referenceMedia": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
+      }
+    }
+  },
   "properties": {
     "format": {
       "const": "ai-studio-shot-batch"
@@ -16,78 +36,10 @@
     "generators": {
       "type": "object",
       "properties": {
-        "text": {
-          "type": "object",
-          "properties": {
-            "workflowVersionId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "recipeId": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "workflowVersionId",
-            "recipeId"
-          ],
-          "additionalProperties": false
-        },
-        "image": {
-          "type": "object",
-          "properties": {
-            "workflowVersionId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "recipeId": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "workflowVersionId",
-            "recipeId"
-          ],
-          "additionalProperties": false
-        },
-        "firstLast": {
-          "type": "object",
-          "properties": {
-            "workflowVersionId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "recipeId": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "workflowVersionId",
-            "recipeId"
-          ],
-          "additionalProperties": false
-        },
-        "reference": {
-          "type": "object",
-          "properties": {
-            "workflowVersionId": {
-              "type": "string",
-              "minLength": 1
-            },
-            "recipeId": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "workflowVersionId",
-            "recipeId"
-          ],
-          "additionalProperties": false
-        }
+        "text": {"$ref": "#/$defs/generator"},
+        "image": {"$ref": "#/$defs/generator"},
+        "firstLast": {"$ref": "#/$defs/generator"},
+        "reference": {"$ref": "#/$defs/generator"}
       },
       "required": [],
       "additionalProperties": false
@@ -272,6 +224,7 @@
               "reference"
             ]
           },
+          "generator": {"$ref": "#/$defs/generator"},
           "id": {
             "type": "string",
             "minLength": 1
@@ -324,6 +277,8 @@
               "pattern": "^(?![/\\\\~]|[A-Za-z]:|.*://)(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[^\\u0000]+$"
             }
           },
+          "referenceAudios": {"$ref": "#/$defs/referenceMedia"},
+          "referenceVideos": {"$ref": "#/$defs/referenceMedia"},
           "characters": {
             "type": "array",
             "items": {

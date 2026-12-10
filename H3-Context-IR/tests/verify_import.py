@@ -32,7 +32,7 @@ def verify_media(asset, relative_path):
 verified = []
 for shot, (status, task, workflow, recipe, raw) in zip(manifest["shots"], items, strict=True):
     fields = json.loads(raw)
-    pin = manifest["generators"][shot["mode"]]
+    pin = shot["generator"] if "generator" in shot else manifest["generators"][shot["mode"]]
     assert status == "PENDING" and task is None
     assert (workflow, recipe) == (pin["workflowVersionId"], pin["recipeId"])
     assert fields["prompt"]["value"] == shot["prompt"], shot["id"]
@@ -40,9 +40,11 @@ for shot, (status, task, workflow, recipe, raw) in zip(manifest["shots"], items,
     for key, wire in (("first_frame", "firstFrame"), ("last_frame", "lastFrame")):
         if wire in shot:
             verify_media(fields[key]["assetId"], shot[wire])
-    if "references" in shot:
-        for asset, path in zip(fields["reference_images"]["assetIds"], shot["references"], strict=True):
-            verify_media(asset, path)
+    for key, wire in (("reference_images", "references"), ("reference_videos", "referenceVideos"),
+                      ("reference_audios", "referenceAudios")):
+        if shot.get(wire):
+            for asset, path in zip(fields[key]["assetIds"], shot[wire], strict=True):
+                verify_media(asset, path)
     verified.append({"case": shot["id"], "mode": shot["mode"], "frozen_prompt_and_media": "PASS"})
 tasks, = connection.execute("SELECT COUNT(*) FROM tasks").fetchone()
 assert tasks == 0

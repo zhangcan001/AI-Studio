@@ -10,11 +10,11 @@
 
 - 根字段 `format: ai-studio-shot-batch`、`version: 1`、`name`、`generators`、`shots`，可选 `defaults`、`characters` 和 `queue`。现代清单拒绝未知字段。历史 `h3-batch.json`、`h3-omni-batch.json` 由另一条兼容分支解析。
 - 行模式为 `text`、`image`、`firstLast`、`reference`。`prompt` 是视频文本，`description` 为其别名，可另写 `style`、`summary`、`soundscape`、`music` 供 Ref2VA 编译。已经包含合法六个段头的 Ref2VA 文本由现有编译器保留；使用实体 `@` 和构图排序的工作流另有绑定规则。本适配器使用显式固定顺序及完整文本。
-- `image` 只填 `firstFrame`。`firstLast` 填独立的 `firstFrame`、`lastFrame`。`reference` 填显式 `references` 图片列表，可选 `characters`，并可用场景、道具和构图实体。`text` 使用纯文字。目录清单没有视频或音频引用字段，也没有单尾帧模式。
+- `image` 填 `firstFrame`。`firstLast` 填独立的 `firstFrame`、`lastFrame`。`reference` 可填 `references`（图片）、`referenceVideos` 和 `referenceAudios`，也可用角色、场景、道具和构图实体。音频需搭配图片或视频，生成器需支持所填媒体槽位。`text` 使用纯文字。
 - `characters` 声明可使用 `character`、`scene`、`prop`、`composition`。本适配器提供图片及可用的角色、场景和道具声明，其他创作分类保存在 IR。显式图片顺序在前，`@` 封面按出现顺序在后。已有同名同类实体可以复用，异类同名会失败。启用开场或结束构图的其他包可能重排图片。
-- 媒体必须位于根目录内，使用相对路径，无越界、绝对路径或符号链接。图片进入 `SourceAssetImportService`，作为项目自有源素材保存并记录摘要。清单不超过 1 MiB、500 行、100 实体；选中用于一个队列的行不超过 100。目录扫描还有深度、条目和选中文件限制。
+- 媒体必须位于根目录内，使用相对路径，无越界、绝对路径或符号链接。预览校验文件类型。正式导入经 `SourceAssetImportService` 保存为项目自有源素材并校验摘要。清单不超过 1 MiB、500 行、100 实体；选中用于一个队列的行不超过 100。目录扫描还有深度、条目和选中文件限制。
 - 每行可设时长、种子以及 MP 档位加画幅，或给出精确宽高。清单默认 5 秒、16:9、0.98 MP（1344×768）；H3 2.2.0 严格版 recipe 的最短时长为 4 秒，产品最多 11 秒。可用画幅为 16:9、9:16、1:1、4:3、3:4，显式尺寸亦须通过 H3 尺寸表和 recipe。文档示例使用 0.4 MP。每条提示词支持 1–8000 个 Unicode 字符。
-- `generators` 记录当前安装的 `workflowVersionId` + `recipeId` 精确组合，展示名称仅供阅读。包对不同数据库生成的 UUID 不具可移植性。重复外部镜头 ID 拒绝，外部 ID 保留作预览标签。项目由导入入口选择，镜头、资产、批次 ID 由项目服务生成。
+- `generators` 为各模式提供默认的 `workflowVersionId` + `recipeId` 精确组合。行内 `generator` 优先，可在同一批次为不同镜头指定独立组合。组合由当前安装的数据库提供。重复外部镜头 ID 拒绝，外部 ID 保留作预览标签。项目由导入入口选择，镜头、资产、批次 ID 由项目服务生成。
 
 ## 持久化和队列
 

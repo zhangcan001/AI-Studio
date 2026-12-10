@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 mod source_paths;
 use source_paths::{open_source_file, scan_images, MAX_SOURCE_FILES};
@@ -52,12 +52,21 @@ pub const MAX_SOURCE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_SOURCE_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const MAX_SOURCE_AUDIO_BYTES: u64 = 512 * 1024 * 1024;
 const SOURCE_MEDIA_CHUNK_BYTES: usize = 1024 * 1024;
-const SOURCE_SIGNATURE_BYTES: usize = 64;
+pub(crate) const SOURCE_SIGNATURE_BYTES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceMediaKind {
     Video,
     Audio,
+}
+
+impl SourceMediaKind {
+    pub(crate) fn max_bytes(self) -> u64 {
+        match self {
+            Self::Video => MAX_SOURCE_VIDEO_BYTES,
+            Self::Audio => MAX_SOURCE_AUDIO_BYTES,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -412,7 +421,8 @@ impl SourceAssetImportService {
         project_id: &str,
         path: &Path,
     ) -> Result<Asset, SourceAssetImportError> {
-        self.import_media_file(project_id, path, SourceMediaKind::Video)
+        let file = open_media_source(path)?;
+        self.import_media_file(project_id, path, SourceMediaKind::Video, file, None)
             .await
     }
 
@@ -421,8 +431,30 @@ impl SourceAssetImportService {
         project_id: &str,
         path: &Path,
     ) -> Result<Asset, SourceAssetImportError> {
-        self.import_media_file(project_id, path, SourceMediaKind::Audio)
+        let file = open_media_source(path)?;
+        self.import_media_file(project_id, path, SourceMediaKind::Audio, file, None)
             .await
+    }
+
+    pub(crate) async fn import_verified_folder_media(
+        &self,
+        project_id: &str,
+        root: &Path,
+        relative: &str,
+        kind: SourceMediaKind,
+        expected_digest: &str,
+    ) -> Result<Asset, SourceAssetImportError> {
+        let file = open_import_file(root, relative).map_err(|error| {
+            invalid_source_error(kind, format!("selected media cannot be opened: {error}"))
+        })?;
+        self.import_media_file(
+            project_id,
+            &root.join(relative),
+            kind,
+            file,
+            Some(expected_digest),
+        )
+        .await
     }
 
     async fn import_media_file(
@@ -430,6 +462,8 @@ impl SourceAssetImportService {
         project_id: &str,
         path: &Path,
         kind: SourceMediaKind,
+        file: std::fs::File,
+        expected_digest: Option<&str>,
     ) -> Result<Asset, SourceAssetImportError> {
         let original_name = path
             .file_name()
@@ -441,22 +475,26 @@ impl SourceAssetImportService {
             .and_then(|value| value.to_str())
             .map(|value| value.to_ascii_lowercase())
             .ok_or_else(|| invalid_source_error(kind, "file extension is required"))?;
-        let max_bytes = match kind {
-            SourceMediaKind::Video => MAX_SOURCE_VIDEO_BYTES,
-            SourceMediaKind::Audio => MAX_SOURCE_AUDIO_BYTES,
-        };
-        let file_size = open_source_file(path)
-            .and_then(|f| f.metadata())
+        let max_bytes = kind.max_bytes();
+        let file_size = file
+            .metadata()
             .map_err(|error| SourceAssetImportError::AssetPersistence {
                 message: format!("inspect {}: {error}", path.display()),
             })?
             .len();
         validate_source_size(kind, max_bytes, file_size)?;
 
-        let prefix = read_source_prefix(path).await.map_err(|error| {
+        let mut file = tokio::fs::File::from_std(file);
+        let mut prefix = [0; SOURCE_SIGNATURE_BYTES];
+        let len = file_size.min(SOURCE_SIGNATURE_BYTES as u64) as usize;
+        file.read_exact(&mut prefix[..len]).await.map_err(|error| {
             invalid_source_error(kind, format!("could not inspect file signature: {error}"))
         })?;
-        let (storage_extension, mime_type) = validate_source_signature(kind, &extension, &prefix)?;
+        let (storage_extension, mime_type) =
+            validate_source_signature(kind, &extension, &prefix[..len])?;
+        file.rewind().await.map_err(|error| {
+            invalid_source_error(kind, format!("could not rewind media: {error}"))
+        })?;
         let project_root = self
             .project_repository
             .get_storage_root(project_id)
@@ -483,7 +521,8 @@ impl SourceAssetImportService {
         })?;
 
         tracing::info!(?kind, "source import: stream started");
-        let stream = stream_source_file(path, writer.as_mut(), max_bytes, kind).await;
+        let mut source = FileSourceReadStream { file };
+        let stream = stream_source_chunks(&mut source, writer.as_mut(), max_bytes, kind).await;
         let streamed = match stream {
             Ok(streamed) => streamed,
             Err(error) => {
@@ -492,6 +531,7 @@ impl SourceAssetImportService {
             }
         };
         if streamed.file_size != file_size
+            || expected_digest.is_some_and(|digest| streamed.sha256 != digest)
             || validate_source_signature(kind, &extension, &streamed.signature).is_err()
         {
             let _ = writer.abort().await;
@@ -703,19 +743,10 @@ struct StreamedSourceFile {
     signature: Vec<u8>,
 }
 
-async fn stream_source_file(
-    path: &Path,
-    writer: &mut dyn AssetWriteSession,
-    max_bytes: u64,
-    kind: SourceMediaKind,
-) -> Result<StreamedSourceFile, SourceAssetImportError> {
-    let file = open_source_file(path)
-        .map(tokio::fs::File::from_std)
-        .map_err(|error| SourceAssetImportError::AssetPersistence {
-            message: format!("open {}: {error}", path.display()),
-        })?;
-    let mut source = FileSourceReadStream { file };
-    stream_source_chunks(&mut source, writer, max_bytes, kind).await
+fn open_media_source(path: &Path) -> Result<std::fs::File, SourceAssetImportError> {
+    open_source_file(path).map_err(|error| SourceAssetImportError::AssetPersistence {
+        message: format!("open {}: {error}", path.display()),
+    })
 }
 
 async fn stream_source_chunks(
@@ -805,15 +836,7 @@ fn validate_source_size(
     })
 }
 
-async fn read_source_prefix(path: &Path) -> Result<Vec<u8>, std::io::Error> {
-    let mut file = tokio::fs::File::from_std(open_source_file(path)?);
-    let mut prefix = vec![0; SOURCE_SIGNATURE_BYTES];
-    let read = file.read(&mut prefix).await?;
-    prefix.truncate(read);
-    Ok(prefix)
-}
-
-fn validate_source_signature(
+pub(crate) fn validate_source_signature(
     kind: SourceMediaKind,
     extension: &str,
     prefix: &[u8],
@@ -1383,6 +1406,30 @@ mod tests {
         let directory = root.path().join("assets/source/image");
         assert!(directory.is_dir());
         assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn folder_media_with_a_different_digest_is_never_published() {
+        let root = tempdir().unwrap();
+        let repository = FakeAssetRepository::default();
+        let importer = service(root.path(), repository.clone());
+        std::fs::write(root.path().join("reference.wav"), wav_prefix()).unwrap();
+
+        assert!(matches!(
+            importer
+                .import_verified_folder_media(
+                    "project-1",
+                    root.path(),
+                    "reference.wav",
+                    SourceMediaKind::Audio,
+                    &"0".repeat(64),
+                )
+                .await,
+            Err(SourceAssetImportError::InvalidSourceAudio { .. })
+        ));
+        assert!(repository.assets.lock().unwrap().is_empty());
+        let directory = root.path().join("assets/source/audio");
+        assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().count() == 0);
     }
 
     #[tokio::test]
