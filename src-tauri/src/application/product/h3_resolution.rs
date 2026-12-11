@@ -313,9 +313,9 @@ pub fn validate_resolved(
                 || matches!(
                     recipe.id.as_str(),
                     "rcp_minimax_h3_reference_video_quality_2_2_0"
-                        | "rcp_minimax_h3_reference_selflift_cinema_1_0_0"
-                        | "rcp_minimax_h3_reference_action_apex_1_0_0"
-                        | "rcp_minimax_h3_reference_audiolock_dialogue_1_0_0"
+                        | "rcp_minimax_h3_reference_selflift_cinema_1_1_0"
+                        | "rcp_minimax_h3_reference_action_apex_1_1_0"
+                        | "rcp_minimax_h3_reference_audiolock_dialogue_1_1_0"
                         | "rcp_minimax_h3_reference_pika_8step_1_0_0"
                         | "rcp_minimax_h3_reference_pika_flex_6step_1_0_0"
                 ))

@@ -296,19 +296,19 @@ mod tests {
                 ShotVideoInputMode::ReferenceMedia,
             ),
             (
-                "minimax_h3_fl2va_first_last_selflift_1_0_0",
+                "minimax_h3_fl2va_first_last_selflift_1_1_0",
                 ShotVideoInputMode::FirstLast,
             ),
             (
-                "minimax_h3_reference_selflift_cinema_1_0_0",
+                "minimax_h3_reference_selflift_cinema_1_1_0",
                 ShotVideoInputMode::ReferenceMedia,
             ),
             (
-                "minimax_h3_reference_action_apex_1_0_0",
+                "minimax_h3_reference_action_apex_1_1_0",
                 ShotVideoInputMode::ReferenceMedia,
             ),
             (
-                "minimax_h3_reference_audiolock_dialogue_1_0_0",
+                "minimax_h3_reference_audiolock_dialogue_1_1_0",
                 ShotVideoInputMode::ReferenceMedia,
             ),
         ];

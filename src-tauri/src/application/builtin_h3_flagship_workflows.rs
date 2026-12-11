@@ -1,27 +1,27 @@
 //! Four curated flagship MiniMax H3 runtime packages tuned for local RTX 5060 Ti (16GB SM120)
 //! + ComfyUI 0.48.0:
-//! 1. `minimax_h3_reference_selflift_cinema_1_0_0`: Cinema Ref2VA with SelfLift progressive
+//! 1. `minimax_h3_reference_selflift_cinema_1_1_0`: Cinema Ref2VA with SelfLift progressive
 //!    resolution (6 low-res + 4 high-res steps via H3 LMS latent upscaler) + SM120 Spark fidelity.
-//! 2. `minimax_h3_reference_action_apex_1_0_0`: High-dynamic Action/VFX Ref2VA with BUNNY
+//! 2. `minimax_h3_reference_action_apex_1_1_0`: High-dynamic Action/VFX Ref2VA with BUNNY
 //!    ActionLogic Semantic Bridge, Motion Repair V2, Wushu Spatial Physics, Speed Slider, and
 //!    SelfLift 3D Conv latent upscaler.
-//! 3. `minimax_h3_reference_audiolock_dialogue_1_0_0`: Audio-First Dialogue Ref2VA using
+//! 3. `minimax_h3_reference_audiolock_dialogue_1_1_0`: Audio-First Dialogue Ref2VA using
 //!    MiniMaxH3NativeAudioLock (locks user/TTS audio cleanly in AV latent and muxes exact audio).
-//! 4. `minimax_h3_fl2va_first_last_selflift_1_0_0`: First+Last Frame FL2VA with exact trimmed-end
+//! 4. `minimax_h3_fl2va_first_last_selflift_1_1_0`: First+Last Frame FL2VA with exact trimmed-end
 //!    MiniMaxH3AddGuide anchoring + SelfLift 3D Conv progressive upscaling.
 
 pub(super) mod selflift_cinema {
     pub(crate) const MANIFEST: &str = r####"schema_version: 1
 id: wfl_minimax_h3_reference_selflift_cinema
 name: MiniMax H3 电影质感 · SelfLift 渐进高清（10步）
-workflow_version: 1.0.0
-recipe_version: 1.0.0
+workflow_version: 1.1.0
+recipe_version: 1.1.0
 category: video
 mode: ref2va
 "####;
 
     pub(crate) const RECIPE: &str = r####"schema_version: 1
-id: rcp_minimax_h3_reference_selflift_cinema_1_0_0
+id: rcp_minimax_h3_reference_selflift_cinema_1_1_0
 name: MiniMax H3 电影质感 · SelfLift 渐进高清（10步）
 workflow:
   file: workflow_api.json
@@ -424,35 +424,24 @@ outputs:
     "inputs": { "image": "__AI_STUDIO_OPTIONAL__.png" },
     "class_type": "LoadImage"
   },
-  "151": {
-    "inputs": { "model": ["145", 0], "head_chunks": 4 },
-    "class_type": "MiniMaxLowVRAMAttention"
-  },
   "152": {
-    "inputs": { "model": ["151", 0], "chunks": 2, "seq_threshold": 4096 },
+    "inputs": { "model": ["145", 0], "chunks": 2, "seq_threshold": 4096 },
     "class_type": "MiniMaxChunkFeedForward"
   },
   "156": {
     "inputs": {
       "model": ["152", 0],
-      "mode": "fidelity",
-      "steps": 10,
-      "warmup_mode": "warmup_ratio",
-      "warmup_ratio": 0.2,
-      "warmup_steps": 2,
-      "topk_mode": "topk_ratio",
-      "topk_ratio": 0.2,
-      "topk_blocks": 228,
-      "dense_layers": 1,
+      "selection": "spark-attn",
+      "selection.keep_percent": 20.0,
+      "start_percent": 0.2,
+      "end_percent": 1.0,
+      "dense_blocks": "0, 1",
       "min_tokens": 12288,
-      "strict": false,
-      "dense_backend": "inherit",
-      "tail_granularity": "query",
-      "reblock_layout": "q_reuse_k",
-      "sparse_scope": "target-video",
-      "producer_chunk": 16384
+      "extra_tokens": 0,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": false
     },
-    "class_type": "MiniMaxH3SparkAttentionSM120"
+    "class_type": "BlockSparseAttention"
   },
   "157": {
     "inputs": {
@@ -489,14 +478,14 @@ pub(super) mod action_apex {
     pub(crate) const MANIFEST: &str = r####"schema_version: 1
 id: wfl_minimax_h3_reference_action_apex
 name: MiniMax H3 武戏大动态 · 语义桥+防崩精修（10步）
-workflow_version: 1.0.0
-recipe_version: 1.0.0
+workflow_version: 1.1.0
+recipe_version: 1.1.0
 category: video
 mode: ref2va
 "####;
 
     pub(crate) const RECIPE: &str = r####"schema_version: 1
-id: rcp_minimax_h3_reference_action_apex_1_0_0
+id: rcp_minimax_h3_reference_action_apex_1_1_0
 name: MiniMax H3 武戏大动态 · 语义桥+防崩精修（10步）
 workflow:
   file: workflow_api.json
@@ -930,12 +919,8 @@ outputs:
   },
   "149": { "inputs": { "image": "__AI_STUDIO_OPTIONAL__.png" }, "class_type": "LoadImage" },
   "150": { "inputs": { "image": "__AI_STUDIO_OPTIONAL__.png" }, "class_type": "LoadImage" },
-  "151": {
-    "inputs": { "model": ["153", 0], "head_chunks": 4 },
-    "class_type": "MiniMaxLowVRAMAttention"
-  },
   "152": {
-    "inputs": { "model": ["151", 0], "chunks": 2, "seq_threshold": 4096 },
+    "inputs": { "model": ["153", 0], "chunks": 2, "seq_threshold": 4096 },
     "class_type": "MiniMaxChunkFeedForward"
   },
   "153": {
@@ -949,24 +934,17 @@ outputs:
   "156": {
     "inputs": {
       "model": ["152", 0],
-      "mode": "fidelity",
-      "steps": 10,
-      "warmup_mode": "warmup_ratio",
-      "warmup_ratio": 0.2,
-      "warmup_steps": 2,
-      "topk_mode": "topk_ratio",
-      "topk_ratio": 0.2,
-      "topk_blocks": 228,
-      "dense_layers": 1,
+      "selection": "spark-attn",
+      "selection.keep_percent": 20.0,
+      "start_percent": 0.2,
+      "end_percent": 1.0,
+      "dense_blocks": "0, 1",
       "min_tokens": 12288,
-      "strict": false,
-      "dense_backend": "inherit",
-      "tail_granularity": "query",
-      "reblock_layout": "q_reuse_k",
-      "sparse_scope": "target-video",
-      "producer_chunk": 16384
+      "extra_tokens": 0,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": false
     },
-    "class_type": "MiniMaxH3SparkAttentionSM120"
+    "class_type": "BlockSparseAttention"
   },
   "157": {
     "inputs": {
@@ -1022,14 +1000,14 @@ pub(super) mod audiolock_dialogue {
     pub(crate) const MANIFEST: &str = r####"schema_version: 1
 id: wfl_minimax_h3_reference_audiolock_dialogue
 name: MiniMax H3 先音后画 · 原生锁音对白（8步）
-workflow_version: 1.0.0
-recipe_version: 1.0.0
+workflow_version: 1.1.0
+recipe_version: 1.1.0
 category: video
 mode: ref2va
 "####;
 
     pub(crate) const RECIPE: &str = r####"schema_version: 1
-id: rcp_minimax_h3_reference_audiolock_dialogue_1_0_0
+id: rcp_minimax_h3_reference_audiolock_dialogue_1_1_0
 name: MiniMax H3 先音后画 · 原生锁音对白（8步）
 workflow:
   file: workflow_api.json
@@ -1386,35 +1364,24 @@ outputs:
   },
   "149": { "inputs": { "image": "__AI_STUDIO_OPTIONAL__.png" }, "class_type": "LoadImage" },
   "150": { "inputs": { "image": "__AI_STUDIO_OPTIONAL__.png" }, "class_type": "LoadImage" },
-  "151": {
-    "inputs": { "model": ["145", 0], "head_chunks": 4 },
-    "class_type": "MiniMaxLowVRAMAttention"
-  },
   "152": {
-    "inputs": { "model": ["151", 0], "chunks": 2, "seq_threshold": 4096 },
+    "inputs": { "model": ["145", 0], "chunks": 2, "seq_threshold": 4096 },
     "class_type": "MiniMaxChunkFeedForward"
   },
   "156": {
     "inputs": {
       "model": ["152", 0],
-      "mode": "fidelity",
-      "steps": 8,
-      "warmup_mode": "warmup_ratio",
-      "warmup_ratio": 0.25,
-      "warmup_steps": 2,
-      "topk_mode": "topk_ratio",
-      "topk_ratio": 0.2,
-      "topk_blocks": 228,
-      "dense_layers": 1,
+      "selection": "spark-attn",
+      "selection.keep_percent": 20.0,
+      "start_percent": 0.25,
+      "end_percent": 1.0,
+      "dense_blocks": "0, 1",
       "min_tokens": 12288,
-      "strict": false,
-      "dense_backend": "inherit",
-      "tail_granularity": "query",
-      "reblock_layout": "q_reuse_k",
-      "sparse_scope": "target-video",
-      "producer_chunk": 16384
+      "extra_tokens": 0,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": false
     },
-    "class_type": "MiniMaxH3SparkAttentionSM120"
+    "class_type": "BlockSparseAttention"
   },
   "157": {
     "inputs": {
@@ -1460,14 +1427,14 @@ pub(super) mod first_last_selflift {
     pub(crate) const MANIFEST: &str = r####"schema_version: 1
 id: wfl_minimax_h3_fl2va_first_last_selflift
 name: MiniMax H3 首尾帧精控 · SelfLift 高清（10步）
-workflow_version: 1.0.0
-recipe_version: 1.0.0
+workflow_version: 1.1.0
+recipe_version: 1.1.0
 category: video
 mode: fl2va
 "####;
 
     pub(crate) const RECIPE: &str = r####"schema_version: 1
-id: rcp_minimax_h3_fl2va_first_last_selflift_1_0_0
+id: rcp_minimax_h3_fl2va_first_last_selflift_1_1_0
 name: MiniMax H3 首尾帧精控 · SelfLift 高清（10步）
 workflow:
   file: workflow_api.json
@@ -1709,35 +1676,24 @@ outputs:
     },
     "class_type": "BasicScheduler"
   },
-  "151": {
-    "inputs": { "model": ["146", 0], "head_chunks": 4 },
-    "class_type": "MiniMaxLowVRAMAttention"
-  },
   "152": {
-    "inputs": { "model": ["151", 0], "chunks": 2, "seq_threshold": 4096 },
+    "inputs": { "model": ["146", 0], "chunks": 2, "seq_threshold": 4096 },
     "class_type": "MiniMaxChunkFeedForward"
   },
   "156": {
     "inputs": {
       "model": ["152", 0],
-      "mode": "fidelity",
-      "steps": 10,
-      "warmup_mode": "warmup_ratio",
-      "warmup_ratio": 0.2,
-      "warmup_steps": 2,
-      "topk_mode": "topk_ratio",
-      "topk_ratio": 0.2,
-      "topk_blocks": 228,
-      "dense_layers": 1,
+      "selection": "spark-attn",
+      "selection.keep_percent": 20.0,
+      "start_percent": 0.2,
+      "end_percent": 1.0,
+      "dense_blocks": "0, 1",
       "min_tokens": 12288,
-      "strict": false,
-      "dense_backend": "inherit",
-      "tail_granularity": "query",
-      "reblock_layout": "q_reuse_k",
-      "sparse_scope": "target-video",
-      "producer_chunk": 16384
+      "extra_tokens": 0,
+      "sink_conditioning": "exact_kv_and_rows",
+      "verbose": false
     },
-    "class_type": "MiniMaxH3SparkAttentionSM120"
+    "class_type": "BlockSparseAttention"
   },
   "157": {
     "inputs": {
@@ -1850,7 +1806,8 @@ mod tests {
         assert_eq!(g["136"]["inputs"]["width"], 1504);
         assert_eq!(g["136"]["inputs"]["height"], 832);
         assert_eq!(g["132"]["inputs"]["value"], 8);
-        assert_eq!(g["156"]["class_type"], "MiniMaxH3SparkAttentionSM120");
+        assert_eq!(g["156"]["class_type"], "BlockSparseAttention");
+        assert_eq!(g["156"]["inputs"]["selection"], "spark-attn");
         assert!(g.get("202").is_none());
         assert!(g.get("40").is_none());
         assert!(g.get("50").is_none());

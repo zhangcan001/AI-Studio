@@ -3217,25 +3217,25 @@ const VEDA_REFERENCE_V1_3_WORKFLOW: &str = r####"{
 
 const PACKAGES: &[BuiltinPackage] = &[
     BuiltinPackage {
-        directory: "minimax_h3_reference_selflift_cinema_1_0_0",
+        directory: "minimax_h3_reference_selflift_cinema_1_1_0",
         manifest: h3_flagship_workflows::selflift_cinema::MANIFEST,
         recipe: h3_flagship_workflows::selflift_cinema::RECIPE,
         workflow: h3_flagship_workflows::selflift_cinema::WORKFLOW,
     },
     BuiltinPackage {
-        directory: "minimax_h3_reference_action_apex_1_0_0",
+        directory: "minimax_h3_reference_action_apex_1_1_0",
         manifest: h3_flagship_workflows::action_apex::MANIFEST,
         recipe: h3_flagship_workflows::action_apex::RECIPE,
         workflow: h3_flagship_workflows::action_apex::WORKFLOW,
     },
     BuiltinPackage {
-        directory: "minimax_h3_reference_audiolock_dialogue_1_0_0",
+        directory: "minimax_h3_reference_audiolock_dialogue_1_1_0",
         manifest: h3_flagship_workflows::audiolock_dialogue::MANIFEST,
         recipe: h3_flagship_workflows::audiolock_dialogue::RECIPE,
         workflow: h3_flagship_workflows::audiolock_dialogue::WORKFLOW,
     },
     BuiltinPackage {
-        directory: "minimax_h3_fl2va_first_last_selflift_1_0_0",
+        directory: "minimax_h3_fl2va_first_last_selflift_1_1_0",
         manifest: h3_flagship_workflows::first_last_selflift::MANIFEST,
         recipe: h3_flagship_workflows::first_last_selflift::RECIPE,
         workflow: h3_flagship_workflows::first_last_selflift::WORKFLOW,
@@ -3526,6 +3526,41 @@ const PRODUCT_PACKAGE_IDENTITIES: &[BuiltinPackageIdentity] = &[
     },
 ];
 
+struct FlagshipUpgrade {
+    predecessor: &'static str,
+    successor: &'static str,
+    workflow_sha256: &'static str,
+    recipe_sha256: &'static str,
+}
+
+// Immutable predecessor digests from the released 1.0.0 packages (c1101512).
+const FLAGSHIP_1_1_UPGRADES: &[FlagshipUpgrade] = &[
+    FlagshipUpgrade {
+        predecessor: "minimax_h3_reference_selflift_cinema_1_0_0",
+        successor: "minimax_h3_reference_selflift_cinema_1_1_0",
+        workflow_sha256: "bde0076c27579aef22ea0a2415e96a4e0d404d44f5ae8d146c5ac4ce49cf1a4c",
+        recipe_sha256: "1e49ab396c89f41c0062f0f291eb15b8839e08ba1c4e294bfd03debd01d8ff36",
+    },
+    FlagshipUpgrade {
+        predecessor: "minimax_h3_reference_action_apex_1_0_0",
+        successor: "minimax_h3_reference_action_apex_1_1_0",
+        workflow_sha256: "012442213bdf92cefcaba762ffb7febef9c79c5c9f2332f3c4357fe2b0564a27",
+        recipe_sha256: "bcdb3422c8a8af7a874b04fab4c1e29bdfda41bee9fa09915c8f61a80c39ab5e",
+    },
+    FlagshipUpgrade {
+        predecessor: "minimax_h3_reference_audiolock_dialogue_1_0_0",
+        successor: "minimax_h3_reference_audiolock_dialogue_1_1_0",
+        workflow_sha256: "82b57080477429cc565a24d03fd2de04a58389e68dfa0a0c706a9ce7eb301ba7",
+        recipe_sha256: "28c8ca3348b26e7c051d971cec5561e61e9e329c01c1ecff44964c5ec6b1e789",
+    },
+    FlagshipUpgrade {
+        predecessor: "minimax_h3_fl2va_first_last_selflift_1_0_0",
+        successor: "minimax_h3_fl2va_first_last_selflift_1_1_0",
+        workflow_sha256: "12f77178054f97cfd5d19eb00e327b0d04c3aab1e9ab43ad3b7331bbd91a4865",
+        recipe_sha256: "40c5e1ca5bf50923372c1c52c457c7518203c3de58be0f5bf55d53066981e1d9",
+    },
+];
+
 /// Built-in identity is derived from formal product Runtime Package sources,
 /// not from workflow IDs. User-installed packages are never matched here.
 pub fn is_builtin_package_name(package_name: &str) -> bool {
@@ -3535,6 +3570,9 @@ pub fn is_builtin_package_name(package_name: &str) -> bool {
         || PRODUCT_PACKAGE_IDENTITIES
             .iter()
             .any(|package| package.directory == package_name)
+        || FLAGSHIP_1_1_UPGRADES
+            .iter()
+            .any(|upgrade| upgrade.predecessor == package_name)
 }
 
 fn active_package(package: &BuiltinPackage) -> bool {
@@ -3554,8 +3592,8 @@ pub(crate) fn embedded_package(
     ))
 }
 
-/// The only automatic default advance is this explicitly approved immutable
-/// H3 Base upgrade. Generic imports and user-selected/promoted recipes keep
+/// Automatic default advances require an explicitly approved immutable H3
+/// succession. Generic imports and user-selected/promoted recipes keep
 /// their existing default; historical version/recipe identities are untouched.
 pub fn h3_base_supersession(
     package: &crate::application::ports::WorkflowPackageRecord,
@@ -3563,13 +3601,22 @@ pub fn h3_base_supersession(
     if package.source_kind != "PRODUCT" {
         return None;
     }
-    let new = PACKAGES.iter().find(|p| {
-        p.directory == package.package_name
-            && (p.directory.contains("_quality_2_2_0")
-                || p.directory == "minimax_h3_reference_veda_turbo_1_1_0"
-                || p.directory == "minimax_h3_reference_veda_turbo_1_2_0"
-                || p.directory == "minimax_h3_reference_veda_turbo_1_3_0")
-    })?;
+    let flagship = FLAGSHIP_1_1_UPGRADES
+        .iter()
+        .find(|upgrade| upgrade.successor == package.package_name);
+    let old_name = match package.package_name.as_str() {
+        "minimax_h3_fl2va_t2v_quality_2_2_0" => "minimax_h3_fl2va_t2v_quality_2_1_0",
+        "minimax_h3_fl2va_i2v_quality_2_2_0" => "minimax_h3_fl2va_i2v_quality_2_1_0",
+        "minimax_h3_fl2va_first_last_quality_2_2_0" => "minimax_h3_fl2va_first_last_quality_2_1_1",
+        "minimax_h3_reference_video_quality_2_2_0" => "minimax_h3_reference_video_quality_2_1_0",
+        "minimax_h3_reference_veda_turbo_1_1_0" => "minimax_h3_reference_veda_turbo_1_0_0",
+        "minimax_h3_reference_veda_turbo_1_2_0" => "minimax_h3_reference_veda_turbo_1_1_0",
+        "minimax_h3_reference_veda_turbo_1_3_0" => "minimax_h3_reference_veda_turbo_1_2_0",
+        _ => flagship?.predecessor,
+    };
+    let new = PACKAGES
+        .iter()
+        .find(|p| p.directory == package.package_name)?;
     let manifest =
         crate::application::workflow_manifest::WorkflowManifest::parse(new.manifest).ok()?;
     let digest = |bytes: &str| format!("{:x}", Sha256::digest(bytes.as_bytes()));
@@ -3581,16 +3628,13 @@ pub fn h3_base_supersession(
     {
         return None;
     }
-    let old_name = match new.directory {
-        "minimax_h3_fl2va_t2v_quality_2_2_0" => "minimax_h3_fl2va_t2v_quality_2_1_0",
-        "minimax_h3_fl2va_i2v_quality_2_2_0" => "minimax_h3_fl2va_i2v_quality_2_1_0",
-        "minimax_h3_fl2va_first_last_quality_2_2_0" => "minimax_h3_fl2va_first_last_quality_2_1_1",
-        "minimax_h3_reference_video_quality_2_2_0" => "minimax_h3_reference_video_quality_2_1_0",
-        "minimax_h3_reference_veda_turbo_1_1_0" => "minimax_h3_reference_veda_turbo_1_0_0",
-        "minimax_h3_reference_veda_turbo_1_2_0" => "minimax_h3_reference_veda_turbo_1_1_0",
-        "minimax_h3_reference_veda_turbo_1_3_0" => "minimax_h3_reference_veda_turbo_1_2_0",
-        _ => return None,
-    };
+    if let Some(upgrade) = flagship {
+        return Some((
+            old_name,
+            upgrade.workflow_sha256.into(),
+            upgrade.recipe_sha256.into(),
+        ));
+    }
     let old = PACKAGES.iter().find(|p| p.directory == old_name)?;
     Some((old.directory, digest(old.workflow), digest(old.recipe)))
 }
@@ -4264,6 +4308,30 @@ mod tests {
                 created_at: chrono::Utc::now(),
             }
         };
+        for upgrade in super::FLAGSHIP_1_1_UPGRADES {
+            let new = PACKAGES
+                .iter()
+                .find(|p| p.directory == upgrade.successor)
+                .unwrap();
+            let candidate = record(new);
+            assert!(is_builtin_package_name(upgrade.predecessor));
+            assert_eq!(
+                super::h3_base_supersession(&candidate),
+                Some((
+                    upgrade.predecessor,
+                    upgrade.workflow_sha256.into(),
+                    upgrade.recipe_sha256.into(),
+                )),
+                "{}",
+                upgrade.successor,
+            );
+            let mut changed = candidate.clone();
+            changed.workflow_sha256 = "0".repeat(64);
+            assert!(super::h3_base_supersession(&changed).is_none());
+            changed = candidate;
+            changed.source_kind = "USER".into();
+            assert!(super::h3_base_supersession(&changed).is_none());
+        }
         for new in PACKAGES
             .iter()
             .filter(|p| p.directory.contains("_quality_2_2_0"))
