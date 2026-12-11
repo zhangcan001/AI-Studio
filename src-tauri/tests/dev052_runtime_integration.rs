@@ -1770,7 +1770,11 @@ async fn cancelling_one_running_item_interrupts_it_and_batch_continues() {
         settled.items[0].status,
         ProductionBatchItemStatus::Cancelled
     );
-    assert_ne!(settled.batch.status, ProductionBatchStatus::Paused);
+    // The second fake submission can fail and pause the batch after it starts.
+    // Test continuation by observing the second actual submission instead of
+    // racing that unrelated fake failure when reading the batch status.
+    wait_for_dispatch_counts(&harness, 2, 2).await;
+    assert_eq!(harness.comfy.submit_calls.load(Ordering::SeqCst), 2);
     let task = SqliteTaskRepository::new(harness.pool.clone())
         .find_by_id(&TaskId::parse(settled.items[0].task_id.clone().unwrap()).unwrap())
         .await
