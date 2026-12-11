@@ -3640,20 +3640,31 @@ pub fn h3_base_supersession(
 }
 
 pub fn ensure_installed(root: &Path) -> Result<(), String> {
+    let mut errors = Vec::new();
     for package in PACKAGES.iter().filter(|package| active_package(package)) {
         let directory = root.join(package.directory);
-        if directory.exists() {
-            if let Some(mismatch) = audit_package(package, &directory) {
-                return Err(format!(
-                    "BUILTIN_PACKAGE_HASH_MISMATCH: {} expected {} but found {}",
-                    mismatch.package_name, mismatch.expected_sha256, mismatch.actual_sha256
-                ));
+        match directory.try_exists() {
+            Ok(true) => {
+                if let Some(mismatch) = audit_package(package, &directory) {
+                    errors.push(format!(
+                        "BUILTIN_PACKAGE_HASH_MISMATCH: {} expected {} but found {}",
+                        mismatch.package_name, mismatch.expected_sha256, mismatch.actual_sha256
+                    ));
+                }
             }
-            continue;
+            Ok(false) => {
+                if let Err(error) = install_package(package, &directory) {
+                    errors.push(format!("{}: {error}", package.directory));
+                }
+            }
+            Err(error) => errors.push(format!("{}: {error}", package.directory)),
         }
-        install_package(package, &directory)?;
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -4704,6 +4715,40 @@ mod tests {
             std::fs::read(kera2.join("workflow_api.json")).unwrap(),
             historical.workflow_api_json
         );
+    }
+
+    #[test]
+    fn audit_install_keeps_conflicts_and_installs_later_packages() {
+        let root = tempdir().unwrap();
+        let names = [
+            "minimax_h3_fl2va_t2v_quality_2_2_0",
+            "minimax_h3_fl2va_i2v_quality_2_2_0",
+        ];
+        for name in names {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("recipe.yaml"), "user change").unwrap();
+        }
+        let error = ensure_installed(root.path()).unwrap_err();
+        for name in names {
+            assert!(error.contains(name));
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(name).join("recipe.yaml")).unwrap(),
+                "user change"
+            );
+        }
+        assert_eq!(audit_installed(root.path()).len(), 2);
+        for p in PACKAGES
+            .iter()
+            .filter(|p| active_package(p) && !names.contains(&p.directory))
+        {
+            let folder = root.path().join(p.directory);
+            assert!(
+                folder.is_dir() && super::audit_package(p, &folder).is_none(),
+                "{}",
+                p.directory
+            );
+        }
     }
 
     #[test]

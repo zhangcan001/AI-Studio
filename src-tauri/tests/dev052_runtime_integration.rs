@@ -3381,3 +3381,66 @@ async fn disabling_auto_retry_during_backoff_prevents_a_new_submission() {
     assert_eq!(detail.items.len(), 1);
     assert_eq!(harness.comfy.submit_calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn pausing_during_deferred_preflight_revokes_the_start_and_allows_the_next_batch() {
+    let h = harness().await;
+    let paused_id = create_runtime_batch(&h, 1).await;
+    let next_id = create_runtime_batch(&h, 1).await;
+    h.queue.defer_start(PROJECT_ID, &paused_id).await.unwrap();
+    h.comfy.reject_submission_as_validation_error();
+    h.comfy.hold_health_check();
+    h.queue
+        .ensure_startup_recovery(h.admission.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), h.comfy.wait_for_health_check())
+        .await
+        .expect("deferred preflight should reach ComfyUI before Pause");
+    h.queue.defer_start(PROJECT_ID, &next_id).await.unwrap();
+    h.queue.pause(PROJECT_ID, &paused_id).await.unwrap();
+    assert_eq!(
+        h.queue
+            .get(PROJECT_ID, &paused_id)
+            .await
+            .unwrap()
+            .batch
+            .status,
+        ProductionBatchStatus::Paused
+    );
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 0);
+    h.comfy.release_health_check();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let next = h.queue.get(PROJECT_ID, &next_id).await.unwrap();
+            if next.items[0].status.is_terminal()
+                && matches!(
+                    next.batch.status,
+                    ProductionBatchStatus::Completed | ProductionBatchStatus::Paused
+                )
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next FIFO batch should run and settle after the simulated rejection");
+    let paused = h.queue.get(PROJECT_ID, &paused_id).await.unwrap();
+    assert_eq!(paused.batch.status, ProductionBatchStatus::Paused);
+    assert_eq!(paused.items[0].status, ProductionBatchItemStatus::Pending);
+    assert!(paused.items[0].task_id.is_none());
+    assert!(h
+        .queue
+        .deferred_start_state(PROJECT_ID, &paused_id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 1);
+
+    // An explicit Continue still uses the normal start checks and submits once.
+    h.admission.start(PROJECT_ID, &paused_id).await.unwrap();
+    wait_for_dispatch_counts(&h, 2, 2).await;
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 2);
+}

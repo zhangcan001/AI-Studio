@@ -10,9 +10,9 @@ use crate::application::ordered_reference_binding::{
     ref2va_image_bounds, reference_manifest, validate_ordered_reference_ids,
 };
 use crate::application::ports::{
-    ActiveProductionItem, Clock, GenerationDefinition, GenerationDefinitionRepository,
-    ProductionQueueRepository, RepositoryError, ShotBatchBinding, ShotBatchRepository,
-    TaskRepository, TerminalItemTransition,
+    ActiveProductionItem, Clock, DeferredProductionStart, GenerationDefinition,
+    GenerationDefinitionRepository, ProductionQueueRepository, RepositoryError, ShotBatchBinding,
+    ShotBatchRepository, TaskRepository, TerminalItemTransition,
 };
 use crate::application::task_cancellation_service::{
     TaskCancellationError, TaskCancellationService,
@@ -421,6 +421,7 @@ impl ProductionQueueService {
         batch_id: &str,
     ) -> Result<(), ProductionQueueError> {
         let id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
         let persisted = self
             .repository
             .enqueue_deferred_start(project_id, &id, self.clock.now())
@@ -445,6 +446,7 @@ impl ProductionQueueService {
         reason: &str,
     ) -> Result<(), ProductionQueueError> {
         let id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
         let now = self.clock.now();
         // One atomic write as BLOCKED — never insert WAITING then UPDATE.
         self.repository
@@ -467,6 +469,14 @@ impl ProductionQueueService {
             .repository
             .deferred_start_state(project_id, &id)
             .await?)
+    }
+
+    /// Check the exact runnable FIFO intent while the caller holds the admission gate.
+    pub(crate) async fn deferred_start_is_next(
+        &self,
+        expected: &DeferredProductionStart,
+    ) -> Result<bool, ProductionQueueError> {
+        Ok(self.repository.list_deferred_starts().await?.first() == Some(expected))
     }
 
     /// Remove stale waiting/blocked intent after formal Start commits.
@@ -514,21 +524,24 @@ impl ProductionQueueService {
                     continue;
                 }
             };
-            match admission.start(&next.project_id, &next.batch_id).await {
+            match admission.start_deferred(next).await {
                 Ok(()) => {
-                    if let Err(error) = self
-                        .repository
-                        .finish_deferred_start(&next.project_id, &batch_id)
-                        .await
-                    {
-                        tracing::error!(%error, "deferred start cleanup failed");
-                    }
-                    // The runner itself holds the single active production slot.
+                    // Start either committed or the owner's request is no longer runnable.
                 }
                 Err(ProductionStartAdmissionError::Queue(ProductionQueueError::Busy(_))) => {
                     // Do not spin while another task occupies the queue.
                 }
                 Err(error) => {
+                    // A stale preflight failure must not block a paused or replaced intent.
+                    let _admission = self.acquire_runtime_configuration_admission().await;
+                    match self.deferred_start_is_next(next).await {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(store_error) => {
+                            tracing::error!(%store_error, "deferred start could not be rechecked");
+                            continue;
+                        }
+                    }
                     tracing::warn!(%error, batch_id = %next.batch_id, "deferred start blocked by actual admission failure");
                     if let Err(store_error) = self
                         .repository
@@ -1521,14 +1534,16 @@ impl ProductionQueueService {
                 "completed production batches cannot be paused".to_owned(),
             ));
         }
-        self.repository
-            .set_batch_status(
-                project_id,
-                &batch_id,
-                ProductionBatchStatus::Paused,
-                self.clock.now(),
-            )
-            .await?;
+        if !self
+            .repository
+            .pause_batch_and_clear_deferred_start(project_id, &batch_id, self.clock.now())
+            .await?
+        {
+            return Err(ProductionQueueError::InvalidState(
+                "batch changed before it could be paused".to_owned(),
+            ));
+        }
+        self.deferred_start_notify.notify_one();
         Ok(())
     }
 

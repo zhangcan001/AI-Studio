@@ -13,14 +13,17 @@ from pathlib import Path, PureWindowsPath
 
 from jsonschema import Draft202012Validator
 
-from profile import PACKAGES, VEDA, read_profile
+from profile import DIALOGUE, FIRST_LAST_PACKAGES, REFERENCE_PACKAGES, VEDA, read_profile
 
 REFERENCES = Path(__file__).resolve().parents[1] / "references"
 MODES = {"T2VA": "text", "I2VA": "image", "FL2VA": "firstLast", "Ref2VA": "reference"}
+IMPORT_LIMIT = 16 * 1024 * 1024
+PACKAGE_LIMIT = 1024 * 1024  # Keep generated packages readable by older Studio versions.
+MEDIA_FIELDS = {"image": "references", "video": "referenceVideos", "audio": "referenceAudios"}
 LABELS = {"image": "Picture", "video": "Video", "audio": "Audio"}
 EXTENSIONS = {"image": {".png", ".jpg", ".jpeg", ".webp"},
               "video": {".mp4", ".mov", ".webm", ".mkv"},
-              "audio": {".wav", ".flac", ".mp3", ".ogg", ".opus", ".m4a"}}
+              "audio": {".wav", ".flac", ".mp3", ".ogg", ".opus", ".m4a", ".aac"}}
 IMAGE_CODECS = {".png": "png", ".jpg": "mjpeg", ".jpeg": "mjpeg", ".webp": "webp"}
 TOKEN = re.compile(r"\{\{(asset|subject):([\w-]+)\}\}")
 MODEL_MARKUP = re.compile(r"<(?:Picture|Video|Audio|Subject)\b|</?d(?:>|\s)|\[Shot\s+\d+\]|\(S\d+\)|"
@@ -41,9 +44,13 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def json_bytes(data):
+    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
 def dump(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    path.write_bytes(json_bytes(data))
 
 
 def schema_check(filename, data):
@@ -297,7 +304,7 @@ def compile_document(document, media_root):
     return {**document, "clips": clips}, entities, media
 
 
-def package_rows(clips):
+def package_rows(clips, reference_package=None):
     for clip in clips:
         mode = clip["generation_mode"]
         prompt = clip["final_prompt"]
@@ -307,24 +314,26 @@ def package_rows(clips):
         require(len(prompt) <= 8000, f"AI Studio prompt exceeds 8000 characters: {clip['id']}")
         require("@" not in prompt, f"AI Studio reserves @ for entity resolution: {clip['id']}")
         require(clip["validation"]["semantic_status"] == "pass", f"Semantic review pending: {clip['id']}")
-        require(all(label.startswith("<Picture ") for label in clip["reference_mapping"].values()),
-                f"AI Studio folder import accepts image references only: {clip['id']}")
+        if mode == "Ref2VA":
+            counts = Counter(label.split()[0] for label in clip["reference_mapping"].values())
+            require(counts["<Picture"] or counts["<Video"], f"Reference needs an image or video: {clip['id']}")
+            if reference_package == DIALOGUE:
+                require(counts["<Audio"], f"Locked dialogue needs an audio reference: {clip['id']}")
+            if reference_package == VEDA:
+                require(1 <= counts["<Picture"] <= 8, f"Veda requires 1–8 images: {clip['id']}")
 
 
-def stage_package(root, doc, entities, media, profile, clips):
+def plan_package(doc, entities, media, profile, clips):
     assets = indexed(doc["assets"], "asset ID")
     kept = {}
-    def copy(asset_id):
+
+    def include(asset_id):
         if asset_id not in kept:
             source = media[asset_id][0]
             digest = assets[asset_id]["sha256"]
-            file = Path("media") / f"{digest}{source.suffix.lower()}"
-            target = root / file
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if not target.exists():
-                shutil.copyfile(source, target)
-            require(file_hash(target) == digest, f"Media changed while copying: {asset_id}")
-            kept[asset_id] = file.as_posix()
+            suffix = source.suffix.lower()
+            require(suffix != ".opus", f"AI Studio needs an Ogg container with .ogg extension: {asset_id}")
+            kept[asset_id] = f"media/{digest}{suffix}"
         return kept[asset_id]
 
     manifest = {"format": "ai-studio-shot-batch", "version": 1, "name": doc["project"]["name"],
@@ -341,41 +350,69 @@ def stage_package(root, doc, entities, media, profile, clips):
             row["seed"] = clip["seed"]
         for source, target in (("first_frame", "firstFrame"), ("last_frame", "lastFrame")):
             if source in clip:
-                row[target] = copy(clip[source])
+                row[target] = include(clip[source])
         if mode == "reference":
             refs = [item["asset"] for item in clip["references"]]
-            row["references"] = [copy(asset) for asset in refs]
+            for asset in refs:
+                field = MEDIA_FIELDS[assets[asset]["media"]]
+                row.setdefault(field, []).append(include(asset))
             for entity_id in clip.get("subjects", []):
                 kind, entity = entities[entity_id]
                 cover = entity.get("cover")
                 if cover not in refs:
                     continue
                 declaration = {"name": entity["name"], "kind": kind, "description": entity["description"],
-                               "images": list(dict.fromkeys(copy(asset) for asset in [cover, *entity.get("images", [])])),
-                               "cover": copy(cover)}
+                               "images": list(dict.fromkeys(include(asset) for asset in [cover, *entity.get("images", [])])),
+                               "cover": include(cover)}
                 declarations[entity_id] = declaration
                 row.setdefault("characters", []).append(entity["name"])
         manifest["shots"].append(row)
     manifest["characters"] = list(declarations.values())
-    require(len(set(kept.values())) <= 500, "More than 500 media files in one queue package")
+    return manifest, kept
+
+
+def write_package(root, media, manifest, kept):
     schema_check("AI_STUDIO_IMPORT_SCHEMA.json", manifest)
+    require(len(set(kept.values())) <= 500, "More than 500 media files in one queue package")
+    require(len(json_bytes(manifest)) <= PACKAGE_LIMIT, "Manifest exceeds 1 MiB")
+    for asset_id, relative in kept.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            shutil.copyfile(media[asset_id][0], target)
+        require(file_hash(target) == target.stem, f"Media changed while copying: {asset_id}")
     dump(root / "manifest.json", manifest)
-    require((root / "manifest.json").stat().st_size <= 1024 * 1024, "Manifest exceeds 1 MiB")
 
 
-def publish(document, entities, media, profile, output):
+def stage_package(root, doc, entities, media, profile, clips):
+    write_package(root, media, *plan_package(doc, entities, media, profile, clips))
+
+
+def package_plans(doc, entities, media, profile, clips):
+    manifest, kept = plan_package(doc, entities, media, profile, clips)
+    if len(json_bytes(manifest)) <= PACKAGE_LIMIT and len(set(kept.values())) <= 500 and len(manifest["characters"]) <= 100:
+        yield manifest, kept
+        return
+    require(len(clips) > 1, f"Single shot exceeds AI Studio package limits: {clips[0]['id']}")
+    middle = len(clips) // 2
+    for half in (clips[:middle], clips[middle:]):
+        yield from package_plans(doc, entities, media, profile, half)
+
+
+def publish(document, entities, media, profile, output, reference_package=None):
     clips = document["clips"]
-    package_rows(clips)
+    package_rows(clips, reference_package)
     output = output.resolve()
     require(not output.exists(), f"Output already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="h3-stage-", dir=output.parent) as temp:
         stage = Path(temp) / "result"
-        chunks = [clips[index:index + 100] for index in range(0, len(clips), 100)]
+        plans = [plan for index in range(0, len(clips), 100)
+                 for plan in package_plans(document, entities, media, profile, clips[index:index + 100])]
         folders = []
-        for index, chunk in enumerate(chunks, 1):
-            name = "production_package" if len(chunks) == 1 else f"production_package/{index:03d}"
-            stage_package(stage / name, document, entities, media, profile, chunk)
+        for index, (manifest, kept) in enumerate(plans, 1):
+            name = "production_package" if len(plans) == 1 else f"production_package/{index:03d}"
+            write_package(stage / name, media, manifest, kept)
             folders.append(name)
         dump(stage / "source_context" / "context-ir.json", document)
         dump(stage / "validation" / "report.json", {"hard_checks": "PASS", "ai_studio": "NOT_RUN",
@@ -394,20 +431,20 @@ def main():
     exact = parser.add_mutually_exclusive_group()
     exact.add_argument("--database", type=Path)
     exact.add_argument("--profile", type=Path)
-    parser.add_argument("--reference-package", choices=(PACKAGES["reference"], VEDA))
+    parser.add_argument("--reference-package", choices=REFERENCE_PACKAGES)
+    parser.add_argument("--first-last-package", choices=FIRST_LAST_PACKAGES)
     args = parser.parse_args()
     try:
         require(not args.output or args.database or args.profile, "Packaging needs the target database or exact-pair profile")
-        require(not args.reference_package or args.database, "An exact reference package selection needs the target database")
+        require(not (args.reference_package or args.first_last_package) or args.database,
+                "An exact package selection needs the target database")
         require(not args.compiled or not args.compiled.exists(), "Compiled output already exists")
         document, entities, media = compile_document(load(args.ir), args.media_root or args.ir.parent)
         folders = []
         if args.output:
-            if args.reference_package == VEDA:
-                require(all(len(clip.get("references", [])) <= 8 for clip in document["clips"]),
-                        "The selected Veda recipe accepts at most 8 references")
-            profile = read_profile(args.database, args.reference_package or PACKAGES["reference"]) if args.database else load(args.profile)
-            folders = publish(document, entities, media, profile, args.output)
+            profile = (read_profile(args.database, args.reference_package, args.first_last_package)
+                       if args.database else load(args.profile))
+            folders = publish(document, entities, media, profile, args.output, args.reference_package)
         if args.compiled:
             dump(args.compiled, document)
         print(json.dumps({"status": "PASS", "clips": len(document["clips"]), "packages": folders}))

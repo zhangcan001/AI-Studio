@@ -461,6 +461,39 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn pause_batch_and_clear_deferred_start(
+        &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
+        updated_at: DateTime<Utc>,
+    ) -> Result<bool, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let updated = sqlx::query(
+            "UPDATE production_batches SET status = 'PAUSED', updated_at = ?
+             WHERE project_id = ? AND id = ? AND status <> 'COMPLETED' AND archived_at IS NULL",
+        )
+        .bind(format_datetime(updated_at))
+        .bind(project_id)
+        .bind(batch_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?
+        .rows_affected()
+            > 0;
+        if updated {
+            sqlx::query(
+                "DELETE FROM production_deferred_starts WHERE project_id = ? AND batch_id = ?",
+            )
+            .bind(project_id)
+            .bind(batch_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(updated)
+    }
+
     async fn set_item_dispatching(
         &self,
         item_id: &ProductionBatchItemId,

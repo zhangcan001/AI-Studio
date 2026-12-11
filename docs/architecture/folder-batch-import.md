@@ -53,7 +53,8 @@ Default confirmation imports sources and prepares a batch without executing GPU 
 
 ## Limits and ordering
 
-- Manifest ≤1 MiB; 1–500 Shots; ≤100 declared entities.
+- Manifest ≤16 MiB (including UTF-8 prompt bytes and metadata); 1–500 Shots; ≤100 declared entities. The IR publisher splits at 100 shots or 1 MiB for compatibility with earlier installs.
+- Automatic imports reject overflow rather than truncating. A numbered script binds to matching image numbers, with same-stem TXT files overriding individual rows. A script covering only the remaining images is also accepted. Duplicate or inconsistent numbered bindings and extra rows must be resolved before submission. Explicit manifests preserve their declared shot order.
 - Safe scan ≤10,000 directory entries and depth 4; no links/reparse points, traversal, absolute or drive-relative paths.
 - At commit, ≤500 distinct referenced files for selected rows and newly used entities. Unreferenced images do not consume this selected-file limit.
 - **The existing formal single-batch cap remains 100 items.** Selecting more while requesting a batch is rejected before writes. Reduce selection or disable batch creation; there is no silent split or expanded queue allowance.

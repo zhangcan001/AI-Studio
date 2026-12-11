@@ -299,6 +299,16 @@ impl ProductionQueueRepository for GatedQueueRepository {
             .set_batch_status(project_id, batch_id, status, updated_at)
             .await
     }
+    async fn pause_batch_and_clear_deferred_start(
+        &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
+        updated_at: DateTime<Utc>,
+    ) -> Result<bool, RepositoryError> {
+        self.inner
+            .pause_batch_and_clear_deferred_start(project_id, batch_id, updated_at)
+            .await
+    }
     async fn set_item_dispatching(
         &self,
         item_id: &ProductionBatchItemId,

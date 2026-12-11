@@ -254,6 +254,9 @@ pub mod folder_batch_import_service {
     use std::collections::{BTreeMap, BTreeSet};
 
     const MAX_PROMPT_CHARS: usize = 8_000;
+    // Allow 500 full 8,000-scalar UTF-8 prompts plus metadata. Keep a bounded read.
+    const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_SHOTS: usize = 500;
 
     #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
     #[serde(rename_all = "camelCase")]
@@ -413,6 +416,146 @@ pub mod folder_batch_import_service {
         pub errors: Vec<crate::application::shot_bulk_service::BulkIssue>,
         pub warnings: Vec<crate::application::shot_bulk_service::BulkIssue>,
     }
+    // Only explicit shot labels are eligible. Never sort by numbers in prompt prose.
+    fn shot_number(label: &str) -> Option<(u8, u64, u64)> {
+        fn number_prefix(value: &str) -> Option<(u64, &str)> {
+            let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0).then_some(())?;
+            Some((value[..digits].parse().ok()?, &value[digits..]))
+        }
+
+        fn ends_label(tail: &str) -> bool {
+            tail.chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || ".·、_-)）：:".contains(c))
+        }
+
+        let label = label.trim();
+        for (prefix, family) in [('E', 1), ('S', 2)] {
+            if let Some(group) = label
+                .strip_prefix(prefix)
+                .or_else(|| label.strip_prefix(prefix.to_ascii_lowercase()))
+            {
+                if let Some((group, shot)) = number_prefix(group) {
+                    if let Some((shot, tail)) = shot.strip_prefix('-').and_then(number_prefix) {
+                        if ends_label(tail) {
+                            return Some((family, group, shot));
+                        }
+                    }
+                }
+            }
+        }
+        let digits = ["镜头", "分镜", "镜"]
+            .into_iter()
+            .find_map(|prefix| label.strip_prefix(prefix))
+            .or_else(|| {
+                label
+                    .get(..4)
+                    .filter(|prefix| prefix.eq_ignore_ascii_case("shot"))
+                    .and_then(|_| label.get(4..))
+            })
+            .unwrap_or(label)
+            .trim_start();
+        let (shot, tail) = number_prefix(digits.trim_start_matches('#'))?;
+        // A decimal measurement (e.g. "1.5s") is not a shot label.
+        (ends_label(tail)
+            && !tail
+                .strip_prefix('.')
+                .is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit)))
+        .then_some((0, 0, shot))
+    }
+
+    type AutoEntry = (Option<String>, String, AutoShotMeta);
+
+    /// Match the complete numbered script or the subset left by sidecars. A
+    /// sidecar overrides its own slot, so it never shifts the next shot.
+    fn pair_script(
+        images: &[String],
+        mut slots: Vec<Option<AutoEntry>>,
+        entries: Vec<AutoEntry>,
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<Option<AutoEntry>>, ImportFailure> {
+        if entries.is_empty() {
+            return Ok(slots);
+        }
+        let missing = slots.iter().filter(|entry| entry.is_none()).count();
+        let full = entries.len() == images.len();
+        let ambiguous = || {
+            failure(
+                "INVALID_MANIFEST",
+                format!(
+                    "有 {} 张图片、{} 个独立提示词和 {} 条公共提示词，无法唯一配对。请核对编号、重复项和多余条目，或在清单中指定图片。",
+                    images.len(), images.len() - missing, entries.len()
+                ),
+            )
+        };
+        let targets: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| (full || slot.is_none()).then_some(i))
+            .collect();
+        let image_keys: Vec<_> = targets
+            .iter()
+            .map(|&i| {
+                Path::new(&images[i])
+                    .file_stem()?
+                    .to_str()
+                    .and_then(shot_number)
+            })
+            .collect();
+        // A consecutively enumerated list may describe just the gaps (1, 2 for images 1, 10).
+        // Out-of-order numeric prefixes are shot IDs and must not be discarded.
+        let enumerated = entries
+            .iter()
+            .enumerate()
+            .all(|(i, (_, _, meta))| meta.list_number == Some((0, 0, i as u64 + 1)));
+        let mut labels = Vec::with_capacity(entries.len());
+        for (name, _, meta) in &entries {
+            let label = name.as_deref().and_then(shot_number);
+            if matches!((label, meta.number), (Some(a), Some(b)) if a != b) {
+                return Err(ambiguous());
+            }
+            let number = label.or(meta.number);
+            labels.push(if enumerated {
+                number
+            } else {
+                number.or(meta.list_number)
+            });
+        }
+        let mut positions = targets;
+        if image_keys.iter().any(Option::is_some) && labels.iter().any(Option::is_some) {
+            let mut by_number = BTreeMap::new();
+            for (key, &index) in image_keys.into_iter().zip(&positions) {
+                if by_number
+                    .insert(key.ok_or_else(ambiguous)?, index)
+                    .is_some()
+                {
+                    return Err(ambiguous());
+                }
+            }
+            positions = labels
+                .into_iter()
+                .map(|key| {
+                    by_number
+                        .remove(&key.ok_or_else(ambiguous)?)
+                        .ok_or_else(ambiguous)
+                })
+                .collect::<Result<_, _>>()?;
+        } else if entries.len() > missing && !full {
+            return Err(ambiguous());
+        }
+        if full && missing < images.len() {
+            warnings.push(format!(
+                "{} 条公共提示词已由同名独立 TXT 覆盖。",
+                images.len() - missing
+            ));
+        }
+        for (index, entry) in positions.into_iter().zip(entries) {
+            slots[index].get_or_insert(entry);
+        }
+        Ok(slots)
+    }
+
     pub(crate) fn sha(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
@@ -465,8 +608,11 @@ pub mod folder_batch_import_service {
         }
     }
     pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImportFailure> {
-        if bytes.len() > 1024 * 1024 {
-            return Err(failure("SCAN_LIMIT_EXCEEDED", "manifest 最大为 1 MB"));
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(failure(
+                "SCAN_LIMIT_EXCEEDED",
+                "清单最大为 16 MiB，请拆分后再导入",
+            ));
         }
         let manifest: Manifest = serde_json::from_slice(bytes)
             .map_err(|error| failure("INVALID_MANIFEST", manifest_error_message(&error)))?;
@@ -488,7 +634,7 @@ pub mod folder_batch_import_service {
         }
         if manifest.name.trim().is_empty()
             || manifest.shots.is_empty()
-            || manifest.shots.len() > 500
+            || manifest.shots.len() > MAX_SHOTS
             || manifest.characters.len() > 100
         {
             return Err(failure(
@@ -1010,6 +1156,8 @@ pub mod folder_batch_import_service {
 
     #[derive(Clone, Debug, Default)]
     struct AutoShotMeta {
+        number: Option<(u8, u64, u64)>,
+        list_number: Option<(u8, u64, u64)>,
         duration_seconds: Option<i64>,
         aspect_ratio: Option<String>,
         resolution_preset: Option<String>,
@@ -1546,7 +1694,15 @@ pub mod folder_batch_import_service {
             body_lines.push(line);
         }
         let mut body = body_lines.join("\n").trim().to_owned();
-        body = strip_leading_numbering(&body).to_owned();
+        let stripped = strip_leading_numbering(&body);
+        if stripped != body {
+            if body.starts_with(|c: char| c.is_ascii_digit()) {
+                meta.list_number = shot_number(&body);
+            } else {
+                meta.number = shot_number(&body);
+            }
+        }
+        body = stripped.to_owned();
 
         // Check leading bracketed tag block like "[6s 16:9 参考:01.png] prompt..." or "【6秒 竖屏】prompt..."
         for (open, close) in [('[', ']'), ('【', '】')] {
@@ -1739,10 +1895,7 @@ pub mod folder_batch_import_service {
                         .or_else(|| obj.get("text"))
                         .and_then(|v| v.as_str())
                         .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let Some(prompt_raw) = prompt_raw else {
-                        continue;
-                    };
+                        .filter(|s| !s.is_empty())?;
                     let (parsed_title, clean_prompt, mut meta) = parse_auto_shot_block(prompt_raw);
                     let name = obj
                         .get("name")
@@ -1822,9 +1975,14 @@ pub mod folder_batch_import_service {
                             }
                         }
                     }
+                    meta.number = obj
+                        .get("id")
+                        .and_then(|id| id.as_str())
+                        .and_then(shot_number)
+                        .or(meta.number);
                     out.push((name, clean_prompt, meta));
                 }
-                _ => {}
+                _ => return None,
             }
         }
         (!out.is_empty()).then_some((AutoShotMeta::default(), out))
@@ -2294,12 +2452,14 @@ pub mod folder_batch_import_service {
             let mut images = scanned.to_vec();
             images.sort_by(|a, b| natural_cmp(a, b));
             let mut auto_warnings = Vec::new();
-            if images.len() > 500 {
-                auto_warnings.push(format!(
-                    "文件夹共有 {} 张图片，超过单次导入上限 500，已截取前 500 张。",
-                    images.len()
+            if images.len() > MAX_SHOTS {
+                return Err(failure(
+                    "SCAN_LIMIT_EXCEEDED",
+                    format!(
+                        "共 {} 张图片，单次最多 500 张，请拆分文件夹后导入。",
+                        images.len()
+                    ),
                 ));
-                images.truncate(500);
             }
 
             // Video generator is strictly controlled by the software (UI selection or
@@ -2337,8 +2497,7 @@ pub mod folder_batch_import_service {
             }
 
             // 1) Check per-image sidecar .txt files (same dir or root with same stem)
-            let mut sidecar_shots: Vec<Option<(Option<String>, String, AutoShotMeta)>> =
-                vec![None; images.len()];
+            let mut sidecar_shots: Vec<Option<AutoEntry>> = vec![None; images.len()];
             let mut sidecar_root_names: BTreeSet<String> = BTreeSet::new();
             let mut sidecar_matched = 0usize;
             for (idx, img) in images.iter().enumerate() {
@@ -2357,57 +2516,77 @@ pub mod folder_batch_import_service {
                     vec![same_dir, root_txt]
                 };
                 for candidate in candidates {
-                    if let Ok(bytes) = read_file(root, &candidate, 64 * 1024) {
-                        if let Ok(text) = String::from_utf8(bytes.clone()) {
-                            let parsed = parse_auto_shot_block(&text);
-                            if !parsed.1.is_empty() {
-                                fingerprint.extend_from_slice(b"sidecar:");
-                                fingerprint.extend_from_slice(candidate.as_bytes());
-                                fingerprint.push(b':');
-                                fingerprint.extend_from_slice(&bytes);
-                                fingerprint.push(b'\n');
-                                if !candidate.contains('/') {
-                                    sidecar_root_names.insert(candidate.to_ascii_lowercase());
-                                }
-                                sidecar_shots[idx] = Some(parsed);
-                                sidecar_matched += 1;
-                                break;
-                            }
-                        }
+                    if !root
+                        .join(&candidate)
+                        .try_exists()
+                        .map_err(|_| failure("FILE_NOT_FOUND", "无法检查独立提示词"))?
+                    {
+                        continue;
                     }
+                    let bytes = read_file(root, &candidate, 64 * 1024)?;
+                    let text = std::str::from_utf8(&bytes)
+                        .map_err(|_| failure("INVALID_MANIFEST", "独立提示词必须为 UTF-8"))?;
+                    let parsed = parse_auto_shot_block(text);
+                    if parsed.1.is_empty() {
+                        return Err(failure(
+                            "INVALID_MANIFEST",
+                            format!("独立提示词为空：{candidate}"),
+                        ));
+                    }
+                    fingerprint.extend_from_slice(b"sidecar:");
+                    fingerprint.extend_from_slice(candidate.as_bytes());
+                    fingerprint.push(b':');
+                    fingerprint.extend_from_slice(&bytes);
+                    fingerprint.push(b'\n');
+                    if !candidate.contains('/')
+                        && !sidecar_root_names.insert(candidate.to_ascii_lowercase())
+                    {
+                        return Err(failure(
+                            "INVALID_MANIFEST",
+                            "多张图片对应同一独立提示词，请将 TXT 放到各自图片旁。",
+                        ));
+                    }
+                    sidecar_shots[idx] = Some(parsed);
+                    sidecar_matched += 1;
+                    break;
                 }
             }
 
             // 2) Check shared smart script file in root (prompts.txt / 分镜.md / prompts.json)
             let mut shared_source_name: Option<String> = None;
             let mut global_meta = AutoShotMeta::default();
-            let mut shared_entries: Vec<(Option<String>, String, AutoShotMeta)> = Vec::new();
-            if sidecar_matched < images.len() || images.is_empty() {
-                if let Some((prompt_file, is_json)) =
-                    find_auto_prompt_file(root, &sidecar_root_names)
-                {
-                    if let Ok(bytes) = read_file(root, &prompt_file, 1024 * 1024) {
-                        if let Ok(text) = String::from_utf8(bytes.clone()) {
-                            fingerprint.extend_from_slice(b"shared:");
-                            fingerprint.extend_from_slice(prompt_file.as_bytes());
-                            fingerprint.push(b':');
-                            fingerprint.extend_from_slice(&bytes);
-                            fingerprint.push(b'\n');
-                            shared_source_name = Some(prompt_file);
-                            if is_json {
-                                if let Some((gm, entries)) = parse_auto_json_prompts(&text) {
-                                    global_meta = gm;
-                                    shared_entries = entries;
-                                }
-                            } else {
-                                let missing_count = images.len().saturating_sub(sidecar_matched);
-                                let (gm, entries) = split_smart_script(&text, missing_count);
-                                global_meta = gm;
-                                shared_entries = entries;
-                            }
-                        }
-                    }
+            let mut shared_entries = Vec::new();
+            if let Some((prompt_file, is_json)) = find_auto_prompt_file(root, &sidecar_root_names) {
+                let bytes = read_file(root, &prompt_file, MAX_MANIFEST_BYTES)?;
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| failure("INVALID_MANIFEST", "公共脚本必须为 UTF-8"))?;
+                fingerprint.extend_from_slice(b"shared:");
+                fingerprint.extend_from_slice(prompt_file.as_bytes());
+                fingerprint.push(b':');
+                fingerprint.extend_from_slice(&bytes);
+                fingerprint.push(b'\n');
+                (global_meta, shared_entries) = if is_json {
+                    parse_auto_json_prompts(text).ok_or_else(|| {
+                        failure(
+                            "INVALID_MANIFEST",
+                            format!(
+                                "请检查 {prompt_file} 的 JSON 格式和每条提示词，不能包含空项。"
+                            ),
+                        )
+                    })?
+                } else {
+                    split_smart_script(text, images.len() - sidecar_matched)
+                };
+                if shared_entries.len() > MAX_SHOTS {
+                    return Err(failure(
+                        "SCAN_LIMIT_EXCEEDED",
+                        format!(
+                            "脚本含 {} 条提示词，单次最多 500 条，请拆分后导入。",
+                            shared_entries.len()
+                        ),
+                    ));
                 }
+                shared_source_name = Some(prompt_file);
             }
 
             // 3) Assemble shot specs:
@@ -2487,16 +2666,16 @@ pub mod folder_batch_import_service {
                     });
                 }
             } else {
-                // Image-driven pairing (sidecars + positional shared prompts)
-                let mut shared_iter = shared_entries.into_iter();
-                for (i, img) in images.iter().enumerate() {
-                    let (title, prompt, mut meta) = if let Some(sc) = sidecar_shots[i].take() {
-                        sc
-                    } else if let Some(sh) = shared_iter.next() {
-                        sh
-                    } else {
-                        (None, String::new(), AutoShotMeta::default())
-                    };
+                if script_has_explicit_media {
+                    return Err(failure(
+                        "INVALID_MANIFEST",
+                        "公共脚本已指定媒体，同时存在独立 TXT，请统一使用一种绑定方式。",
+                    ));
+                }
+                let slots =
+                    pair_script(&images, sidecar_shots, shared_entries, &mut auto_warnings)?;
+                for (i, (img, slot)) in images.iter().zip(slots).enumerate() {
+                    let (title, prompt, mut meta) = slot.unwrap_or_default();
                     if let Some(ff) = meta.first_frame.take() {
                         meta.first_frame = Some(resolve_image_hint(&ff, &images));
                     }
@@ -2533,9 +2712,6 @@ pub mod folder_batch_import_service {
                     "FILE_NOT_FOUND",
                     "未识别到有效镜头（请放入分镜图片或 prompts.txt）",
                 ));
-            }
-            if specs.len() > 500 {
-                specs.truncate(500);
             }
 
             // Collect resolution alignment notes
@@ -2816,7 +2992,7 @@ pub mod folder_batch_import_service {
             };
             let mut auto_warnings: Vec<String> = Vec::new();
             let (bytes, mut manifest) = if let Some(file_name) = filename {
-                let bytes = read_file(root, file_name, 1024 * 1024)?;
+                let bytes = read_file(root, file_name, MAX_MANIFEST_BYTES)?;
                 let manifest = if modern {
                     if options.legacy.is_some() {
                         return Err(failure(
@@ -4029,7 +4205,7 @@ pub mod folder_batch_import_service {
                     "h3-omni-batch" => "h3-omni-batch.json",
                     _ => "manifest.json",
                 };
-                if sha(&read_file(&session.root, filename, 1024 * 1024)
+                if sha(&read_file(&session.root, filename, MAX_MANIFEST_BYTES)
                     .map_err(|_| failure("STALE_PREVIEW", "清单已丢失或无法安全读取"))?)
                     != preview.manifest_sha256
                 {
@@ -4901,7 +5077,12 @@ pub mod folder_batch_import_service {
             value["shots"][0]["id"] = "same".into();
             value["shots"][1]["id"] = "same".into();
             assert!(parse_manifest(&serde_json::to_vec(&value).unwrap()).is_err());
-            assert!(parse_manifest(&vec![0; 1024 * 1024 + 1]).is_err());
+            assert_eq!(
+                parse_manifest(&vec![0; MAX_MANIFEST_BYTES as usize + 1])
+                    .unwrap_err()
+                    .code,
+                "SCAN_LIMIT_EXCEEDED"
+            );
         }
         #[test]
         fn blocks_mixed_modes_bad_paths_and_resolution_conflicts() {
@@ -7015,6 +7196,121 @@ pub mod folder_batch_import_service {
             assert_eq!(count(&f.pool, "shots").await, 0);
             f.pool.close().await;
         }
+        #[test]
+        fn numbered_text_keeps_frame_identity() {
+            let images = ["01.png".to_owned(), "02.png".to_owned()];
+            for script in [
+                "2. second\n1. first",
+                "镜头 2：second\n镜头 1：first",
+                "## Shot 02\nsecond\n## Shot 01\nfirst",
+            ] {
+                let (_, entries) = split_smart_script(script, 2);
+                let rows = pair_script(&images, vec![None; 2], entries, &mut Vec::new()).unwrap();
+                assert_eq!(rows[0].as_ref().unwrap().1, "first");
+                assert_eq!(rows[1].as_ref().unwrap().1, "second");
+            }
+        }
+
+        #[tokio::test]
+        async fn audit_folder_pairs_sidecars_and_rejects_unaccounted_rows() {
+            let f = preview_fixture().await;
+            let dir = f.root.parent().unwrap().join("pairing");
+            std::fs::create_dir(&dir).unwrap();
+            for name in ["01.png", "02.png", "03.png"] {
+                std::fs::copy(f.root.join("images/a.png"), dir.join(name)).unwrap();
+            }
+            let shared = dir.join("prompts.json");
+            let write = |numbers: &[u32]| {
+                let rows: Vec<_> = numbers
+                    .iter()
+                    .map(|n| {
+                        serde_json::json!({
+                            "name": format!("shot {n}"), "prompt": format!("marker {n}")
+                        })
+                    })
+                    .collect();
+                std::fs::write(&shared, serde_json::to_vec(&rows).unwrap()).unwrap();
+            };
+            std::fs::write(dir.join("01.txt"), "override").unwrap();
+            write(&[3, 1, 2]);
+            let preview = f.service.pick(TEST_PROJECT, dir.clone()).await.unwrap();
+            let pairs: Vec<_> = preview
+                .rows
+                .iter()
+                .map(|row| (row.first_frame.as_deref().unwrap(), row.prompt.as_str()))
+                .collect();
+            assert_eq!(
+                pairs,
+                [
+                    ("01.png", "override"),
+                    ("02.png", "marker 2"),
+                    ("03.png", "marker 3")
+                ]
+            );
+            assert!(preview.warnings.iter().any(|w| w.contains("覆盖")));
+            write(&[3, 2]);
+            let preview = f.service.pick(TEST_PROJECT, dir.clone()).await.unwrap();
+            assert_eq!(preview.rows[1].prompt, "marker 2");
+            for numbers in [&[1, 2, 3, 4][..], &[2, 2], &[2, 4]] {
+                write(numbers);
+                let error = f.service.pick(TEST_PROJECT, dir.clone()).await.unwrap_err();
+                assert_eq!(error.code, "INVALID_MANIFEST");
+            }
+            std::fs::write(&shared, r#"[{"prompt":"one"},{},{"prompt":"three"}]"#).unwrap();
+            assert!(f.service.pick(TEST_PROJECT, dir.clone()).await.is_err());
+            assert_eq!(count(&f.pool, "shots").await, 0);
+            f.pool.close().await;
+        }
+
+        #[tokio::test]
+        async fn audit_script_overflow_is_not_truncated() {
+            let f = preview_fixture().await;
+            let dir = f.root.parent().unwrap().join("overflow");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(
+                dir.join("prompts.json"),
+                serde_json::to_vec(&vec!["a shot"; 501]).unwrap(),
+            )
+            .unwrap();
+            let result = f.service.pick(TEST_PROJECT, dir).await;
+            assert!(matches!(result, Err(e) if e.message.contains("500")));
+            f.pool.close().await;
+        }
+
+        #[tokio::test]
+        async fn audit_large_unicode_manifest_round_trips_through_commit() {
+            let f = preview_fixture().await;
+            let path = f.root.join("manifest.json");
+            let mut m = parse_manifest(&std::fs::read(&path).unwrap()).unwrap();
+            let mut shot = m.shots[0].clone();
+            shot.prompt = "镜".repeat(8000);
+            m.shots = (0..45)
+                .map(|i| {
+                    shot.id = Some(format!("id-{i}"));
+                    shot.name = Some(format!("scene-{i}"));
+                    shot.clone()
+                })
+                .collect();
+            let bytes = serde_json::to_vec(&m).unwrap();
+            assert!(bytes.len() > 1024 * 1024 && bytes.len() as u64 <= MAX_MANIFEST_BYTES);
+            std::fs::write(path, bytes).unwrap();
+            let preview = f.service.pick(TEST_PROJECT, f.root.clone()).await.unwrap();
+            assert_eq!(preview.valid_count, 45);
+            let mut req = request(&preview, false);
+            req.include_row_keys.truncate(1);
+            let result = f.service.commit(req).await.unwrap();
+            assert_eq!(result.outcome, "completed");
+            let saved: String = sqlx::query_scalar(
+                "SELECT prompt_text FROM shot_stage_prompts WHERE stage = 'video' AND shot_id = ?",
+            )
+            .bind(&result.created_shot_ids[0])
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+            assert_eq!(sha(saved.as_bytes()), sha(shot.prompt.as_bytes()));
+            f.pool.close().await;
+        }
+
         #[tokio::test]
         async fn folder_auto_pairs_natural_sorted_images_with_prompts_txt_and_sidecar_txt() {
             let f = preview_fixture().await;

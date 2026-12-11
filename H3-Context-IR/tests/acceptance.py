@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "h3-context-ir-director" / "scripts"))
 import director
-from profile import read_profile
+from profile import ACTION, CINEMA, DIALOGUE, SELFLIFT, VEDA, read_profile
+from check_package import check
 
 
 def png(path, foreground, radius, grid=False, triangle=False):
@@ -244,7 +245,7 @@ class Regressions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no L2VA input mode"):
             director.package_rows([clip])
 
-    def test_14_multimodal_numbering_and_package_rejection(self):
+    def test_14_multimodal_numbering_and_package_slots(self):
         def multimodal(doc):
             audio, video = self.root / "test.wav", self.root / "test.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.5", str(audio)], check=True)
@@ -260,12 +261,86 @@ class Regressions(unittest.TestCase):
                                            "detail": "Use as assigned.", "shots": ["s1"]})
             clip["soundscape"] = "Time the pulse from {{asset:tone}}."
             clip["shots"][0]["description"] += " Follow the blue color in {{asset:film}}."
-        doc, _, _ = self.compile(multimodal)
+        doc, entities, media = self.compile(multimodal)
         [clip] = doc["clips"]
         self.assertEqual(clip["reference_mapping"]["tone"], "<Audio 1>")
         self.assertEqual(clip["reference_mapping"]["film"], "<Video 1>")
-        with self.assertRaisesRegex(ValueError, "accepts image references only"):
-            director.package_rows([clip])
+        pair = {"workflowVersionId": "wfv-test", "recipeId": "rcp-test"}
+        output = self.root / "mixed"
+        director.publish(doc, entities, media, {"reference": pair}, output)
+        package = output / "production_package"
+        self.assertEqual(check(package)["files"], 5)
+        shot = director.load(package / "manifest.json")["shots"][0]
+        self.assertEqual(shot["prompt"], clip["final_prompt"])
+        for key, label in (("referenceAudios", "Audio"), ("referenceVideos", "Video"), ("references", "Picture")):
+            expected = [asset for asset, tag in clip["reference_mapping"].items() if tag.startswith(f"<{label} ")]
+            self.assertTrue(expected)
+            self.assertEqual([director.file_hash(package / rel) for rel in shot[key]],
+                             [director.file_hash(media[asset][0]) for asset in expected])
+
+    def test_chunk_by_serialized_size_preserves_order_and_unicode(self):
+        doc, entities, media = self.compile(lambda doc: None)
+        template = doc["clips"][0]
+        doc["clips"] = [dict(template, id=f"clip-{i}", name=f"Scene {i}", final_prompt="镜" * 8000)
+                        for i in range(101)]
+        profile = {"text": {"workflowVersionId": "wfv-test", "recipeId": "rcp-test"}}
+        out = self.root / "split"
+        folders = director.publish(doc, entities, media, profile, out)
+        self.assertGreaterEqual(len(folders), 3)
+        rows = []
+        for folder in folders:
+            path = out / folder / "manifest.json"
+            self.assertLessEqual(path.stat().st_size, 1024 * 1024)
+            chunk = director.load(path)["shots"]
+            self.assertLessEqual(len(chunk), 100)
+            rows.extend(chunk)
+        self.assertEqual([r["id"] for r in rows], [clip["id"] for clip in doc["clips"]])
+        self.assertTrue(all(r["prompt"] == "镜" * 8000 for r in rows))
+
+    def test_installed_profile_requires_active_exact_product_pairs(self):
+        import sqlite3
+        from contextlib import closing
+        database = self.root / "profile.db"
+        with closing(sqlite3.connect(database)) as db:
+            db.executescript("""
+                CREATE TABLE workflows(id, current_version_id, library_state);
+                CREATE TABLE workflow_versions(id, workflow_id, package_name, workflow_sha256);
+                CREATE TABLE workflow_runtime_states(workflow_version_id, enabled, archived);
+                CREATE TABLE recipes(id, workflow_version_id, recipe_sha256);
+                CREATE TABLE workflow_runtime_artifacts(workflow_version_id, recipe_id, package_name,
+                    source_kind, workflow_sha256, recipe_sha256);
+            """)
+            for index, name in enumerate((ACTION, CINEMA, DIALOGUE, SELFLIFT, VEDA)):
+                version, recipe = f"v{index}", f"r{index}"
+                db.execute("INSERT INTO workflows VALUES(?, ?, 'ACTIVE')", (index, version))
+                db.execute("INSERT INTO workflow_versions VALUES(?, ?, ?, 'wf')", (version, index, name))
+                db.execute("INSERT INTO recipes VALUES(?, ?, 'recipe')", (recipe, version))
+                db.execute("INSERT INTO workflow_runtime_artifacts VALUES(?, ?, ?, 'PRODUCT', 'wf', 'recipe')",
+                           (version, recipe, name))
+            db.commit()
+            self.assertEqual(read_profile(database)["reference"], {"workflowVersionId": "v1", "recipeId": "r1"})
+            self.assertEqual(read_profile(database)["firstLast"]["recipeId"], "r3")
+            for index, name in enumerate((ACTION, CINEMA, DIALOGUE)):
+                self.assertEqual(read_profile(database, name, SELFLIFT)["reference"]["recipeId"], f"r{index}")
+            db.execute("INSERT INTO workflow_runtime_states VALUES('v1', 0, 0)")
+            db.execute("UPDATE workflow_runtime_artifacts SET recipe_sha256='stale' WHERE recipe_id='r2'")
+            db.execute("UPDATE workflows SET library_state='REMOVED' WHERE current_version_id='v3'")
+            db.commit()
+            self.assertEqual(read_profile(database), {"reference": {"workflowVersionId": "v0", "recipeId": "r0"}})
+            for name in (CINEMA, DIALOGUE):
+                with self.assertRaisesRegex(ValueError, "Exact installed"):
+                    read_profile(database, name)
+
+    def test_dialogue_requires_audio_and_veda_counts_images_only(self):
+        clip = dict(self.compile(lambda doc: None)[0]["clips"][23])
+        with self.assertRaisesRegex(ValueError, "audio reference"):
+            director.package_rows([clip], DIALOGUE)
+        clip["reference_mapping"] = {str(i): f"<Picture {i}>" for i in range(1, 9)}
+        clip["reference_mapping"]["voice"] = "<Audio 1>"
+        director.package_rows([clip], VEDA)
+        clip["reference_mapping"]["extra"] = "<Picture 9>"
+        with self.assertRaisesRegex(ValueError, "Veda"):
+            director.package_rows([clip], VEDA)
 
     def test_15_invalid_media_with_valid_hash(self):
         wrong = self.root / "invalid.png"

@@ -300,7 +300,7 @@ pub(crate) fn build_runtime(
     if let Err(error) =
         application::builtin_runtime_packages::ensure_installed(&data_dirs.workflow_library)
     {
-        tracing::warn!(error_type = "builtin_runtime_package_install", %error, "builtin runtime package installation skipped");
+        tracing::warn!(error_type = "builtin_runtime_package_install", %error, "some builtin runtime packages could not be installed or verified");
     }
     match tauri::async_runtime::block_on(workflow_library_service.sync()) {
         Ok(report) => tracing::info!(

@@ -15,30 +15,62 @@ PACKAGES = {
 VEDA = "minimax_h3_reference_veda_turbo_1_3_0"
 
 
-def read_profile(database, reference_package=PACKAGES["reference"]):
+CINEMA = "minimax_h3_reference_selflift_cinema_1_1_0"
+ACTION = "minimax_h3_reference_action_apex_1_1_0"
+DIALOGUE = "minimax_h3_reference_audiolock_dialogue_1_1_0"
+SELFLIFT = "minimax_h3_fl2va_first_last_selflift_1_1_0"
+REFERENCE_PACKAGES = (PACKAGES["reference"], CINEMA, ACTION, DIALOGUE, VEDA)
+FIRST_LAST_PACKAGES = (PACKAGES["firstLast"], SELFLIFT)
+
+
+def read_profile(database, reference_package=None, first_last_package=None):
+    """Resolve canonical product artifacts. Explicit selections never fall through."""
+    if reference_package is not None and reference_package not in REFERENCE_PACKAGES:
+        raise ValueError(f"Unsupported reference package: {reference_package}")
+    if first_last_package is not None and first_last_package not in FIRST_LAST_PACKAGES:
+        raise ValueError(f"Unsupported first/last package: {first_last_package}")
+    candidates = {
+        "text": (PACKAGES["text"],),
+        "image": (PACKAGES["image"],),
+        "firstLast": (first_last_package,) if first_last_package else FIRST_LAST_PACKAGES,
+        "reference": (reference_package,) if reference_package else (PACKAGES["reference"], CINEMA, ACTION),
+    }
     uri = Path(database).resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
-        profile = {}
-        for mode, package in {**PACKAGES, "reference": reference_package}.items():
-            rows = connection.execute("""
-                SELECT v.id, r.id FROM workflows w
-                JOIN workflow_versions v ON v.id = w.current_version_id
-                JOIN recipes r ON r.workflow_version_id = v.id
-                LEFT JOIN workflow_runtime_states s ON s.workflow_version_id = v.id
-                WHERE v.package_name = ? AND w.library_state = 'ACTIVE' AND COALESCE(s.enabled, 1) = 1
-                    AND COALESCE(s.archived, 0) = 0
-            """, (package,)).fetchall()
-            if len(rows) == 1:
-                version, recipe = rows[0]
-                profile[mode] = {"workflowVersionId": version, "recipeId": recipe}
-            elif rows:
+        rows = connection.execute("""
+            SELECT a.package_name, v.id, r.id FROM workflows w
+            JOIN workflow_versions v ON v.id = w.current_version_id AND v.workflow_id = w.id
+            JOIN recipes r ON r.workflow_version_id = v.id
+            JOIN workflow_runtime_artifacts a ON a.workflow_version_id = v.id AND a.recipe_id = r.id
+            LEFT JOIN workflow_runtime_states s ON s.workflow_version_id = v.id
+            WHERE w.library_state = 'ACTIVE' AND a.source_kind = 'PRODUCT'
+              AND a.package_name = v.package_name AND a.workflow_sha256 = v.workflow_sha256
+              AND a.recipe_sha256 = r.recipe_sha256
+              AND COALESCE(s.enabled, 1) = 1 AND COALESCE(s.archived, 0) = 0
+        """).fetchall()
+    profile = {}
+    for mode, packages in candidates.items():
+        for package in packages:
+            pairs = {(v, r) for name, v, r in rows if name == package}
+            if len(pairs) > 1:
                 raise ValueError(f"Ambiguous active recipe for package {package}")
+            if pairs:
+                version, recipe = pairs.pop()
+                profile[mode] = {"workflowVersionId": version, "recipeId": recipe}
+                break
+    for mode, requested in (("reference", reference_package), ("firstLast", first_last_package)):
+        if requested and mode not in profile:
+            raise ValueError(f"Exact installed workflow/recipe pair missing for {requested}")
     return profile
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
-    parser.add_argument("--reference-package", choices=(PACKAGES["reference"], VEDA), default=PACKAGES["reference"])
+    parser.add_argument("--reference-package", choices=REFERENCE_PACKAGES)
+    parser.add_argument("--first-last-package", choices=FIRST_LAST_PACKAGES)
     args = parser.parse_args()
-    print(json.dumps(read_profile(args.database, args.reference_package), indent=2))
+    try:
+        print(json.dumps(read_profile(args.database, args.reference_package, args.first_last_package), indent=2))
+    except (OSError, sqlite3.Error, ValueError) as error:
+        parser.exit(1, f"Profile lookup failed: {error}\n")

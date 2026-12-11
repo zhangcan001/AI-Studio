@@ -153,6 +153,14 @@ pub trait ProductionQueueRepository: Send + Sync {
         updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError>;
 
+    /// Set PAUSED and revoke any deferred start as one owner-scoped write.
+    async fn pause_batch_and_clear_deferred_start(
+        &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
+        updated_at: DateTime<Utc>,
+    ) -> Result<bool, RepositoryError>;
+
     async fn set_item_dispatching(
         &self,
         item_id: &ProductionBatchItemId,

@@ -1,4 +1,5 @@
 use crate::application::comfy_service::{ComfyConnectionStatus, ComfyService};
+use crate::application::ports::DeferredProductionStart;
 use crate::application::production_queue_service::{
     ProductionBatchPreflightIssue, ProductionQueueError, ProductionQueueService,
 };
@@ -6,7 +7,7 @@ use crate::application::workflow_lifecycle_service::{
     WorkflowLifecycleError, WorkflowLifecycleService, WorkflowRecipeRuntimeInspection,
 };
 use crate::application::workflow_onboarding_service::CapabilityIssueView;
-use crate::domain::{ProductionBatchItem, ProductionBatchItemStatus};
+use crate::domain::{ProductionBatchItem, ProductionBatchItemStatus, ProductionBatchStatus};
 use std::{collections::BTreeSet, error::Error, fmt, sync::Arc};
 
 pub const RUNTIME_ADMISSION_COMFY_UNAVAILABLE: &str = "RUNTIME_ADMISSION_COMFY_UNAVAILABLE";
@@ -309,6 +310,23 @@ impl ProductionStartAdmissionService {
         project_id: &str,
         batch_id: &str,
     ) -> Result<(), ProductionStartAdmissionError> {
+        self.start_with_intent(project_id, batch_id, None).await
+    }
+
+    pub(crate) async fn start_deferred(
+        &self,
+        request: &DeferredProductionStart,
+    ) -> Result<(), ProductionStartAdmissionError> {
+        self.start_with_intent(&request.project_id, &request.batch_id, Some(request))
+            .await
+    }
+
+    async fn start_with_intent(
+        &self,
+        project_id: &str,
+        batch_id: &str,
+        deferred: Option<&DeferredProductionStart>,
+    ) -> Result<(), ProductionStartAdmissionError> {
         for attempt in 0..=MAX_ADMISSION_SNAPSHOT_RETRIES {
             // The gate protects the short queue-state reads and the final
             // commit, not the network/schema/recipe work.  This keeps Queue
@@ -317,6 +335,11 @@ impl ProductionStartAdmissionService {
             // preflight.
             let detail = {
                 let _admission = self.queue.acquire_runtime_configuration_admission().await;
+                if let Some(request) = deferred {
+                    if !self.queue.deferred_start_is_next(request).await? {
+                        return Ok(());
+                    }
+                }
                 self.queue
                     .inspect_start_admitted(project_id, batch_id)
                     .await?
@@ -375,10 +398,24 @@ impl ProductionStartAdmissionService {
             };
 
             let _admission = self.queue.acquire_runtime_configuration_admission().await;
+            if let Some(request) = deferred {
+                if !self.queue.deferred_start_is_next(request).await? {
+                    // Pause revoked the queued start while the runtime checks were in flight.
+                    return Ok(());
+                }
+            }
             let latest = self
                 .queue
                 .inspect_start_admitted(project_id, batch_id)
                 .await?;
+            if detail.batch.status != ProductionBatchStatus::Paused
+                && latest.batch.status == ProductionBatchStatus::Paused
+            {
+                return Err(ProductionQueueError::InvalidState(
+                    "batch was paused during start; resume explicitly to continue".to_owned(),
+                )
+                .into());
+            }
             let runtime_stale = runtime_generation
                 .is_some_and(|generation| self.comfy.runtime_generation() != generation);
             if latest != detail || lifecycle_snapshot_b != lifecycle_snapshot_a || runtime_stale {
