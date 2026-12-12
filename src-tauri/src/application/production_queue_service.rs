@@ -842,6 +842,13 @@ impl ProductionQueueService {
                         "retry parent task must be a failed Task in the same project".to_owned(),
                     ));
                 }
+                if parent.error.as_ref().is_some_and(|error| {
+                    submission_failure_is_uncertain(Some(&error.code), Some(&error.message))
+                }) {
+                    return Err(ProductionQueueError::InvalidInput(
+                        UNCERTAIN_RETRY_MESSAGE.to_owned(),
+                    ));
+                }
             }
             queue_items.push(direct_item.item);
             contexts.push(context);
@@ -3104,7 +3111,7 @@ impl ProductionQueueService {
             })?;
         if submission_is_uncertain(source_item) {
             return Err(ProductionQueueError::InvalidState(
-                "上一次提交结果未确认，请先核对 ComfyUI 中的原任务。".to_owned(),
+                UNCERTAIN_RETRY_MESSAGE.to_owned(),
             ));
         }
         // Cancelling a pending item creates no Task. Its explicit retry is
@@ -3131,6 +3138,13 @@ impl ProductionQueueService {
                     "retry parent task {parent_task_id} is missing"
                 ))
             })?;
+        if parent_task.error.as_ref().is_some_and(|error| {
+            submission_failure_is_uncertain(Some(&error.code), Some(&error.message))
+        }) {
+            return Err(ProductionQueueError::InvalidState(
+                UNCERTAIN_RETRY_MESSAGE.to_owned(),
+            ));
+        }
         let attempt = parent_task
             .submission_attempt
             .checked_add(1)
@@ -3163,6 +3177,13 @@ impl ProductionQueueService {
         if task.project_id != project_id || task.status != TaskStatus::Failed {
             return Err(ProductionQueueError::InvalidState(
                 "retry parent task must remain a failed Task in the same project".to_owned(),
+            ));
+        }
+        if task.error.as_ref().is_some_and(|error| {
+            submission_failure_is_uncertain(Some(&error.code), Some(&error.message))
+        }) {
+            return Err(ProductionQueueError::InvalidState(
+                UNCERTAIN_RETRY_MESSAGE.to_owned(),
             ));
         }
         let attempt = task.submission_attempt.checked_add(1).ok_or_else(|| {
@@ -3247,14 +3268,20 @@ fn ensure_batch_not_active(
     Ok(())
 }
 
-pub(crate) fn submission_is_uncertain(item: &ProductionBatchItem) -> bool {
+const UNCERTAIN_RETRY_MESSAGE: &str = "上一次提交结果未确认，请先核对 ComfyUI 中的原任务。";
+
+pub(crate) fn submission_failure_is_uncertain(code: Option<&str>, message: Option<&str>) -> bool {
     matches!(
-        item.error_code.as_deref(),
+        code,
         Some("SUBMISSION_STATE_UNCERTAIN" | "QUEUE_DISPATCH_UNCERTAIN")
-    ) || (item.error_code.as_deref() == Some("COMFY_OFFLINE")
-        && item.error_message.as_deref().is_some_and(|message| {
+    ) || (code == Some("COMFY_OFFLINE")
+        && message.is_some_and(|message| {
             message.starts_with("POST /prompt submission outcome is unknown for execution ")
         }))
+}
+
+pub(crate) fn submission_is_uncertain(item: &ProductionBatchItem) -> bool {
+    submission_failure_is_uncertain(item.error_code.as_deref(), item.error_message.as_deref())
 }
 
 fn is_safe_requeue_source(item: &ProductionBatchItem) -> bool {

@@ -25,6 +25,10 @@ export function taskRetryDecision(detail: TaskDetail, comfyConnected: boolean): 
   if (!detail.errorCode) {
     return { allowed: false, reason: "该失败没有可用的重试分类。" };
   }
+  if (detail.errorCode === "SUBMISSION_STATE_UNCERTAIN" || detail.errorCode === "QUEUE_DISPATCH_UNCERTAIN"
+    || (detail.errorCode === "COMFY_OFFLINE" && detail.errorMessage?.startsWith("POST /prompt submission outcome is unknown for execution "))) {
+    return { allowed: false, reason: "提交结果待确认，请在 ComfyUI 核对原任务后再处理。" };
+  }
   if (detail.errorCode === "EXECUTION_ERROR") {
     return {
       allowed: false,

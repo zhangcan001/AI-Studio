@@ -30,6 +30,16 @@ describe("task retry policy", () => {
     expect(decision.reason).toContain("显存不足");
   });
 
+  it("blocks an unconfirmed submission even after ComfyUI reconnects", () => {
+    const oldRecord = { ...failedDetail("COMFY_OFFLINE"),
+      errorMessage: "POST /prompt submission outcome is unknown for execution fixture" };
+    for (const task of [failedDetail("SUBMISSION_STATE_UNCERTAIN"), oldRecord]) {
+      expect(taskRetryDecision(task, true)).toEqual({
+        allowed: false, reason: "提交结果待确认，请在 ComfyUI 核对原任务后再处理。",
+      });
+    }
+  });
+
   it("blocks retry when ComfyUI is offline or source media is missing", () => {
     expect(taskRetryDecision(failedDetail("COMFY_TIMEOUT"), false).allowed).toBe(false);
     const missing = failedDetail("COMFY_TIMEOUT");

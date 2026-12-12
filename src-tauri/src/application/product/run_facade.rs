@@ -452,9 +452,9 @@ impl ProductRunFacade {
                     }
                 }
                 uncertain_submission = task.error.as_ref().is_some_and(|error| {
-                    matches!(
-                        error.code.as_str(),
-                        "SUBMISSION_STATE_UNCERTAIN" | "QUEUE_DISPATCH_UNCERTAIN"
+                    crate::application::production_queue_service::submission_failure_is_uncertain(
+                        Some(&error.code),
+                        Some(&error.message),
                     )
                 });
                 review_required =

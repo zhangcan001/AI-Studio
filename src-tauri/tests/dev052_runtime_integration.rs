@@ -3548,6 +3548,20 @@ async fn lost_submit_response_cannot_be_retried_when_remote_may_have_accepted() 
         .retry_item(PROJECT_ID, b, item.id.as_str())
         .await
         .is_err());
+    let history_retry = h
+        .queue
+        .create_direct_generation(direct_generation_request(
+            &h,
+            "retry from task history",
+            Some("audit:history-retry"),
+            Some(task.id.as_str()),
+        ))
+        .await;
+    assert!(
+        history_retry.is_err(),
+        "direct history retry must also check the original task"
+    );
+    assert_eq!(count(&h.pool, "production_batches").await, 1);
     assert!(h.comfy.accepted_prompt_id.lock().unwrap().is_some());
     assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 1);
 
