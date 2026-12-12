@@ -201,14 +201,14 @@ it("broadcasts entity, run, and video input invalidations on completed folder im
 });
 
 it("auto-configures and auto-selects valid rows for folder-auto storyboard folders", async () => {
-  const initial = { ...preview("auto", false), formatSource: "folder-auto" as FolderImportPreview["formatSource"], validCount: 0, errorCount: 3, rows: preview("auto", false).rows.map(r => ({ ...r, errors: [{ code: "GENERATOR_UNAVAILABLE", message: "需要生成器" }] })) };
-  const resolved = { ...preview("auto", false), formatSource: "folder-auto" as FolderImportPreview["formatSource"], previewVersion: 2 };
+  const initial = { ...preview("auto", false), formatSource: "folder-auto" as const, validCount: 0, errorCount: 3, rows: preview("auto", false).rows.map(r => ({ ...r, errors: [{ code: "GENERATOR_UNAVAILABLE", message: "需要生成器" }] })) };
+  const resolved = { ...preview("auto", false), formatSource: "folder-auto" as const, previewVersion: 2 };
   api.pick.mockResolvedValueOnce(initial);
   api.generators.mockResolvedValueOnce([{ selectionRef: "generator:v1:7b7d", name: "Auto I2V", version: "1.0", mode: "I2V", mediaKind: "video", availability: true, recommended: true, availabilityReason: null, fields: [{ key: "duration_seconds", type: "integer", default: 5 }], resolutionPresets: [{ id: "mp-0_98-16x9", label: "16:9", width: 1344, height: 768 }] }]);
   api.rescan.mockResolvedValueOnce(resolved);
   render(<FolderBatchImportPanel projectId="p" onImported={vi.fn()} onCancel={vi.fn()} />);
   await pick();
-  await waitFor(() => expect(api.rescan).toHaveBeenCalledWith("auto", { nameSuffix: null, legacy: { selectionRef: "generator:v1:7b7d", durationSeconds: 5, width: 1344, height: 768 } }));
+  await waitFor(() => expect(api.rescan).toHaveBeenCalledWith("auto", { nameSuffix: null, legacy: { selectionRef: "generator:v1:7b7d", durationSeconds: 0, width: 0, height: 0 } }));
   await waitFor(() => expect(screen.getByRole("button", { name: "确认导入" })).toHaveProperty("disabled", false));
 });
 
@@ -336,4 +336,41 @@ it("does not replay a board creation whose result cannot be confirmed", async ()
   fireEvent.click(button);
   expect(api.createShot).toHaveBeenCalledTimes(1);
   expect(api.deleteShot).not.toHaveBeenCalled();
+});
+
+it("preserves excluded auto-folder shots and backend defaults when only the suffix changes", async () => {
+  const p: FolderImportPreview = { ...preview("auto", false), formatSource: "folder-auto",
+    autoDefaults: { selectionRef: "exact-i2v", durationSeconds: 7, width: 768, height: 1344 } };
+  p.rows = p.rows.map(row => ({ ...row, selectionKey: "source-" + row.rowKey, durationSeconds: 7 }));
+  api.pick.mockResolvedValue(p);
+  api.generators.mockResolvedValue([
+    { selectionRef: "preferred-ref", name: "Catalog default", version: "1", mode: "REF2VA", mediaKind: "video", availability: true, recommended: true, fields: [] },
+    { selectionRef: "exact-i2v", name: "Backend selected", version: "1", mode: "I2V", mediaKind: "video", availability: true, fields: [] },
+  ]);
+  api.rescan.mockResolvedValue({ ...p, nameSuffix: "-new", previewVersion: 2,
+    rows: [...p.rows].reverse().map(row => ({ ...row, rowKey: "v2-" + row.rowKey })) });
+  render(<FolderBatchImportPanel projectId="p" onImported={vi.fn()} onCancel={vi.fn()} />);
+  await pick();
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "生成器" })).toHaveProperty("value", "exact-i2v"));
+  expect(screen.getByRole("spinbutton", { name: "默认时长（秒）" }).getAttribute("placeholder")).toBe("7");
+  fireEvent.click(screen.getByRole("checkbox", { name: "导入 镜头1" }));
+  fireEvent.change(screen.getByLabelText("镜头名称后缀"), { target: { value: "-new" } });
+  fireEvent.click(screen.getByRole("button", { name: "重新校验" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "确认导入" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+  await screen.findByText("导入完成");
+  expect(api.rescan).toHaveBeenCalledExactlyOnceWith("auto", { nameSuffix: "-new" });
+  expect(api.commit.mock.calls[0][0].includeRowKeys).toEqual(["v2-r2", "v2-r0"]);
+});
+
+it("exposes ordered video, audio and the exact 64-bit seed before import", async () => {
+  const p = preview("media", false);
+  Object.assign(p.rows[1], { referenceVideos: ["z.mp4", "a.mp4"], referenceAudios: ["voice.wav"], seedPreview: "18446744073709551615" });
+  api.pick.mockResolvedValue(p);
+  render(<FolderBatchImportPanel projectId="p" onImported={vi.fn()} onCancel={vi.fn()} />);
+  await pick();
+  expect(screen.getByText("Video 1 · z.mp4")).toBeTruthy();
+  expect(screen.getByText("Video 2 · a.mp4")).toBeTruthy();
+  expect(screen.getByText("Audio 1 · voice.wav")).toBeTruthy();
+  expect(screen.getByText("种子 18446744073709551615")).toBeTruthy();
 });

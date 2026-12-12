@@ -331,6 +331,43 @@ class Regressions(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Exact installed"):
                     read_profile(database, name)
 
+    def test_archived_recipe_is_not_exported_in_profile(self):
+        import sqlite3
+        from contextlib import closing
+        database = self.root / "archive-profile.db"
+        with closing(sqlite3.connect(database)) as db:
+            db.executescript("""
+                CREATE TABLE workflows(id, current_version_id, library_state);
+                CREATE TABLE workflow_versions(id, workflow_id, package_name, workflow_sha256);
+                CREATE TABLE workflow_runtime_states(workflow_version_id, enabled, archived);
+                CREATE TABLE workflow_recipe_runtime_states(workflow_version_id, recipe_id, archived);
+                CREATE TABLE recipes(id, workflow_version_id, recipe_sha256);
+                CREATE TABLE workflow_runtime_artifacts(workflow_version_id, recipe_id, package_name,
+                    source_kind, workflow_sha256, recipe_sha256);
+            """)
+            for index, name in enumerate((CINEMA, ACTION)):
+                version, recipe = f"v{index}", f"r{index}"
+                db.execute("INSERT INTO workflows VALUES(?, ?, 'ACTIVE')", (index, version))
+                db.execute("INSERT INTO workflow_versions VALUES(?, ?, ?, 'wf')", (version, index, name))
+                db.execute("INSERT INTO recipes VALUES(?, ?, 'recipe')", (recipe, version))
+                db.execute("INSERT INTO workflow_runtime_artifacts VALUES(?, ?, ?, 'PRODUCT', 'wf', 'recipe')",
+                           (version, recipe, name))
+            db.execute("INSERT INTO workflow_recipe_runtime_states VALUES('v0', 'r0', 1)")
+            db.commit()
+        self.assertEqual(read_profile(database, include_package=True)["reference"],
+                         {"workflowVersionId": "v1", "recipeId": "r1", "packageName": ACTION})
+        with self.assertRaisesRegex(ValueError, "Exact installed"):
+            read_profile(database, CINEMA)
+
+    def test_dialogue_profile_requires_audio(self):
+        doc, entities, media = self.compile(lambda doc: None)
+        doc["clips"] = [doc["clips"][23]]
+        profile = {"reference": {"workflowVersionId": "v", "recipeId": "r", "packageName": DIALOGUE}}
+        output = self.root / "missing-audio-dialogue-profile"
+        with self.assertRaisesRegex(ValueError, "audio reference"):
+            director.publish(doc, entities, media, profile, output)
+        self.assertFalse(output.exists())
+
     def test_dialogue_requires_audio_and_veda_counts_images_only(self):
         clip = dict(self.compile(lambda doc: None)[0]["clips"][23])
         with self.assertRaisesRegex(ValueError, "audio reference"):

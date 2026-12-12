@@ -342,7 +342,9 @@ def plan_package(doc, entities, media, profile, clips):
     for clip in clips:
         mode = MODES[clip["generation_mode"]]
         require(mode in profile, f"Exact installed workflow/recipe pair missing for {mode}")
-        manifest["generators"][mode] = profile[mode]
+        manifest["generators"][mode] = {
+            key: profile[mode][key] for key in ("workflowVersionId", "recipeId")
+        }
         row = {"id": clip["id"], "name": clip["name"], "mode": mode, "prompt": clip["final_prompt"],
                "durationSeconds": clip["duration"], "aspectRatio": clip["aspect_ratio"],
                "resolutionPreset": clip.get("resolution_preset", "0.98")}
@@ -401,7 +403,8 @@ def package_plans(doc, entities, media, profile, clips):
 
 def publish(document, entities, media, profile, output, reference_package=None):
     clips = document["clips"]
-    package_rows(clips, reference_package)
+    reference_identity = profile.get("reference", {})
+    package_rows(clips, reference_package or reference_identity.get("packageName"))
     output = output.resolve()
     require(not output.exists(), f"Output already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -444,6 +447,10 @@ def main():
         if args.output:
             profile = (read_profile(args.database, args.reference_package, args.first_last_package)
                        if args.database else load(args.profile))
+            if args.profile and any(clip["generation_mode"] == "Ref2VA" for clip in document["clips"]):
+                package_name = profile.get("reference", {}).get("packageName")
+                require(isinstance(package_name, str) and package_name.strip(),
+                        "Reference profiles must declare packageName from the target catalog; regenerate the profile or use --database")
             folders = publish(document, entities, media, profile, args.output, args.reference_package)
         if args.compiled:
             dump(args.compiled, document)

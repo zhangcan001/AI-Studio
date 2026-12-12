@@ -599,6 +599,7 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
                 "cancelled production items but could not complete their batch",
             ));
         }
+        delete_deferred_start(&mut transaction, project_id, batch_id).await?;
         transaction.commit().await.map_err(map_sqlx_error)?;
         Ok(cancelled)
     }
@@ -721,20 +722,39 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
 
     async fn cancel_pending_item(
         &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
         item_id: &ProductionBatchItemId,
         updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query(
+        let at = format_datetime(updated_at);
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_error)?;
+        let updated = sqlx::query(
             "UPDATE production_batch_items
              SET status = 'CANCELLED', error_code = NULL, error_message = NULL, updated_at = ?
-             WHERE id = ? AND status = 'PENDING'",
+             WHERE id = ? AND batch_id = ? AND status = 'PENDING'
+               AND EXISTS (SELECT 1 FROM production_batches
+                           WHERE id = ? AND project_id = ? AND archived_at IS NULL)",
         )
-        .bind(format_datetime(updated_at))
+        .bind(&at)
         .bind(item_id.as_str())
-        .execute(&self.pool)
+        .bind(batch_id.as_str())
+        .bind(batch_id.as_str())
+        .bind(project_id)
+        .execute(&mut *tx)
         .await
-        .map_err(map_sqlx_error)?;
-        Ok(result.rows_affected() > 0)
+        .map_err(map_sqlx_error)?
+        .rows_affected()
+            > 0;
+        if updated {
+            settle_completed_batch(&mut tx, project_id, batch_id, &at).await?;
+        }
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(updated)
     }
 
     async fn delete_terminal_item(
@@ -790,34 +810,12 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         item: &ProductionBatchItem,
         updated_at: DateTime<Utc>,
     ) -> Result<(), RepositoryError> {
-        let values_json = serialize_json("production batch item values", Some(&item.values_json))?
-            .ok_or_else(|| {
-                RepositoryError::serialization("production batch item values", "missing value")
-            })?;
         let mut transaction = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
-        sqlx::query(
-            "INSERT INTO production_batch_items
-             (id, batch_id, ordinal, workflow_version_id, recipe_id, values_json, status, task_id, retry_of_item_id, error_code, error_message, created_at, updated_at, project_id, submission_idempotency_key, execution_type)
-             VALUES (?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, NULL, NULL, ?, ?,
-                     (SELECT project_id FROM production_batches WHERE id = ?), NULL, NULL)",
-        )
-        .bind(item.id.as_str())
-        .bind(item.batch_id.as_str())
-        .bind(i64::from(item.ordinal))
-        .bind(&item.workflow_version_id)
-        .bind(&item.recipe_id)
-        .bind(values_json)
-        .bind(&item.retry_of_item_id)
-        .bind(format_datetime(item.created_at))
-        .bind(format_datetime(item.updated_at))
-        .bind(item.batch_id.as_str())
-        .execute(&mut *transaction)
-        .await
-        .map_err(map_sqlx_error)?;
+        insert_requeue_item_record(&mut transaction, item).await?;
         sqlx::query(
             "UPDATE production_batches SET status = 'PAUSED', archived_at = NULL, updated_at = ? WHERE id = ?",
         )
@@ -837,6 +835,11 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         archived_at: Option<DateTime<Utc>>,
         updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_error)?;
         let result = sqlx::query(
             "UPDATE production_batches SET archived_at = ?, updated_at = ? WHERE project_id = ? AND id = ?",
         )
@@ -844,10 +847,16 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         .bind(format_datetime(updated_at))
         .bind(project_id)
         .bind(batch_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
-        Ok(result.rows_affected() > 0)
+        let updated = result.rows_affected() > 0;
+        if updated {
+            // Legacy archived rows can still carry a stale request on restore.
+            delete_deferred_start(&mut tx, project_id, batch_id).await?;
+        }
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(updated)
     }
 
     async fn delete_batch(
@@ -1572,7 +1581,7 @@ async fn settle_completed_batch(
         "UPDATE production_batches
          SET status = 'COMPLETED', updated_at = ?
          WHERE project_id = ? AND id = ?
-           AND status IN ('RUNNING', 'PAUSED')
+           AND status IN ('READY', 'RUNNING', 'PAUSED')
            AND NOT EXISTS (
                SELECT 1 FROM production_batch_items
                WHERE batch_id = ? AND status IN ('PENDING', 'DISPATCHING', 'DISPATCHED')
@@ -1585,7 +1594,24 @@ async fn settle_completed_batch(
     .execute(&mut **transaction)
     .await
     .map_err(map_sqlx_error)?;
+    if result.rows_affected() > 0 {
+        delete_deferred_start(transaction, project_id, batch_id).await?;
+    }
     Ok(result.rows_affected() > 0)
+}
+
+async fn delete_deferred_start(
+    transaction: &mut Transaction<'_, Sqlite>,
+    project_id: &str,
+    batch_id: &ProductionBatchId,
+) -> Result<(), RepositoryError> {
+    sqlx::query("DELETE FROM production_deferred_starts WHERE project_id = ? AND batch_id = ?")
+        .bind(project_id)
+        .bind(batch_id.as_str())
+        .execute(&mut **transaction)
+        .await
+        .map_err(map_sqlx_error)?;
+    Ok(())
 }
 
 fn validate_prepared_insert(
@@ -1884,11 +1910,12 @@ async fn insert_requeue_item_record(
         .ok_or_else(|| {
             RepositoryError::serialization("production batch item values", "missing value")
         })?;
+    let (submission_key, execution_type) = direct_generation_metadata(&item.values_json);
     sqlx::query(
         "INSERT INTO production_batch_items
          (id, batch_id, ordinal, workflow_version_id, recipe_id, values_json, status, task_id, retry_of_item_id, error_code, error_message, created_at, updated_at, project_id, submission_idempotency_key, execution_type)
          VALUES (?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, NULL, NULL, ?, ?,
-                 (SELECT project_id FROM production_batches WHERE id = ?), NULL, NULL)",
+                 (SELECT project_id FROM production_batches WHERE id = ?), ?, ?)",
     )
     .bind(item.id.as_str())
     .bind(item.batch_id.as_str())
@@ -1900,6 +1927,8 @@ async fn insert_requeue_item_record(
     .bind(format_datetime(item.created_at))
     .bind(format_datetime(item.updated_at))
     .bind(item.batch_id.as_str())
+    .bind(submission_key)
+    .bind(execution_type)
     .execute(&mut **transaction)
     .await
     .map_err(map_sqlx_error)?;

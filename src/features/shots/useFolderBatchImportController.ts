@@ -8,7 +8,21 @@ import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { IpcError } from "../../services/ipc";
 import { toUserMessage } from "../../i18n/errorMessages";
 function importError(e:unknown):string {if(e instanceof IpcError && typeof e.details==="object" && e.details!==null && "code" in e.details && typeof e.details.code==="string")return e.message || toUserMessage(e);return toUserMessage(e);}
-import type { FolderImportPreview, FolderImportResult } from "../../types/folderBatchImport";
+import type { FolderImportPreview, FolderImportResult, FolderImportRow } from "../../types/folderBatchImport";
+
+const noOverrides: FolderImportLegacyDefaults = { selectionRef: "", durationSeconds: 0, width: 0, height: 0 };
+
+function uniqueRows(rows: readonly FolderImportRow[]) {
+  const unique = new Map<string, FolderImportRow>();
+  const duplicates = new Set<string>();
+  for (const row of rows) {
+    const key = row.selectionKey ?? row.rowKey;
+    if (unique.has(key)) duplicates.add(key);
+    unique.set(key, row);
+  }
+  for (const key of duplicates) unique.delete(key);
+  return unique;
+}
 
 /** Ephemeral import session only; never owns a Shot or Studio Store draft. */
 export function useFolderBatchImportController(projectId: string, onImported: () => unknown) {
@@ -34,21 +48,31 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
   const discard = (id: string) => { void productClient.folderImport.discard(id).catch(() => { /* backend TTL owns abandoned previews */ }); };
   useEffect(() => {
     setUiProject(projectId);
-    mounted.current = true; locked.current = false; operation.current++; autoInitSession.current = "";
+    mounted.current = true; locked.current = false; operation.current++;
     setPreview(undefined); setResult(undefined); setError(undefined); setBusy(undefined);
     setSuffix(""); setSelected(new Set()); setNewlyValid(new Set()); setAutoStart(false); setCreateQueue(true);setLegacy({selectionRef:"",durationSeconds:6,width:0,height:0});setValidatedLegacy("");setGenerators([]);
     return () => { mounted.current = false; operation.current++; if (session.current?.project === projectId) { discard(session.current.id); session.current = undefined; } };
   }, [projectId]);
   const ownsPreview=Boolean(preview && session.current?.project===projectId && uiProject===projectId);
   const legacyMode=Boolean(ownsPreview && preview?.formatSource!=="manifest");
-  const autoFolderMode=Boolean(ownsPreview && (preview?.formatSource as string | undefined)==="folder-auto");
+  const autoFolderMode=Boolean(ownsPreview && preview?.formatSource==="folder-auto");
   useEffect(()=>{let cancelled=false;const project=projectId;void productClient.creation.generatorsList(project,"video").then(options=>{if(!cancelled && scope.current===project)setGenerators(options.filter(o=>o.mediaKind==="video"));}).catch(e=>{if(!cancelled && scope.current===project && legacyMode)setError(importError(e));});return()=>{cancelled=true;};},[projectId,legacyMode]);
   const current = (project: string, ticket: number) => mounted.current && scope.current === project && operation.current === ticket;
   const accept = (p: FolderImportPreview, revalidate = false, selectAllValid = false) => {
-    const wasBlocked = new Set(preview?.rows.filter(row => row.errors.length > 0).map(row => row.rowKey));
-    setNewlyValid(new Set(revalidate && !selectAllValid ? p.rows.filter(row => !row.errors.length && wasBlocked.has(row.rowKey)).map(row => row.rowKey) : []));
+    const previousRows = uniqueRows(preview?.rows ?? []);
+    const nextRows = uniqueRows(p.rows);
+    setNewlyValid(new Set(revalidate && !selectAllValid
+      ? [...nextRows].filter(([key, row]) => !row.errors.length && previousRows.get(key)?.errors.length).map(([, row]) => row.rowKey)
+      : []));
     session.current = { project: projectId, id: p.sessionId }; setPreview(p); setResult(undefined);
-    setSelected(previous => new Set(p.rows.filter(r => r.errors.length === 0 && (!revalidate || selectAllValid || previous.has(r.rowKey))).map(r => r.rowKey)));
+    setSelected(previous => new Set(
+      !revalidate || selectAllValid
+        ? p.rows.filter(row => !row.errors.length).map(row => row.rowKey)
+        : [...nextRows].filter(([key, row]) => {
+          const old = previousRows.get(key);
+          return !row.errors.length && old !== undefined && previous.has(old.rowKey);
+        }).map(([, row]) => row.rowKey),
+    ));
     if (!revalidate) setCreateQueue(p.createQueueDefault); setAutoStart(false); setSuffix(p.nameSuffix ?? "");setValidatedLegacy(p.formatSource==="manifest"?"":JSON.stringify(legacyRef.current));
   };
   const begin = (kind: "pick" | "rescan" | "commit") => {
@@ -57,12 +81,18 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
     return ticket;
   };
   const finish = (project: string, ticket: number) => { if (current(project, ticket)) { locked.current = false; setBusy(undefined); } };
+  const resetLegacy = (p: FolderImportPreview) => {
+    autoInitSession.current = "";
+    const defaults = p.formatSource === "folder-auto" ? noOverrides : { ...noOverrides, durationSeconds: 6 };
+    legacyRef.current = defaults;
+    setLegacy(defaults);
+  };
   const pick = async () => {
     const project = projectId, ticket = begin("pick"); if (ticket === undefined) return;
     try {
       const p = await productClient.folderImport.pick(project);
       if (!current(project, ticket)) { if (p) discard(p.sessionId); return; }
-      if (p) { if (session.current) discard(session.current.id); autoInitSession.current = ""; setLegacy({selectionRef:"",durationSeconds:6,width:0,height:0}); accept(p); }
+      if (p) { if (session.current) discard(session.current.id); resetLegacy(p); accept(p); }
     } catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
   };
@@ -72,8 +102,7 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
       const p = await productClient.folderImport.pickPath(project, folderPath);
       if (!current(project, ticket)) { discard(p.sessionId); return; }
       if (session.current) discard(session.current.id);
-      autoInitSession.current = "";
-      setLegacy({selectionRef:"",durationSeconds:6,width:0,height:0});
+      resetLegacy(p);
       accept(p);
     } catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
@@ -83,41 +112,34 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
     const project = projectId, ticket = begin("rescan"); if (ticket === undefined) return;
     const activeLegacy = overrideLegacy ?? legacyRef.current;
     if (overrideLegacy) { legacyRef.current = overrideLegacy; setLegacy(overrideLegacy); }
-    try { const p = await productClient.folderImport.rescan(preview.sessionId, { nameSuffix: suffix || null, ...(legacyMode ? {legacy: activeLegacy} : {}) }); if (current(project, ticket)) accept(p, true, selectAllValid); }
+    const passLegacy = legacyMode && (!autoFolderMode
+      || Boolean(activeLegacy.selectionRef || activeLegacy.durationSeconds || activeLegacy.width || activeLegacy.height));
+    try {
+      const p = await productClient.folderImport.rescan(preview.sessionId, {
+        nameSuffix: suffix || null, ...(passLegacy ? { legacy: activeLegacy } : {}),
+      });
+      if (current(project, ticket)) accept(p, true, selectAllValid);
+    }
     catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
   };
   useEffect(() => {
-    if (!autoFolderMode || !preview || result || busy || !generators.length) return;
-    if (autoInitSession.current === preview.sessionId || legacyRef.current.selectionRef) return;
-    const available = generators.filter(g => g.availability);
-    const preferred =
-      available.find(g => g.recommended)
-      ?? available.find(g => ["I2V", "REF2VA"].includes((g.mode ?? "").toUpperCase()))
-      ?? available[0];
-    if (!preferred) {
-      autoInitSession.current = preview.sessionId;
-      return;
-    }
+    if (!autoFolderMode || !preview || busy || result || preview.autoDefaults?.selectionRef
+      || legacyRef.current.selectionRef || autoInitSession.current === preview.sessionId
+      || !preview.rows.length || !preview.rows.every(row => row.errors.some(issue => issue.code === "GENERATOR_UNAVAILABLE"))) return;
+    const options = generators.filter(option => option.availability);
+    const fallback = options.find(option => option.recommended)
+      ?? options.find(option => ["I2V", "REF2VA"].includes((option.mode ?? "").toUpperCase()));
+    if (!fallback) return;
     autoInitSession.current = preview.sessionId;
-    const preset = preferred.resolutionPresets?.[0];
-    const durField = preferred.fields.find(f => f.key === "duration_seconds" && (f.type === "integer" || f.type === "number"));
-    const rawDur = durField && "default" in durField && typeof durField.default === "number" ? Math.round(durField.default) : 5;
-    const nextLegacy: FolderImportLegacyDefaults = {
-      selectionRef: preferred.selectionRef,
-      durationSeconds: Math.min(11, Math.max(1, rawDur)),
-      width: preset?.width ?? 1344,
-      height: preset?.height ?? 768,
-    };
-    const needsGenerator = preview.rows.some(r => r.errors.some(e => e.code === "GENERATOR_UNAVAILABLE"));
-    if (needsGenerator) {
-      void rescan(nextLegacy, true);
-    } else {
-      legacyRef.current = nextLegacy;
-      setLegacy(nextLegacy);
-      setValidatedLegacy(JSON.stringify(nextLegacy));
-    }
-  }, [autoFolderMode, preview?.sessionId, result, busy, generators]);
+    void rescan({ ...noOverrides, selectionRef: fallback.selectionRef }, true);
+  }, [autoFolderMode, preview, busy, result, generators]);
+  const effectiveLegacy = autoFolderMode ? {
+    selectionRef: legacy.selectionRef || preview?.autoDefaults?.selectionRef || "",
+    durationSeconds: legacy.durationSeconds || preview?.autoDefaults?.durationSeconds || 0,
+    width: legacy.width || preview?.autoDefaults?.width || 0,
+    height: legacy.height || preview?.autoDefaults?.height || 0,
+  } : legacy;
   const dirty = Boolean(preview && ((preview.nameSuffix ?? "") !== suffix || (legacyMode && JSON.stringify(legacy)!==validatedLegacy)));
   const overQueueLimit = Boolean(preview && createQueue && selected.size > preview.maxQueueItems);
   const canCommit = Boolean(ownsPreview && preview && !busy && !result && !dirty && selected.size && !overQueueLimit && preview.errors.length === 0);
@@ -160,5 +182,5 @@ export function useFolderBatchImportController(projectId: string, onImported: ()
     setSelected(new Set(keys.filter(key => valid.has(key))));
   };
   const selectNewlyValid = () => { selectRows([...selected, ...newlyValid]); setNewlyValid(new Set()); };
-  return { newlyValid, selectNewlyValid, selectRows, legacyMode, autoFolderMode, legacy, setLegacy, generators, preview:ownsPreview?preview:undefined, result:ownsPreview?result:undefined, error:uiProject===projectId?error:undefined, busy:uiProject===projectId?busy:undefined, suffix, setSuffix, selected, toggle, createQueue, setCreateQueue: (value: boolean) => { setCreateQueue(value); if (!value) setAutoStart(false); }, autoStart, setAutoStart, dirty, overQueueLimit, canCommit, pick, pickPath, rescan, commit };
+  return { newlyValid, selectNewlyValid, selectRows, legacyMode, autoFolderMode, legacy, effectiveLegacy, setLegacy, generators, preview:ownsPreview?preview:undefined, result:ownsPreview?result:undefined, error:uiProject===projectId?error:undefined, busy:uiProject===projectId?busy:undefined, suffix, setSuffix, selected, toggle, createQueue, setCreateQueue: (value: boolean) => { setCreateQueue(value); if (!value) setAutoStart(false); }, autoStart, setAutoStart, dirty, overQueueLimit, canCommit, pick, pickPath, rescan, commit };
 }

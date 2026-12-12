@@ -122,6 +122,7 @@ outputs:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ComfyBehavior {
     Offline,
+    FailBeforeSubmit,
     Success,
     DisconnectThenHistorySuccess,
 }
@@ -274,7 +275,7 @@ impl ComfyEventSubscription for ControlledEvents {
                     "DEV-061B controlled stream disconnect".to_owned(),
                 ))
             }
-            ComfyBehavior::Success => {
+            ComfyBehavior::Success | ComfyBehavior::FailBeforeSubmit => {
                 let prompt_id = self
                     .last_prompt_id
                     .lock()
@@ -339,6 +340,11 @@ impl ComfyAdapter for ControlledComfy {
         if self.hold_upload {
             self.upload_entered.notify_one();
             self.upload_release.notified().await;
+        }
+        if *self.behavior.lock().unwrap() == ComfyBehavior::FailBeforeSubmit {
+            return Err(ComfyAdapterError::Offline(
+                "input upload unavailable".to_owned(),
+            ));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = upload
@@ -1113,7 +1119,7 @@ async fn admitted_start_commit_does_not_spawn_after_a_zero_row_batch_update() {
 }
 
 #[tokio::test]
-async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_offline_and_retries_frozen_asset(
+async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_upload_failure_and_retries_frozen_asset(
 ) {
     let directory = tempdir().expect("temporary workspace should exist");
     let pool = initialize(&directory.path().join("dev061b-restart.db"))
@@ -1127,7 +1133,7 @@ async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_offline_a
     let original_png = png_bytes([10, 20, 30, 255]);
     write_package(&package_root, &original_png).await;
 
-    let comfy = Arc::new(ControlledComfy::new(ComfyBehavior::Offline));
+    let comfy = Arc::new(ControlledComfy::new(ComfyBehavior::FailBeforeSubmit));
     let first_services = build_services(&pool, Arc::clone(&comfy), &package_root);
     let (batch_id, source_item_id, frozen_values) =
         create_package_batch(&first_services, &package_root).await;
@@ -1169,7 +1175,7 @@ async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_offline_a
         .expect("explicit queue start should succeed");
     wait_for_item_status(&pool, &source_item_id, ProductionBatchItemStatus::Failed).await;
     wait_for_batch_status(&pool, &batch_id, ProductionBatchStatus::Paused).await;
-    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 0);
     let failed = services
         .queue
         .get(PROJECT_ID, &batch_id)
@@ -1182,7 +1188,7 @@ async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_offline_a
         .queue
         .partial_resume_plan(PROJECT_ID, &batch_id)
         .await
-        .expect("offline failure should have a partial resume plan");
+        .expect("upload failure should have a partial resume plan");
     assert_eq!(plan.auto_resumable, 1);
     assert_eq!(plan.resolved, 0);
     assert_eq!(plan.entries[0].status, "AUTO_RESUMABLE");
@@ -1256,7 +1262,7 @@ async fn restart_keeps_package_batch_idle_then_explicit_start_recovers_offline_a
     wait_for_item_status(&pool, &retry_item_id, ProductionBatchItemStatus::Succeeded).await;
     wait_for_batch_status(&pool, &batch_id, ProductionBatchStatus::Completed).await;
     assert_eq!(count(&pool, "tasks").await, 2);
-    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 1);
     let retry_reads = reads.lock().expect("asset read mutex should work").clone();
     assert!(
         !retry_reads.is_empty(),

@@ -1,3 +1,4 @@
+import type { FolderImportRow } from "../../types/folderBatchImport";
 import { emitToast } from "../../services/appEvents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHOT_DURATION_SECONDS } from "../../product/shotDuration";
@@ -16,7 +17,7 @@ export interface FolderBatchImportProps {
   onOpenLegacy?: () => void;
 }
 const targetLabels: Record<string, string> = { batch: "批次", shot: "镜头", entity: "角色/场景", asset: "素材", "source-files": "素材文件" };
-const modes: Record<string, string> = { text: "文生视频", image: "单图视频", firstLast: "首尾帧", reference: "混合参考" };
+const modes: Record<FolderImportRow["mode"], string> = { text: "文生视频", image: "单图视频", firstLast: "首尾帧", reference: "混合参考" };
 
 function decodeSelectionRef(ref: string): { workflowVersionId: string; recipeId: string } | undefined {
   if (!ref.startsWith("generator:v1:")) return undefined;
@@ -225,11 +226,11 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
     : 0;
   const modeBreakdown = useMemo(() => {
     if (!p?.rows.length) return "";
-    const counts = new Map<string, number>();
+    const counts = new Map<FolderImportRow["mode"], number>();
     for (const row of p.rows) counts.set(row.mode, (counts.get(row.mode) ?? 0) + 1);
     return [...counts.entries()].map(([m, n]) => `${modes[m] ?? m} ${n}`).join(" · ");
   }, [p]);
-  const generator=c.generators.find(g=>g.selectionRef===c.legacy.selectionRef);
+  const generator=c.generators.find(g=>g.selectionRef===c.effectiveLegacy.selectionRef);
   const receiptNames = new Map(r?.createdRows.map(row => [row.shotId, row.name]));
 
   const copyAiScriptRule = async () => {
@@ -272,10 +273,38 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
   const legacyFieldset = c.legacyMode ? (
     <fieldset disabled={Boolean(c.busy)||Boolean(r)}>
       <legend>{c.autoFolderMode ? "视频生成器与默认参数（由软件控制）" : "旧版清单：请选择生成器和默认参数"}</legend>
-      <label>生成器<select value={c.legacy.selectionRef} onChange={e=>{const option=c.generators.find(g=>g.selectionRef===e.target.value);const preset=option?.resolutionPresets?.[0];const next={...c.legacy,selectionRef:e.target.value,width:preset?.width??0,height:preset?.height??0};c.setLegacy(next);if(c.autoFolderMode && e.target.value){void c.rescan(next,true);}}}><option value="">请选择生成器</option>{c.generators.map(g=><option key={g.selectionRef} value={g.selectionRef} disabled={!g.availability}>{g.name} · {g.version} · {g.mode}{g.recommended?"（项目默认）":""}{g.availability?"":"（不可用）"}</option>)}</select></label>
-      <label>默认时长（秒）<input type="number" min={1} max={MAX_SHOT_DURATION_SECONDS} value={c.legacy.durationSeconds} onChange={e=>c.setLegacy({...c.legacy,durationSeconds:Number(e.target.value)})}/></label>
-      <label>分辨率<select value={generator?.resolutionPresets?.find(v=>v.width===c.legacy.width&&v.height===c.legacy.height)?.id??""} onChange={e=>{const preset=generator?.resolutionPresets?.find(v=>v.id===e.target.value);if(preset)c.setLegacy({...c.legacy,width:preset.width,height:preset.height});}}><option value="">请选择分辨率</option>{generator?.resolutionPresets?.map(v=><option key={v.id} value={v.id}>{v.label} · {v.width} × {v.height}</option>)}</select></label>
-      <p>{c.autoFolderMode ? "视频生成器由软件统一控制（默认使用当前项目默认视频生成器）；切换生成器会立即重新校验，每镜仍保留提示词内各自写明的时长与画幅。" : "选择后点“重新校验”。"}</p>
+      <label>生成器
+        <select value={c.effectiveLegacy.selectionRef} onChange={e => {
+          const selectionRef = e.target.value;
+          const preset = c.generators.find(g => g.selectionRef === selectionRef)?.resolutionPresets?.[0];
+          const next = c.autoFolderMode
+            ? { ...c.legacy, selectionRef }
+            : { ...c.legacy, selectionRef, width: preset?.width ?? 0, height: preset?.height ?? 0 };
+          c.setLegacy(next);
+          if (c.autoFolderMode) void c.rescan(next);
+        }}>
+          <option value="">{c.autoFolderMode ? "使用软件默认生成器" : "请选择生成器"}</option>
+          {c.generators.map(g => <option key={g.selectionRef} value={g.selectionRef} disabled={!g.availability}>{g.name} · {g.version} · {g.mode}{g.recommended ? "（项目默认）" : ""}{g.availability ? "" : "（不可用）"}</option>)}
+        </select>
+      </label>
+      <label>默认时长（秒）
+        <input type="number" min={1} max={MAX_SHOT_DURATION_SECONDS}
+          value={c.legacy.durationSeconds || ""}
+          placeholder={c.autoFolderMode && c.effectiveLegacy.durationSeconds ? String(c.effectiveLegacy.durationSeconds) : undefined}
+          onChange={e => c.setLegacy({ ...c.legacy, durationSeconds: Number(e.target.value) })}/>
+      </label>
+      <label>分辨率
+        <select value={generator?.resolutionPresets?.find(v => v.width === c.legacy.width && v.height === c.legacy.height)?.id ?? ""} onChange={e => {
+          const preset = generator?.resolutionPresets?.find(v => v.id === e.target.value);
+          c.setLegacy({ ...c.legacy, width: preset?.width ?? 0, height: preset?.height ?? 0 });
+        }}>
+          <option value="">{c.autoFolderMode
+            ? (p?.autoDefaults?.width ? '使用脚本默认（' + p.autoDefaults.width + ' × ' + p.autoDefaults.height + '）' : "使用脚本默认")
+            : "请选择分辨率"}</option>
+          {generator?.resolutionPresets?.map(v => <option key={v.id} value={v.id}>{v.label} · {v.width} × {v.height}</option>)}
+        </select>
+      </label>
+      <p>{c.autoFolderMode ? "切换生成器会重新校验。每镜写明的时长与画幅会保留。" : "选择参数后点「重新校验」。"}</p>
     </fieldset>
   ) : null;
 
@@ -342,12 +371,17 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
             c.setSuffix(`-${pad(now.getHours())}${pad(now.getMinutes())}`);
           }}>自动填不重名后缀</button>
         )}
-        <button type="button" disabled={Boolean(c.busy) || Boolean(r)} onClick={() => void c.rescan(undefined, c.autoFolderMode)}>重新校验</button>
+        <button type="button" disabled={Boolean(c.busy) || Boolean(r)} onClick={() => void c.rescan()}>重新校验</button>
         {c.dirty && <span role="status">预览参数已修改，需重新校验才能导入。</span>}
       </div>
       {p.characters.length > 0 && <details><summary>实体计划（{p.characters.length}）</summary><ul>{p.characters.map(e => <li key={`${e.kind}:${e.name}`}>{e.name} · {e.kind === "scene" ? "场景" : e.kind === "prop" ? "道具" : e.kind === "composition" ? "构图" : "角色"} · {e.action === "reuse" ? "使用已有" : `新建，${e.imageCount} 张图`}</li>)}</ul></details>}
       {!r && <div className="folder-import-selection" aria-label="导入选择范围"><div role="group" aria-label="预览行筛选" className="folder-import-row-filters"><button type="button" aria-pressed={rowFilter === "all"} onClick={() => { setRowFilter("all"); setPage(0); }}>全部（{p.rows.length}）</button><button type="button" aria-pressed={rowFilter === "errors"} onClick={() => { setRowFilter("errors"); setPage(0); }}>仅看报错（{p.errorCount}）</button><button type="button" aria-pressed={rowFilter === "selected"} onClick={() => { setRowFilter("selected"); setPage(0); }}>仅看已选（{c.selected.size}）</button></div><button type="button" disabled={Boolean(c.busy)} onClick={() => c.selectRows([])}>清空全部选择</button><button type="button" disabled={Boolean(c.busy) || allValidKeys.length === 0} onClick={() => c.selectRows(allValidKeys)}>全选全部可导入（{allValidKeys.length}）</button><button type="button" disabled={Boolean(c.busy) || validPageRows.length === 0} onClick={() => c.selectRows(validPageRows.map(row => row.rowKey))}>仅选当前页可导入镜头</button><button type="button" disabled={Boolean(c.busy)} onClick={() => c.selectRows(p.rows.filter(row => !row.errors.length).slice(0,p.maxQueueItems).map(row => row.rowKey))}>仅选前 {p.maxQueueItems} 个可导入镜头</button>{c.newlyValid.size > 0 && <p role="status">有 {c.newlyValid.size} 个镜头重新校验后新通过，尚未勾选。<button type="button" disabled={Boolean(c.busy)} onClick={c.selectNewlyValid}>勾选本次新通过镜头</button></p>}</div>}
-      <div className="folder-import-table" tabIndex={0} aria-label="导入镜头预览"><table><thead><tr><th>选择</th><th>镜头与提示词</th><th>模式 / 生成器</th><th>参数</th><th>输入</th><th>校验结果</th></tr></thead><tbody>{pageRows.map(row => <tr key={row.rowKey}><td><input type="checkbox" aria-label={`导入 ${row.name}`} checked={c.selected.has(row.rowKey)} disabled={Boolean(c.busy) || Boolean(r) || row.errors.length > 0} onChange={() => c.toggle(row.rowKey)} /></td><td><strong>{row.rowNumber}. {row.name}</strong><p>{row.promptPreview}</p><details><summary>展开完整提示词与顺序参考图</summary><pre>{row.prompt}</pre><dl>{([["style","风格"],["summary","摘要"],["soundscape","环境声"],["music","配乐"]] as const).map(([key,label]) => <div key={key}><dt>{label}</dt><dd>{row.promptSections[key] || "未填写"}</dd></div>)}</dl><ol aria-label={`${row.name} 实际参考图编号`}>{row.referencePreview.map((identity,index) => <li key={`${index}:${identity}`}>Picture {index+1} · {identity.startsWith("managed:") ? "项目已有素材" : identity}</li>)}</ol></details></td><td>{modes[row.mode] ?? row.mode}<small>{row.generatorLabel}</small></td><td>{row.durationSeconds}s<small>{row.width} × {row.height}</small></td><td>{row.firstFrame && <small>首帧：{row.firstFrame}</small>}{row.lastFrame && <small>尾帧：{row.lastFrame}</small>}{row.mode === "reference" && <small>参考图：{row.referenceCount} 张</small>}{row.entityNames.join("、")}{row.openingComposition && <small>开场构图：{row.openingComposition}</small>}{row.endingComposition && <small>结尾构图：{row.endingComposition}</small>}</td><td>{row.errors.length === 0 ? <span>可导入</span> : row.errors.map((e, i) => <p className="folder-import-error" key={i}>{e.message}</p>)}{row.warnings.map((w, i) => <p key={i}>{w.message}</p>)}</td></tr>)}{!visibleRows.length && <tr><td colSpan={6}>当前筛选下没有匹配的预览镜头。</td></tr>}</tbody></table></div>{pageCount>1 && <nav aria-label="导入预览分页"><button type="button" disabled={page===0} onClick={()=>setPage(n=>n-1)}>上一页</button><span>{page+1} / {pageCount}</span><button type="button" disabled={page+1>=pageCount} onClick={()=>setPage(n=>n+1)}>下一页</button></nav>}
+      <div className="folder-import-table" tabIndex={0} aria-label="导入镜头预览"><table><thead><tr><th>选择</th><th>镜头与提示词</th><th>模式 / 生成器</th><th>参数</th><th>输入</th><th>校验结果</th></tr></thead><tbody>{pageRows.map(row => <tr key={row.rowKey}><td><input type="checkbox" aria-label={`导入 ${row.name}`} checked={c.selected.has(row.rowKey)} disabled={Boolean(c.busy) || Boolean(r) || row.errors.length > 0} onChange={() => c.toggle(row.rowKey)} /></td><td><strong>{row.rowNumber}. {row.name}</strong><p>{row.promptPreview}</p><details><summary>展开完整提示词与顺序参考图</summary><pre>{row.prompt}</pre><dl>{([["style","风格"],["summary","摘要"],["soundscape","环境声"],["music","配乐"]] as const).map(([key,label]) => <div key={key}><dt>{label}</dt><dd>{row.promptSections[key] || "未填写"}</dd></div>)}</dl><ol aria-label={`${row.name} 实际参考图编号`}>{row.referencePreview.map((identity,index) => <li key={`${index}:${identity}`}>Picture {index+1} · {identity.startsWith("managed:") ? "项目已有素材" : identity}</li>)}</ol>
+        {([["Video", row.referenceVideos], ["Audio", row.referenceAudios]] as const).map(([label, files]) =>
+          files?.length ? <ol key={label} aria-label={row.name + " " + label}>{files.map((file, index) =>
+            <li key={index}>{label} {index + 1} · {file}</li>)}</ol> : null)}
+        {row.seedPreview != null && <p>种子 {row.seedPreview}</p>}
+      </details></td><td>{modes[row.mode] ?? row.mode}<small>{row.generatorLabel}</small></td><td>{row.durationSeconds}s<small>{row.width} × {row.height}</small></td><td>{row.firstFrame && <small>首帧：{row.firstFrame}</small>}{row.lastFrame && <small>尾帧：{row.lastFrame}</small>}{row.mode === "reference" && <small>参考图：{row.referenceCount} 张</small>}{row.entityNames.join("、")}{row.openingComposition && <small>开场构图：{row.openingComposition}</small>}{row.endingComposition && <small>结尾构图：{row.endingComposition}</small>}</td><td>{row.errors.length === 0 ? <span>可导入</span> : row.errors.map((e, i) => <p className="folder-import-error" key={i}>{e.message}</p>)}{row.warnings.map((w, i) => <p key={i}>{w.message}</p>)}</td></tr>)}{!visibleRows.length && <tr><td colSpan={6}>当前筛选下没有匹配的预览镜头。</td></tr>}</tbody></table></div>{pageCount>1 && <nav aria-label="导入预览分页"><button type="button" disabled={page===0} onClick={()=>setPage(n=>n-1)}>上一页</button><span>{page+1} / {pageCount}</span><button type="button" disabled={page+1>=pageCount} onClick={()=>setPage(n=>n+1)}>下一页</button></nav>}
       {!r && <footer><p>已选 {c.selected.size} / {p.shotCount}，未选中的 {p.shotCount - c.selected.size} 个镜头不会导入。</p><label><input type="checkbox" checked={c.createQueue} disabled={Boolean(c.busy)} onChange={e => c.setCreateQueue(e.target.checked)} />创建待启动批次</label><label><input type="checkbox" checked={c.autoStart} disabled={Boolean(c.busy) || !c.createQueue} onChange={e => c.setAutoStart(e.target.checked)} />导入后立即开始生产（占用 GPU，需明确勾选）</label>{c.overQueueLimit && <p className="folder-import-error">单个批次最多 {p.maxQueueItems} 个镜头；请减少选择，或取消创建批次。</p>}<button type="button" className="primary" disabled={!c.canCommit} onClick={() => void c.commit()}>{c.busy === "commit" ? "正在导入…" : c.autoStart ? "导入并开始生产" : "确认导入"}</button></footer>}
       {r && <section aria-label="导入最终回执" role="status"><h3>{r.outcome === "completed" ? "导入完成" : r.outcome === "compensated" ? "导入失败，本次新增的数据已撤回" : "导入未完成，有部分数据未能撤回"}</h3><p>本次创建镜头 {r.createdShotIds.length} 个、角色/场景 {r.createdEntityIds.length} 个、素材 {r.importedAssetIds.length} 个；批次 {r.itemCount} 项。{r.autoStarted ? "已开始生产。" : "未自动开始生产。"}</p>{r.failure && <p className="folder-import-error">{r.failure.message}</p>}{r.compensationErrors.map((e, i) => <p className="folder-import-error" key={i}>{targetLabels[e.target] ?? "数据"}：{e.message}</p>)}{r.outcome === "partial" && <p>未撤回：镜头 {r.residual.shotIds.length} 个、角色/场景 {r.residual.entityIds.length} 个、素材 {r.residual.assetIds.length} 个{r.residual.batchId ? "、批次 1 个" : ""}，请手动检查。</p>}{r.warnings.map((w, i) => <p key={i}>{w}</p>)}{r.outcome === "completed" && r.createdShotIds.length > 0 && <section aria-label="逐镜控制"><p>每个镜头均可单独修改提示词、参考素材并重新生成；不会重跑其他镜头。原批次仍保留导入时的冻结输入。</p><div className="folder-import-receipt-shots">{props.onOpenShot && r.createdShotIds.slice(receiptPage*50,(receiptPage+1)*50).map((id, index) => { const ordinal = receiptPage*50 + index; const name = receiptNames.get(id) ?? `导入镜头 ${ordinal + 1}`; return <button type="button" key={id} onClick={() => void props.onOpenShot?.(id)}>编辑「{name}」</button>; })}</div>{r.createdShotIds.length > 50 && <nav aria-label="已导入镜头分页"><button type="button" disabled={receiptPage === 0} onClick={()=>setReceiptPage(n=>n-1)}>上一组镜头</button><span>{receiptPage+1} / {Math.ceil(r.createdShotIds.length/50)}</span><button type="button" disabled={(receiptPage+1)*50 >= r.createdShotIds.length} onClick={()=>setReceiptPage(n=>n+1)}>下一组镜头</button></nav>}<div className="folder-import-actions"><button type="button" onClick={props.onCancel}>返回分镜逐镜编辑</button>{survivingBatch && props.onOpenQueue && <button type="button" className="primary" onClick={() => props.onOpenQueue?.(survivingBatch!)}>查看生产队列</button>}</div></section>}{!(r.outcome === "completed" && r.createdShotIds.length > 0) && survivingBatch && props.onOpenQueue && <button type="button" onClick={() => props.onOpenQueue?.(survivingBatch!)}>查看生产队列</button>}<p>如需再次导入，请重新选择文件夹。</p></section>}
     </>}

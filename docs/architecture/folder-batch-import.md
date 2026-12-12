@@ -51,6 +51,8 @@ Names must be unique in the project. To deliberately import another copy, enter 
 
 Default confirmation imports sources and prepares a batch without executing GPU work. **导入后立即开始生产** must be explicitly selected in the UI; a manifest flag alone never opts the user into execution. The existing ProductionStartAdmissionService and Production Queue remain the only start authority. Start rejection retains the prepared batch and reports a warning.
 
+Auto preview shows the generator and defaults selected by the backend. Changing the name suffix preserves the selected shots and the script defaults. Explicit and implicit media bindings can coexist when the remaining shot numbers match. Ambiguous short media names require unique relative paths. The expanded row lists ordered image, video and audio inputs and displays fixed seeds as decimal strings.
+
 ## Limits and ordering
 
 - Manifest ≤16 MiB (including UTF-8 prompt bytes and metadata); 1–500 Shots; ≤100 declared entities. The IR publisher splits at 100 shots or 1 MiB for compatibility with earlier installs.

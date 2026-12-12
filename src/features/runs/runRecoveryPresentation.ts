@@ -4,7 +4,9 @@ import type { ProductRun } from "../../product/types";
 export function runRecoveryPresentation(run: ProductRun) {
   const showRecovery = ["FAILED", "PARTIAL", "PAUSED", "CANCELLED"].includes(run.status);
   const retryCount = run.availableActions.includes("RETRY") ? run.recoverability.retryItemIds.length : 0;
-  const needsInputEdit = run.recoverability.reviewRequired > 0 || run.availableActions.includes("EDIT_INPUT");
+  const verifyRemote = run.availableActions.includes("VERIFY_REMOTE_SUBMISSION");
+  const needsInputEdit = run.availableActions.includes("EDIT_INPUT")
+    || (!verifyRemote && run.recoverability.reviewRequired > 0);
   const disconnectPause = run.status === "PAUSED" && run.availableActions.includes("DISCONNECT_PAUSE");
   const unknownFailure = showRecovery && run.status !== "PAUSED" && run.progress.failed > 0 && !retryCount && !needsInputEdit;
   return {
@@ -23,7 +25,8 @@ export function runRecoveryPresentation(run: ProductRun) {
     } : undefined,
     needsInputEdit: showRecovery && needsInputEdit,
     inputEditExplanation: "有失败项需要修改输入。这类问题不能通过原快照重试解决，请在下方选择具体输入进行编辑。",
-    summary: disconnectPause ? "与 ComfyUI 的连接已断开，批次已暂停。失败的镜头不会被「继续运行」覆盖，请先重试失败项，再启动运行。"
+    summary: verifyRemote ? "提交结果待确认。请在 ComfyUI 核对原任务的队列或历史记录。"
+      : disconnectPause ? "与 ComfyUI 的连接已断开，批次已暂停。失败的镜头不会被「继续运行」覆盖，请先重试失败项，再启动运行。"
       : run.status === "PAUSED" ? "运行已暂停，不代表已完成或失败；暂停不抢占当前推理，只有显式点击继续运行才会调度后续排队项。"
       : run.status === "CANCELLED" ? "运行已取消；已完成的结果与历史仍保留。"
       : retryCount > 0 && needsInputEdit ? "部分失败项可以按原快照重试；另有部分失败项需要修改输入。"

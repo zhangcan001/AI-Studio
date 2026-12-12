@@ -1774,7 +1774,7 @@ impl ProductionQueueService {
                 let _admission = Arc::clone(&self.admission_gate).lock_owned().await;
                 if !self
                     .repository
-                    .cancel_pending_item(&item.id, self.clock.now())
+                    .cancel_pending_item(project_id, &detail.batch.id, &item.id, self.clock.now())
                     .await?
                 {
                     return Err(ProductionQueueError::InvalidState(
@@ -1996,11 +1996,8 @@ impl ProductionQueueService {
         batch_id: &str,
     ) -> Result<(), ProductionQueueError> {
         let batch_id = parse_batch_id(batch_id)?;
-        let detail = self
-            .repository
-            .find_detail(project_id, &batch_id)
-            .await?
-            .ok_or_else(|| ProductionQueueError::NotFound(batch_id.as_str().to_owned()))?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
+        let detail = self.require_detail(project_id, &batch_id).await?;
         ensure_batch_not_active(&detail, "archive")?;
         if detail.batch.archived_at.is_none() {
             self.repository
@@ -2011,6 +2008,7 @@ impl ProductionQueueService {
                     self.clock.now(),
                 )
                 .await?;
+            self.deferred_start_notify.notify_one();
         }
         Ok(())
     }
@@ -2021,6 +2019,7 @@ impl ProductionQueueService {
         batch_id: &str,
     ) -> Result<(), ProductionQueueError> {
         let batch_id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
         let detail = self
             .repository
             .find_detail(project_id, &batch_id)
@@ -2030,6 +2029,7 @@ impl ProductionQueueService {
             self.repository
                 .set_archived_at(project_id, &batch_id, None, self.clock.now())
                 .await?;
+            self.deferred_start_notify.notify_one();
         }
         Ok(())
     }
@@ -2325,7 +2325,9 @@ impl ProductionQueueService {
         if find_retry_item(&detail.items, source.id.as_str()).is_some() {
             return Ok(detail);
         }
-        if require_safe_source && !is_safe_requeue_source(source) {
+        if submission_is_uncertain(source)
+            || (require_safe_source && !is_safe_requeue_source(source))
+        {
             return Err(ProductionQueueError::InvalidState(
                 "this production item is not safe to requeue automatically; review the failure and inputs instead"
                     .to_owned(),
@@ -2350,21 +2352,17 @@ impl ProductionQueueService {
                 &source.values_json,
             )
             .await?;
-        let retry = ProductionBatchItem {
-            id: ProductionBatchItemId::new(),
-            batch_id: batch_id.clone(),
-            ordinal,
-            workflow_version_id: source.workflow_version_id.clone(),
-            recipe_id: source.recipe_id.clone(),
-            values_json: generation_values_to_json(&source_values),
-            status: ProductionBatchItemStatus::Pending,
-            task_id: None,
-            retry_of_item_id: Some(source.id.as_str().to_owned()),
-            error_code: None,
-            error_message: None,
-            created_at: now,
-            updated_at: now,
-        };
+        let mut retry = build_retry_item(source, &batch_id, ordinal, now);
+        retry
+            .values_json
+            .as_object_mut()
+            .expect("validated queue inputs are an object")
+            .extend(
+                generation_values_to_json(&source_values)
+                    .as_object()
+                    .expect("serialized queue inputs are an object")
+                    .clone(),
+            );
         if !self
             .shot_batch_repository
             .append_requeue_item_with_binding(&retry, source.id.as_str(), now)
@@ -3104,6 +3102,11 @@ impl ProductionQueueService {
                     "retry source production item {source_item_id} is missing"
                 ))
             })?;
+        if submission_is_uncertain(source_item) {
+            return Err(ProductionQueueError::InvalidState(
+                "上一次提交结果未确认，请先核对 ComfyUI 中的原任务。".to_owned(),
+            ));
+        }
         // Cancelling a pending item creates no Task. Its explicit retry is
         // the first submission, not a retry of a nonexistent Task. Keep the
         // queue lineage and the child's own idempotency key nonetheless.
@@ -3244,7 +3247,21 @@ fn ensure_batch_not_active(
     Ok(())
 }
 
+pub(crate) fn submission_is_uncertain(item: &ProductionBatchItem) -> bool {
+    matches!(
+        item.error_code.as_deref(),
+        Some("SUBMISSION_STATE_UNCERTAIN" | "QUEUE_DISPATCH_UNCERTAIN")
+    ) || (item.error_code.as_deref() == Some("COMFY_OFFLINE")
+        && item.error_message.as_deref().is_some_and(|message| {
+            message.starts_with("POST /prompt submission outcome is unknown for execution ")
+        }))
+}
+
 fn is_safe_requeue_source(item: &ProductionBatchItem) -> bool {
+    if submission_is_uncertain(item) || ensure_restored_execution_known(&item.values_json).is_err()
+    {
+        return false;
+    }
     match item.status {
         ProductionBatchItemStatus::Cancelled => true,
         ProductionBatchItemStatus::Failed | ProductionBatchItemStatus::Skipped => item
@@ -3451,13 +3468,34 @@ fn build_retry_item(
     ordinal: u32,
     now: chrono::DateTime<chrono::Utc>,
 ) -> ProductionBatchItem {
+    let id = ProductionBatchItemId::new();
+    let mut values_json = source.values_json.clone();
+    let workflow_batch = direct_generation_context_from_json(&source.values_json)
+        .ok()
+        .flatten()
+        .is_some_and(|context| is_workflow_execution_batch(&context));
+    if let Some(context) = values_json
+        .get_mut(DIRECT_GENERATION_CONTEXT_KEY)
+        .and_then(Value::as_object_mut)
+    {
+        if workflow_batch {
+            context.insert(
+                "executionType".to_owned(),
+                json!(ExecutionType::WorkflowBatch),
+            );
+        }
+        context.insert(
+            "submissionIdempotencyKey".to_owned(),
+            json!(format!("production-item:{}", id.as_str())),
+        );
+    }
     ProductionBatchItem {
-        id: ProductionBatchItemId::new(),
+        id,
         batch_id: batch_id.clone(),
         ordinal,
         workflow_version_id: source.workflow_version_id.clone(),
         recipe_id: source.recipe_id.clone(),
-        values_json: source.values_json.clone(),
+        values_json,
         status: ProductionBatchItemStatus::Pending,
         task_id: None,
         retry_of_item_id: Some(source.id.as_str().to_owned()),
@@ -3557,12 +3595,6 @@ fn normalize_queue_failure_code<'a>(
         && message.is_some_and(|message| execution_error_code(message) == NODE_INCOMPATIBLE)
     {
         Some(NODE_INCOMPATIBLE)
-    } else if code == Some("SUBMISSION_STATE_UNCERTAIN")
-        && message.is_some_and(|message| {
-            message.contains("COMFY_OFFLINE") || message.contains("ComfyUI is offline")
-        })
-    {
-        Some("COMFY_OFFLINE")
     } else {
         code
     }

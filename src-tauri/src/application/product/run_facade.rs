@@ -255,6 +255,8 @@ impl ProductRunFacade {
         let mut preferred_parent = None;
         let mut available_actions = Vec::new();
         let mut disconnect_pause = false;
+        let mut uncertain_submission = false;
+        let mut uncertain_queue_items = 0;
         let (title, status, phase, created_at, updated_at) = match run_ref.source {
             RunSource::QueueBatch => {
                 let detail = self
@@ -345,7 +347,15 @@ impl ProductRunFacade {
                             ProductionBatchItemStatus::Cancelled
                                 | ProductionBatchItemStatus::Skipped
                         ));
+                        let uncertain =
+                            crate::application::production_queue_service::submission_is_uncertain(
+                                item,
+                            );
+                        uncertain_submission |= uncertain;
+                        uncertain_queue_items +=
+                            usize::from(uncertain && entry.eligibility == "REVIEW_REQUIRED");
                         if item.status == ProductionBatchItemStatus::Failed
+                            && !uncertain
                             && matches!(
                                 item.error_code.as_deref(),
                                 Some("COMFY_STREAM_DISCONNECTED" | "COMFY_OFFLINE")
@@ -441,6 +451,12 @@ impl ProductRunFacade {
                         retry_item_ids.push(item_id);
                     }
                 }
+                uncertain_submission = task.error.as_ref().is_some_and(|error| {
+                    matches!(
+                        error.code.as_str(),
+                        "SUBMISSION_STATE_UNCERTAIN" | "QUEUE_DISPATCH_UNCERTAIN"
+                    )
+                });
                 review_required =
                     usize::from(task.error.as_ref().is_some_and(|e| is_input_error(&e.code)));
                 results.extend(task.output_asset_ids);
@@ -599,10 +615,15 @@ impl ProductRunFacade {
                 available_actions.push("DISCONNECT_PAUSE".to_owned());
             }
         }
-        if review_required > 0 {
+        if review_required > uncertain_queue_items {
             available_actions.push("EDIT_INPUT".to_owned());
         }
-        let error_summary = if disconnect_pause && status == "PAUSED" {
+        if uncertain_submission {
+            available_actions.push("VERIFY_REMOTE_SUBMISSION".to_owned());
+        }
+        let error_summary = if uncertain_submission {
+            Some("ComfyUI 可能已收到任务。请先核对原任务的队列或历史记录。".to_owned())
+        } else if disconnect_pause && status == "PAUSED" {
             Some("与 ComfyUI 的连接已断开，批次已暂停。失败的镜头不会被「继续运行」覆盖，请先重试失败项，再启动运行。".to_owned())
         } else {
             deferred_error.or_else(|| {

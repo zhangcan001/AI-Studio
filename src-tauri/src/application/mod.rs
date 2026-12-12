@@ -284,7 +284,7 @@ pub mod folder_batch_import_service {
         pub height: Option<i64>,
         pub seed: Option<u64>,
     }
-    #[derive(Clone, Debug, Deserialize, Serialize)]
+    #[derive(Clone, Debug, Default, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct ManifestShot {
         pub id: Option<String>,
@@ -385,6 +385,7 @@ pub mod folder_batch_import_service {
     #[serde(rename_all = "camelCase")]
     pub struct Row {
         pub row_key: String,
+        pub selection_key: String,
         pub row_number: usize,
         pub manifest_id: Option<String>,
         pub mode: Mode,
@@ -396,6 +397,7 @@ pub mod folder_batch_import_service {
         pub height: i64,
         #[serde(skip)]
         pub seed: Option<u64>,
+        pub seed_preview: Option<String>,
         #[serde(skip)]
         pub generator: Option<Generator>,
         pub generator_label: String,
@@ -409,9 +411,7 @@ pub mod folder_batch_import_service {
         pub reference_preview: Vec<String>,
         #[serde(skip)]
         pub references: Vec<String>,
-        #[serde(skip)]
         pub reference_videos: Vec<String>,
-        #[serde(skip)]
         pub reference_audios: Vec<String>,
         pub errors: Vec<crate::application::shot_bulk_service::BulkIssue>,
         pub warnings: Vec<crate::application::shot_bulk_service::BulkIssue>,
@@ -475,8 +475,21 @@ pub mod folder_batch_import_service {
         entries: Vec<AutoEntry>,
         warnings: &mut Vec<String>,
     ) -> Result<Vec<Option<AutoEntry>>, ImportFailure> {
+        let positions = pair_script_positions(images, &slots, &entries, warnings)?;
+        for (index, entry) in positions.into_iter().zip(entries) {
+            slots[index].get_or_insert(entry);
+        }
+        Ok(slots)
+    }
+
+    fn pair_script_positions(
+        images: &[String],
+        slots: &[Option<AutoEntry>],
+        entries: &[AutoEntry],
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<usize>, ImportFailure> {
         if entries.is_empty() {
-            return Ok(slots);
+            return Ok(Vec::new());
         }
         let missing = slots.iter().filter(|entry| entry.is_none()).count();
         let full = entries.len() == images.len();
@@ -510,7 +523,7 @@ pub mod folder_batch_import_service {
             .enumerate()
             .all(|(i, (_, _, meta))| meta.list_number == Some((0, 0, i as u64 + 1)));
         let mut labels = Vec::with_capacity(entries.len());
-        for (name, _, meta) in &entries {
+        for (name, _, meta) in entries {
             let label = name.as_deref().and_then(shot_number);
             if matches!((label, meta.number), (Some(a), Some(b)) if a != b) {
                 return Err(ambiguous());
@@ -550,10 +563,7 @@ pub mod folder_batch_import_service {
                 images.len() - missing
             ));
         }
-        for (index, entry) in positions.into_iter().zip(entries) {
-            slots[index].get_or_insert(entry);
-        }
-        Ok(slots)
+        Ok(positions)
     }
 
     pub(crate) fn sha(bytes: &[u8]) -> String {
@@ -760,16 +770,16 @@ pub mod folder_batch_import_service {
                         ));
                         Mode::Image
                     });
-                let name = format!(
-                    "{}{}",
-                    shot.name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{} S{:02}", manifest.name.trim(), index + 1)),
-                    suffix.unwrap_or("")
-                );
+                let source_name = shot
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{} S{:02}", manifest.name.trim(), index + 1));
+                let name = format!("{source_name}{}", suffix.unwrap_or(""));
+                let selection_key = sha(&serde_json::to_vec(&(shot.id.as_deref(), source_name))
+                    .expect("serializable shot identity"));
                 if !names.insert(name.trim().to_lowercase()) {
                     errors.push(failure(
                         "DUPLICATE_SHOT_NAME",
@@ -902,6 +912,7 @@ pub mod folder_batch_import_service {
                         index + 1,
                         &sha(&serde_json::to_vec(shot).expect("serializable shot"))[..8]
                     ),
+                    selection_key,
                     row_number: index + 1,
                     manifest_id: shot.id.clone(),
                     mode,
@@ -914,6 +925,10 @@ pub mod folder_batch_import_service {
                     width,
                     height,
                     seed: shot.seed.or(manifest.defaults.seed),
+                    seed_preview: shot
+                        .seed
+                        .or(manifest.defaults.seed)
+                        .map(|seed| seed.to_string()),
                     generator_label: generator
                         .as_ref()
                         .map(|g| format!("{} / {}", g.workflow_version_id, g.recipe_id))
@@ -966,7 +981,7 @@ pub mod folder_batch_import_service {
         pub name_suffix: Option<String>,
         pub legacy: Option<LegacyDefaults>,
     }
-    #[derive(Clone, Debug, Deserialize)]
+    #[derive(Clone, Debug, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     pub struct LegacyDefaults {
         pub selection_ref: String,
@@ -1842,29 +1857,53 @@ pub mod folder_batch_import_service {
         (global_meta, shots)
     }
 
-    fn resolve_image_hint(hint: &str, images: &[String]) -> String {
+    fn resolve_image_hint(hint: &str, images: &[String]) -> Result<String, ImportFailure> {
         let clean = hint.trim().replace('\\', "/");
-        let hl = clean.to_ascii_lowercase();
-        if let Some(found) = images.iter().find(|img| img.to_ascii_lowercase() == hl) {
-            return found.clone();
+        if let Some(path) = images.iter().find(|path| **path == clean) {
+            return Ok(path.clone());
         }
-        if let Some(found) = images.iter().find(|img| {
-            Path::new(img)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|f| f.to_ascii_lowercase() == hl)
-        }) {
-            return found.clone();
+        let paths: Vec<_> = images
+            .iter()
+            .filter(|path| {
+                let path = Path::new(path);
+                path.to_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&clean))
+                    || [path.file_name(), path.file_stem()]
+                        .into_iter()
+                        .flatten()
+                        .any(|part| {
+                            part.to_str()
+                                .is_some_and(|value| value.eq_ignore_ascii_case(&clean))
+                        })
+            })
+            .collect();
+        match paths.as_slice() {
+            [] => Ok(clean),
+            [path] => Ok((*path).clone()),
+            _ => Err(failure(
+                "INVALID_MANIFEST",
+                format!(
+                    "图片「{clean}」匹配多个文件，请填写相对路径：{}",
+                    paths.into_iter().cloned().collect::<Vec<_>>().join("、")
+                ),
+            )),
         }
-        if let Some(found) = images.iter().find(|img| {
-            Path::new(img)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|st| st.to_ascii_lowercase() == hl)
-        }) {
-            return found.clone();
+    }
+
+    fn resolve_auto_media(meta: &mut AutoShotMeta, images: &[String]) -> Result<(), ImportFailure> {
+        for path in meta
+            .first_frame
+            .iter_mut()
+            .chain(meta.last_frame.iter_mut())
+            .chain(meta.references.iter_mut())
+        {
+            *path = resolve_image_hint(path, images)?;
         }
-        clean
+        Ok(())
+    }
+
+    fn has_auto_media(meta: &AutoShotMeta) -> bool {
+        meta.first_frame.is_some() || meta.last_frame.is_some() || !meta.references.is_empty()
     }
 
     fn parse_auto_json_prompts(
@@ -2077,6 +2116,7 @@ pub mod folder_batch_import_service {
         pub display_root_name: String,
         pub manifest_sha256: String,
         pub format_source: String,
+        pub auto_defaults: Option<LegacyDefaults>,
         pub shot_count: usize,
         pub valid_count: usize,
         pub error_count: usize,
@@ -2600,52 +2640,51 @@ pub mod folder_batch_import_service {
                 auto_image: Option<String>,
             }
             let mut specs: Vec<RawShotSpec> = Vec::new();
-            let script_has_explicit_media = shared_entries.iter().any(|(_, _, m)| {
-                m.first_frame.is_some() || m.last_frame.is_some() || !m.references.is_empty()
-            });
+            let script_has_explicit_media = shared_entries
+                .iter()
+                .any(|(_, _, meta)| has_auto_media(meta));
 
             if !shared_entries.is_empty()
-                && (sidecar_matched == 0 && (script_has_explicit_media || images.is_empty()))
+                && sidecar_matched == 0
+                && (script_has_explicit_media || images.is_empty())
             {
-                // Resolve explicit media hints first so we know which images remain for positional pairing
-                let mut used_imgs: BTreeSet<String> = BTreeSet::new();
-                let mut resolved_entries: Vec<(Option<String>, String, AutoShotMeta)> = Vec::new();
-                for (title, prompt, mut meta) in shared_entries {
-                    if let Some(ff) = meta.first_frame.take() {
-                        let r = resolve_image_hint(&ff, &images);
-                        used_imgs.insert(r.clone());
-                        meta.first_frame = Some(r);
-                    }
-                    if let Some(lf) = meta.last_frame.take() {
-                        let r = resolve_image_hint(&lf, &images);
-                        used_imgs.insert(r.clone());
-                        meta.last_frame = Some(r);
-                    }
-                    if !meta.references.is_empty() {
-                        meta.references = meta
-                            .references
-                            .into_iter()
-                            .map(|h| {
-                                let r = resolve_image_hint(&h, &images);
-                                used_imgs.insert(r.clone());
-                                r
-                            })
-                            .collect();
-                    }
-                    resolved_entries.push((title, prompt, meta));
+                let mut used_imgs = BTreeSet::new();
+                for (_, _, meta) in &mut shared_entries {
+                    resolve_auto_media(meta, &images)?;
+                    used_imgs.extend(
+                        meta.first_frame
+                            .iter()
+                            .chain(meta.last_frame.iter())
+                            .chain(meta.references.iter())
+                            .cloned(),
+                    );
                 }
-                let mut remaining_imgs = images
+                let available: Vec<_> = images
                     .iter()
                     .filter(|img| !used_imgs.contains(*img))
-                    .cloned();
-                for (i, (title, prompt, meta)) in resolved_entries.into_iter().enumerate() {
-                    let has_explicit = meta.first_frame.is_some()
-                        || meta.last_frame.is_some()
-                        || !meta.references.is_empty();
-                    let auto_image = if has_explicit || software_mode == Mode::Text {
+                    .cloned()
+                    .collect();
+                let implicit: Vec<_> = shared_entries
+                    .iter()
+                    .filter(|(_, _, meta)| !has_auto_media(meta))
+                    .cloned()
+                    .collect();
+                let mut matches = if software_mode != Mode::Text && !images.is_empty() {
+                    pair_script_positions(
+                        &available,
+                        &vec![None; available.len()],
+                        &implicit,
+                        &mut auto_warnings,
+                    )?
+                } else {
+                    Vec::new()
+                }
+                .into_iter();
+                for (i, (title, prompt, meta)) in shared_entries.into_iter().enumerate() {
+                    let auto_image = if has_auto_media(&meta) {
                         None
                     } else {
-                        remaining_imgs.next()
+                        matches.next().map(|index| available[index].clone())
                     };
                     let fallback_stem = auto_image
                         .as_deref()
@@ -2676,19 +2715,7 @@ pub mod folder_batch_import_service {
                     pair_script(&images, sidecar_shots, shared_entries, &mut auto_warnings)?;
                 for (i, (img, slot)) in images.iter().zip(slots).enumerate() {
                     let (title, prompt, mut meta) = slot.unwrap_or_default();
-                    if let Some(ff) = meta.first_frame.take() {
-                        meta.first_frame = Some(resolve_image_hint(&ff, &images));
-                    }
-                    if let Some(lf) = meta.last_frame.take() {
-                        meta.last_frame = Some(resolve_image_hint(&lf, &images));
-                    }
-                    if !meta.references.is_empty() {
-                        meta.references = meta
-                            .references
-                            .into_iter()
-                            .map(|h| resolve_image_hint(&h, &images))
-                            .collect();
-                    }
+                    resolve_auto_media(&mut meta, &images)?;
                     let stem = Path::new(img)
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -3515,6 +3542,32 @@ pub mod folder_batch_import_service {
                 warnings
                     .push("清单申请了自动开始，但仍需在确认区域明确勾选；默认不执行生产。".into());
             }
+            let auto_defaults = if format_source == "folder-auto" {
+                let selection_ref = manifest
+                    .generators
+                    .values()
+                    .next()
+                    .map(|pair| {
+                        super::product::selection_ref::ExactGeneratorSelection {
+                            workflow_version_id: pair.workflow_version_id.clone(),
+                            recipe_id: pair.recipe_id.clone(),
+                        }
+                        .encode()
+                    })
+                    .transpose()
+                    .map_err(|_| failure("GENERATOR_UNAVAILABLE", "无法读取生成器标识"))?
+                    .unwrap_or_default();
+                let (width, height) =
+                    resolution(&manifest.defaults, &ManifestShot::default()).unwrap_or_default();
+                Some(LegacyDefaults {
+                    selection_ref,
+                    duration_seconds: manifest.defaults.duration_seconds.unwrap_or(5),
+                    width,
+                    height,
+                })
+            } else {
+                None
+            };
             let view = Preview {
                 session_id: id.into(),
                 preview_version: version,
@@ -3525,6 +3578,7 @@ pub mod folder_batch_import_service {
                     .unwrap_or_else(|| "所选目录".into()),
                 manifest_sha256: sha(&bytes),
                 format_source: format_source.into(),
+                auto_defaults,
                 shot_count: rows.len(),
                 valid_count: rows.iter().filter(|r| r.errors.is_empty()).count(),
                 error_count: rows.iter().filter(|r| !r.errors.is_empty()).count(),
@@ -7212,6 +7266,51 @@ pub mod folder_batch_import_service {
         }
 
         #[tokio::test]
+        async fn mixed_explicit_media_requires_matching_implicit_shot_numbers() {
+            let f = preview_fixture().await;
+            let dir = f.root.parent().unwrap().join("mixed");
+            std::fs::create_dir(&dir).unwrap();
+            for name in ["01.png", "02.png", "03.png"] {
+                std::fs::copy(f.root.join("images/a.png"), dir.join(name)).unwrap();
+            }
+            std::fs::write(dir.join("prompts.json"), r#"[{"name":"shot 01","prompt":"first","image":"01.png"},{"name":"shot 03","prompt":"third"},{"name":"shot 02","prompt":"second"}]"#).unwrap();
+            let p = f.service.pick(TEST_PROJECT, dir).await.unwrap();
+            assert_eq!(
+                p.rows
+                    .iter()
+                    .find(|r| r.prompt == "third")
+                    .unwrap()
+                    .first_frame
+                    .as_deref(),
+                Some("03.png")
+            );
+        }
+        #[tokio::test]
+        async fn auto_folder_requires_unambiguous_relative_media_paths() {
+            let f = preview_fixture().await;
+            let dir = f.root.parent().unwrap().join("ambiguous");
+            for sub in ["a", "b"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+                std::fs::copy(f.root.join("images/a.png"), dir.join(sub).join("hero.png")).unwrap();
+            }
+            std::fs::write(
+                dir.join("prompts.json"),
+                r#"[{"name":"scene","prompt":"hero","image":"hero.png"}]"#,
+            )
+            .unwrap();
+            let error = f.service.pick(TEST_PROJECT, dir.clone()).await.unwrap_err();
+            assert_eq!(error.code, "INVALID_MANIFEST");
+            assert!(error.message.contains("a/hero.png") && error.message.contains("b/hero.png"));
+            std::fs::write(
+                dir.join("prompts.json"),
+                r#"[{"name":"scene","prompt":"hero","image":"b/hero.png"}]"#,
+            )
+            .unwrap();
+            let p = f.service.pick(TEST_PROJECT, dir).await.unwrap();
+            assert_eq!(p.valid_count, 1);
+            assert_eq!(p.rows[0].first_frame.as_deref(), Some("b/hero.png"));
+        }
+        #[tokio::test]
         async fn audit_folder_pairs_sidecars_and_rejects_unaccounted_rows() {
             let f = preview_fixture().await;
             let dir = f.root.parent().unwrap().join("pairing");
@@ -7382,7 +7481,7 @@ pub mod folder_batch_import_service {
                  A woman walks through neon rain.\n\n\
                  ## 镜02 尝试用提示词切模式\n\
                  [4s 1280x720 文生 首帧:1.png 尾帧:2.png] Smooth camera glide.\n\n\
-                 ## 镜03 标清顺配\n\
+                 ## 镜10 标清顺配\n\
                  参数: 8秒 | 标清\n\
                  Wide scenic mountain vista.",
             )
@@ -7416,7 +7515,7 @@ pub mod folder_batch_import_service {
             assert_eq!(p.rows[1].first_frame.as_deref(), Some("1.png"));
             assert_eq!(p.rows[1].prompt, "Smooth camera glide.");
 
-            assert_eq!(p.rows[2].name, "镜03 标清顺配");
+            assert_eq!(p.rows[2].name, "镜10 标清顺配");
             assert_eq!(p.rows[2].duration_seconds, 8);
             assert_eq!((p.rows[2].width, p.rows[2].height), (960, 544));
             assert_eq!(p.rows[2].first_frame.as_deref(), Some("10.png"));

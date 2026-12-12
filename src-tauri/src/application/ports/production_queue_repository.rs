@@ -274,10 +274,12 @@ pub trait ProductionQueueRepository: Send + Sync {
     /// the item was no longer pending.
     async fn cancel_pending_item(
         &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
         item_id: &ProductionBatchItemId,
         updated_at: DateTime<Utc>,
     ) -> Result<bool, RepositoryError> {
-        let _ = (item_id, updated_at);
+        let _ = (project_id, batch_id, item_id, updated_at);
         Ok(false)
     }
 

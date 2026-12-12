@@ -353,6 +353,7 @@ struct CountingComfyAdapter {
     accepted_prompt_id: Arc<Mutex<Option<String>>>,
     cancelled_prompt_ids: Arc<Mutex<Vec<String>>>,
     reject_submission_as_validation_error: Arc<AtomicBool>,
+    lose_submit_response: Arc<AtomicBool>,
     submission_released: Arc<AtomicBool>,
     submission_started: Arc<AtomicBool>,
     submission_notify: Arc<Notify>,
@@ -386,6 +387,7 @@ impl CountingComfyAdapter {
             accepted_prompt_id: Arc::new(Mutex::new(None)),
             cancelled_prompt_ids: Arc::new(Mutex::new(Vec::new())),
             reject_submission_as_validation_error: Arc::new(AtomicBool::new(false)),
+            lose_submit_response: Arc::new(AtomicBool::new(false)),
             submission_started: Arc::new(AtomicBool::new(false)),
             submission_notify: Arc::new(Notify::new()),
             submission_release: Arc::new(Notify::new()),
@@ -638,6 +640,12 @@ impl ComfyAdapter for CountingComfyAdapter {
         _workflow: Value,
     ) -> Result<PromptSubmission, ComfyAdapterError> {
         self.submit_calls.fetch_add(1, Ordering::SeqCst);
+        if self.lose_submit_response.load(Ordering::SeqCst) {
+            *self.accepted_prompt_id.lock().unwrap() = Some(prompt_id.to_owned());
+            return Err(ComfyAdapterError::Offline(
+                "submit response was lost".to_owned(),
+            ));
+        }
         if self.hold_submission.load(Ordering::SeqCst) {
             self.submission_started.store(true, Ordering::SeqCst);
             self.submission_notify.notify_waiters();
@@ -3447,4 +3455,144 @@ async fn pausing_during_deferred_preflight_revokes_the_start_and_allows_the_next
     h.admission.start(PROJECT_ID, &paused_id).await.unwrap();
     wait_for_dispatch_counts(&h, 2, 2).await;
     assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cancelling_the_last_ready_item_completes_and_revokes_deferred_start() {
+    let h = harness().await;
+    let b = create_runtime_batch(&h, 1).await;
+    h.queue.defer_start(PROJECT_ID, &b).await.unwrap();
+    let d = h.queue.get(PROJECT_ID, &b).await.unwrap();
+    let d = h
+        .queue
+        .cancel_item(PROJECT_ID, &b, d.items[0].id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(d.items[0].status, ProductionBatchItemStatus::Cancelled);
+    assert!(h
+        .queue
+        .deferred_start_state(PROJECT_ID, &b)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(d.batch.status, ProductionBatchStatus::Completed);
+}
+#[tokio::test]
+async fn restoring_a_batch_never_revives_the_old_waiting_intent() {
+    let h = harness().await;
+    let b = create_runtime_batch(&h, 1).await;
+    h.queue.defer_start(PROJECT_ID, &b).await.unwrap();
+    h.queue.archive(PROJECT_ID, &b).await.unwrap();
+    assert!(!h.queue.has_deferred_starts().await.unwrap());
+    h.queue.restore(PROJECT_ID, &b).await.unwrap();
+    assert!(h
+        .queue
+        .deferred_start_state(PROJECT_ID, &b)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        h.queue.get(PROJECT_ID, &b).await.unwrap().batch.status,
+        ProductionBatchStatus::Ready
+    );
+}
+
+#[tokio::test]
+async fn lost_submit_response_cannot_be_retried_when_remote_may_have_accepted() {
+    let h = harness().await;
+    h.comfy.lose_submit_response.store(true, Ordering::SeqCst);
+    let d = h
+        .queue
+        .create_direct_generation(direct_generation_request(
+            &h,
+            "audit",
+            Some("audit:submission"),
+            None,
+        ))
+        .await
+        .unwrap();
+    let b = d.batch.id.as_str();
+    h.admission.start(PROJECT_ID, b).await.unwrap();
+    wait_for_dispatch_counts(&h, 1, 1).await;
+    let failed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let d = h.queue.get(PROJECT_ID, b).await.unwrap();
+            if d.items[0].status == ProductionBatchItemStatus::Failed {
+                break d;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let item = &failed.items[0];
+    let task = SqliteTaskRepository::new(h.pool.clone())
+        .find_by_id(&TaskId::parse(item.task_id.clone().unwrap()).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let plan = h.queue.partial_resume_plan(PROJECT_ID, b).await.unwrap();
+    let result = h
+        .queue
+        .partial_resume(PROJECT_ID, b, &[item.id.as_str().to_owned()])
+        .await;
+    assert_eq!(task.error.unwrap().code, "SUBMISSION_STATE_UNCERTAIN");
+    assert_eq!(
+        item.error_code.as_deref(),
+        Some("SUBMISSION_STATE_UNCERTAIN")
+    );
+    assert_eq!(plan.entries[0].eligibility, "REVIEW_REQUIRED");
+    assert!(result.is_err());
+    assert!(h
+        .queue
+        .retry_item(PROJECT_ID, b, item.id.as_str())
+        .await
+        .is_err());
+    assert!(h.comfy.accepted_prompt_id.lock().unwrap().is_some());
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 1);
+
+    // Previous releases stored the same failure as COMFY_OFFLINE.
+    sqlx::query("UPDATE production_batch_items SET error_code = 'COMFY_OFFLINE' WHERE id = ?")
+        .bind(item.id.as_str())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let legacy = h.queue.partial_resume_plan(PROJECT_ID, b).await.unwrap();
+    assert_eq!(legacy.entries[0].eligibility, "REVIEW_REQUIRED");
+}
+
+#[tokio::test]
+async fn retrying_a_workflow_batch_item_preserves_frozen_execution_context() {
+    let harness = harness().await;
+    let mut request = direct_generation_batch_request(&harness, 1);
+    for item in request.items.iter_mut() {
+        item.execution_type = ExecutionType::WorkflowBatch;
+        item.submission_idempotency_key = Some("workflow-execution-batch:test:0".into());
+        item.execution_input_sources = Some(BTreeMap::from([(
+            "prompt".to_owned(),
+            ExecutionValueSource::UserInput,
+        )]));
+    }
+    let d = harness
+        .queue
+        .create_direct_generation_batch(request)
+        .await
+        .unwrap();
+    let b = d.batch.id.as_str();
+    harness.queue.cancel_batch(PROJECT_ID, b).await.unwrap();
+    let retry = harness
+        .queue
+        .requeue_item(PROJECT_ID, b, d.items[0].id.as_str())
+        .await
+        .unwrap();
+    let key = "__ai_studio_direct_generation_context";
+    let original = &retry.items[0].values_json[key];
+    let mut copied = retry.items[1].values_json[key].clone();
+    let child_key = format!("production-item:{}", retry.items[1].id.as_str());
+    assert_eq!(copied["submissionIdempotencyKey"], child_key);
+    copied["submissionIdempotencyKey"] = original["submissionIdempotencyKey"].clone();
+    assert_eq!(&copied, original);
+    let persisted: (String, String) = sqlx::query_as("SELECT submission_idempotency_key, execution_type FROM production_batch_items WHERE id = ?")
+        .bind(retry.items[1].id.as_str()).fetch_one(&harness.pool).await.unwrap();
+    assert_eq!(persisted, (child_key, "WORKFLOW_BATCH".to_owned()));
 }

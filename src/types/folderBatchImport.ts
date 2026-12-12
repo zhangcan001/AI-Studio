@@ -1,15 +1,16 @@
-export type FolderImportMode = "firstLast" | "reference" | "image";
+export type FolderImportMode = "text" | "firstLast" | "reference" | "image";
 export interface FolderImportIssue { code: string; message: string; rowNumber?: number; shotId?: string }
 export interface FolderImportRow {
-  rowKey: string; rowNumber: number; manifestId: string | null; mode: FolderImportMode; name: string;
-  prompt: string; promptSections: import("./storyEntity").ShotPromptSections; referencePreview: string[];
+  rowKey: string; selectionKey?: string; rowNumber: number; manifestId: string | null; mode: FolderImportMode; name: string;
+  prompt: string; promptSections: import("./storyEntity").ShotPromptSections; referencePreview: string[]; referenceVideos?: string[]; referenceAudios?: string[]; seedPreview?: string | null;
   promptPreview: string; durationSeconds: number; width: number; height: number; generatorLabel: string;
   firstFrame: string | null; lastFrame: string | null; referenceCount: number; entityNames: string[]; openingComposition?: string | null; endingComposition?: string | null;
   errors: FolderImportIssue[]; warnings: FolderImportIssue[];
 }
 export interface FolderImportPreview {
   sessionId: string; previewVersion: number; nameSuffix: string | null; displayRootName: string;
-  manifestSha256: string; formatSource: "manifest" | "h3-batch" | "h3-omni-batch";
+  manifestSha256: string; formatSource: "manifest" | "h3-batch" | "h3-omni-batch" | "folder-auto";
+  autoDefaults?: FolderImportLegacyDefaults | null;
   shotCount: number; validCount: number; errorCount: number; warningCount: number; maxQueueItems: number; createQueueDefault: boolean;
   characters: Array<{ name: string; kind: string; action: "reuse" | "create"; imageCount: number; existingEntityId: string | null }>;
   rows: FolderImportRow[]; errors: FolderImportIssue[]; warnings: string[];
