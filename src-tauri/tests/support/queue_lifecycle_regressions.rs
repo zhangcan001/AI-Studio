@@ -783,7 +783,7 @@ async fn retry_invalid_task_identity_settles_claimed_item_without_remote_submit(
 
 #[tokio::test]
 async fn paused_disconnect_retry_preserves_pending_sibling_until_explicit_start() {
-    let comfy = Arc::new(ControlledComfy::new(ComfyBehavior::Offline));
+    let comfy = Arc::new(ControlledComfy::new(ComfyBehavior::FailBeforeSubmit));
     let (_directory, pool, services, batch, item) = fixture(comfy.clone()).await;
     // Add an untouched sibling using the same frozen queue values.
     let sibling = ProductionBatchItemId::new().as_str().to_owned();
@@ -797,6 +797,8 @@ async fn paused_disconnect_retry_preserves_pending_sibling_until_explicit_start(
     wait_for_item_status(&pool, &item, ProductionBatchItemStatus::Failed).await;
     wait_for_batch_status(&pool, &batch, ProductionBatchStatus::Paused).await;
     let before = services.queue.get(PROJECT_ID, &batch).await.unwrap();
+    assert_eq!(before.items[0].error_code.as_deref(), Some("COMFY_OFFLINE"));
+    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 0);
     let untouched = before
         .items
         .iter()

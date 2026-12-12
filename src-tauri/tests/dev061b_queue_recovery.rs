@@ -137,6 +137,8 @@ struct ControlledComfy {
     active_execution: Arc<AtomicUsize>,
     max_concurrent: Arc<AtomicUsize>,
     fail_second: bool,
+    fail_second_subscription: bool,
+    subscription_attempts: Arc<AtomicUsize>,
     behavior: Arc<Mutex<ComfyBehavior>>,
     submit_calls: Arc<AtomicUsize>,
     uploaded_images: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -154,6 +156,8 @@ impl ControlledComfy {
             active_execution: Arc::new(AtomicUsize::new(0)),
             max_concurrent: Arc::new(AtomicUsize::new(0)),
             fail_second: false,
+            fail_second_subscription: false,
+            subscription_attempts: Arc::new(AtomicUsize::new(0)),
             behavior: Arc::new(Mutex::new(behavior)),
             submit_calls: Arc::new(AtomicUsize::new(0)),
             uploaded_images: Arc::new(Mutex::new(Vec::new())),
@@ -461,6 +465,13 @@ impl ComfyAdapter for ControlledComfy {
         &self,
         _client_id: &str,
     ) -> Result<Box<dyn ComfyEventSubscription>, ComfyAdapterError> {
+        if self.subscription_attempts.fetch_add(1, Ordering::SeqCst) == 1
+            && self.fail_second_subscription
+        {
+            return Err(ComfyAdapterError::Offline(
+                "Could not open the event stream before submission".to_owned(),
+            ));
+        }
         Ok(Box::new(ControlledEvents {
             behavior: Arc::clone(&self.behavior),
             last_prompt_id: Arc::clone(&self.last_prompt_id),

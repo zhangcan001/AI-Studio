@@ -331,7 +331,7 @@ async fn product_contract_partial_retry_idempotent_preserves_history_and_scope()
     let pool = dir.pool.clone();
     seed_database(&pool, dir.path()).await;
     let mut adapter = ControlledComfy::new(ComfyBehavior::Success);
-    adapter.fail_second = true;
+    adapter.fail_second_subscription = true;
     let comfy = Arc::new(adapter);
     let services = build_services(&pool, comfy.clone(), &dir.path().join("package"));
     let initial = services
@@ -387,6 +387,8 @@ async fn product_contract_partial_retry_idempotent_preserves_history_and_scope()
     wait_for_item_status(&pool, &ids[2], ProductionBatchItemStatus::Succeeded).await;
     wait_for_batch_status(&pool, batch, ProductionBatchStatus::Completed).await;
     let before = services.queue.get(PROJECT_ID, batch).await.unwrap();
+    assert_eq!(before.items[1].error_code.as_deref(), Some("COMFY_OFFLINE"));
+    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 2);
     let assets_before = sqlx::query_as::<_, (String, String, String)>(
         "SELECT id, source_task_id, sha256 FROM assets ORDER BY id",
     )
@@ -459,7 +461,7 @@ async fn product_contract_partial_retry_idempotent_preserves_history_and_scope()
     for asset in assets_before {
         assert!(assets_after.contains(&asset));
     }
-    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(comfy.submit_calls.load(Ordering::SeqCst), 3);
     assert_eq!(
         facade.get(PROJECT_ID, locator).await.unwrap().status,
         "SUCCEEDED"
