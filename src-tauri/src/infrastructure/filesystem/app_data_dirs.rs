@@ -3,11 +3,13 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     fs,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
 
 const DATA_ROOT_ENV: &str = "AI_STUDIO_DATA_ROOT";
 const DATA_ROOT_POINTER_FILE: &str = "data_root.json";
+const MIGRATION_OWNER_FILE: &str = ".ai-studio-migration-owner.json";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,20 +25,53 @@ pub fn pointer_file_path() -> Option<PathBuf> {
         .map(|base| base.join("AIStudio").join(DATA_ROOT_POINTER_FILE))
 }
 
+fn read_data_root_pointer(path: &Path) -> Result<Option<PathBuf>, AppError> {
+    let Some(bytes) = read_optional_config(path)? else {
+        return Ok(None);
+    };
+    let parsed: DataRootPointer = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::initialization(format!(
+            "数据目录配置损坏：{}。请恢复配置或找回原数据目录，不会切换到默认库。",
+            path.display()
+        ))
+    })?;
+    let root = PathBuf::from(parsed.data_root.trim());
+    if !root.is_absolute() {
+        return Err(AppError::initialization(format!(
+            "数据目录配置不是绝对路径：{}。不会切换到默认库。",
+            path.display()
+        )));
+    }
+    Ok(Some(root))
+}
+
+fn read_optional_config(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
+    // Only an actually absent directory entry stands for no configuration.
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => match fs::symlink_metadata(path) {
+            Err(meta) if meta.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(AppError::initialization(format!(
+                "无法读取数据配置 {}：{error}",
+                path.display()
+            ))),
+        },
+        Err(error) => Err(AppError::initialization(format!(
+            "无法读取数据配置 {}：{error}",
+            path.display()
+        ))),
+    }
+}
+
 pub fn read_persisted_data_root() -> Option<PathBuf> {
-    let path = pointer_file_path()?;
-    let contents = fs::read_to_string(path).ok()?;
-    let parsed: DataRootPointer = serde_json::from_str(&contents).ok()?;
-    let candidate = PathBuf::from(parsed.data_root.trim());
-    candidate.is_absolute().then_some(candidate)
+    read_data_root_pointer(&pointer_file_path()?).ok().flatten()
 }
 
 pub fn write_persisted_data_root(target: &Path) -> Result<(), AppError> {
     if !target.is_absolute() {
         return Err(AppError::invalid_input("数据目录必须是绝对路径。"));
     }
-    fs::create_dir_all(target)
-        .map_err(|error| AppError::filesystem(format!("无法创建目标数据目录：{error}")))?;
+    require_database(target)?;
     let pointer =
         pointer_file_path().ok_or_else(|| AppError::filesystem("无法定位本地数据指针目录。"))?;
     atomic_json(
@@ -74,10 +109,32 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), AppError> {
     result
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MigrationPhase {
+    #[default]
+    Legacy,
+    BeforePublish,
+    Publishing,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PendingMigration {
     source: PathBuf,
     target: PathBuf,
+    #[serde(default)]
+    operation_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    phase: MigrationPhase,
+}
+
+impl PendingMigration {
+    fn owned_by_same_operation(&self, other: &Self) -> bool {
+        self.operation_id.is_some()
+            && self.operation_id == other.operation_id
+            && self.source == other.source
+            && self.target == other.target
+    }
 }
 fn migration_pointer() -> Option<PathBuf> {
     pointer_file_path().map(|p| p.with_file_name("data_root_migration.json"))
@@ -111,6 +168,14 @@ fn validate_migration_target(source: &Path, target: &Path) -> Result<(), AppErro
     Ok(())
 }
 
+static DATA_ROOT_SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_data_root_settings() -> Result<std::sync::MutexGuard<'static, ()>, AppError> {
+    DATA_ROOT_SETTINGS
+        .lock()
+        .map_err(|_| AppError::filesystem("存储配置暂不可用，请重启。"))
+}
+
 pub fn schedule_data_root_migration(source: &Path, target: &Path) -> Result<(), AppError> {
     if std::env::var_os(DATA_ROOT_ENV).is_some_and(|v| !v.is_empty()) {
         return Err(AppError::invalid_input(
@@ -118,12 +183,30 @@ pub fn schedule_data_root_migration(source: &Path, target: &Path) -> Result<(), 
         ));
     }
     validate_migration_target(source, target)?;
+    let _settings = lock_data_root_settings()?;
+    if let Some(active) = pointer_file_path()
+        .as_deref()
+        .map(read_data_root_pointer)
+        .transpose()?
+        .flatten()
+    {
+        if !canonical_paths_match(source, &active) {
+            return Err(AppError::invalid_input(
+                "待重启的数据目录已经变更，请先重启。",
+            ));
+        }
+    }
     let pointer = migration_pointer().ok_or_else(|| AppError::filesystem("无法定位迁移配置"))?;
+    if read_optional_config(&pointer)?.is_some() {
+        return Err(AppError::invalid_input("已有待迁移操作，请先处理原操作。"));
+    }
     atomic_json(
         &pointer,
         &PendingMigration {
             source: source.to_owned(),
             target: target.to_owned(),
+            operation_id: Some(uuid::Uuid::new_v4()),
+            phase: MigrationPhase::BeforePublish,
         },
     )
 }
@@ -160,21 +243,73 @@ impl Drop for OwnedMigrationStaging {
     }
 }
 
+fn read_pending_migration(pointer: &Path) -> Result<Option<PendingMigration>, AppError> {
+    read_optional_config(pointer)?
+        .map(|bytes| {
+            serde_json::from_slice(&bytes).map_err(|_| {
+                AppError::initialization(format!(
+                    "数据目录迁移配置损坏：{}。请核对原目录后恢复配置。",
+                    pointer.display()
+                ))
+            })
+        })
+        .transpose()
+}
+
 async fn complete_migration_at(current: &Path, pointer: &Path) -> Result<PathBuf, AppError> {
-    if !pointer.exists() {
+    let Some(mut request) = read_pending_migration(pointer)? else {
+        return Ok(current.to_owned());
+    };
+    if !request.source.is_absolute() || !request.target.is_absolute() {
+        return Err(AppError::invalid_input("迁移目录必须为绝对路径"));
+    }
+    // The active pointer was already committed, but cleaning up the journal was interrupted.
+    if canonical_paths_match(current, &request.target) {
+        require_database(current)?;
+        let _ = fs::remove_file(pointer);
+        let _ = fs::remove_file(current.join(MIGRATION_OWNER_FILE));
         return Ok(current.to_owned());
     }
-    let request: PendingMigration = serde_json::from_slice(
-        &fs::read(pointer).map_err(|e| AppError::filesystem(e.to_string()))?,
-    )
-    .map_err(|_| AppError::invalid_input("迁移配置损坏，请重新选择迁移目录"))?;
-    if request.source.canonicalize().ok() != current.canonicalize().ok() {
-        return Err(AppError::invalid_input("数据目录已改变，请重新安排迁移"));
+    if !canonical_paths_match(current, &request.source) {
+        return Err(AppError::invalid_input(
+            "当前数据目录与迁移记录中的源目录不一致。",
+        ));
+    }
+    require_database(current)?;
+    if fs::symlink_metadata(&request.target).is_ok() {
+        let owner = read_optional_config(&request.target.join(MIGRATION_OWNER_FILE))?
+            .and_then(|bytes| serde_json::from_slice::<PendingMigration>(&bytes).ok());
+        if !owner
+            .as_ref()
+            .is_some_and(|owner| request.owned_by_same_operation(owner))
+        {
+            return Err(AppError::initialization(format!(
+                "迁移目标 {} 已存在，但无法确认由本次迁移创建。不会覆盖或切换数据库。",
+                request.target.display()
+            )));
+        }
+        return publish_active_pointer(pointer, request).await;
     }
     validate_migration_target(current, &request.target)?;
+    // An unavailable disk is not evidence that a legacy or publishing request
+    // never finished. Only return to the pre-publish stage on a reachable
+    // destination whose target is confirmed absent.
+    if !matches!(fs::symlink_metadata(&request.target), Err(error) if error.kind() == ErrorKind::NotFound)
+    {
+        return Err(AppError::filesystem(
+            "无法确认目标目录状态；不会切换数据库。",
+        ));
+    }
+    if request.phase != MigrationPhase::BeforePublish || request.operation_id.is_none() {
+        request.operation_id = Some(uuid::Uuid::new_v4());
+        request.phase = MigrationPhase::BeforePublish;
+        atomic_json(pointer, &request)?;
+    }
     if let Some((free, _)) = disk_space_bytes(&request.target) {
         if free < directory_size_bytes(current).saturating_add(256 * 1024 * 1024) {
-            return Err(AppError::filesystem("目标磁盘空间不足，继续使用原数据目录"));
+            return Err(AppError::filesystem(
+                "目标磁盘空间不足。原数据未改动，请腾出空间后重新启动。",
+            ));
         }
     }
     // A new owned staging directory prevents partial copies or existing destination overwrites.
@@ -191,34 +326,64 @@ async fn complete_migration_at(current: &Path, pointer: &Path) -> Result<PathBuf
             copy_migration_directory(&source, &staging.join(name))?;
         }
     }
-    if current.join("app.db").exists() {
-        crate::infrastructure::database::snapshot_database_file(
-            &current.join("app.db"),
-            &staging.join("app.db"),
-        )
-        .await?;
-        crate::infrastructure::database::rebase_migration_paths(
-            &staging.join("app.db"),
-            current,
-            &request.target,
-        )
-        .await?;
-    }
-    // Publish the complete owned directory in one same-volume rename.
-    if request.target.exists() {
+    crate::infrastructure::database::snapshot_database_file(
+        &current.join("app.db"),
+        &staging.join("app.db"),
+    )
+    .await?;
+    crate::infrastructure::database::rebase_migration_paths(
+        &staging.join("app.db"),
+        current,
+        &request.target,
+    )
+    .await?;
+    require_database(&staging)?;
+    // Publish intent is durable *before* a copy can become visible at the
+    // destination. An unplugged target after this point cannot be cancelled.
+    if !matches!(fs::symlink_metadata(&request.target), Err(error) if error.kind() == ErrorKind::NotFound)
+    {
         return Err(AppError::filesystem(
-            "目标目录已出现，已停止迁移以保护现有数据",
+            "目标目录已出现或无法访问，已停止迁移以保护现有数据",
         ));
     }
+    request.phase = MigrationPhase::Publishing;
+    atomic_json(&staging.join(MIGRATION_OWNER_FILE), &request)?;
+    atomic_json(pointer, &request)?;
+    // Publish the complete owned directory in one same-volume rename.
     fs::rename(&staging, &request.target).map_err(|e| AppError::filesystem(e.to_string()))?;
+    publish_active_pointer(pointer, request).await
+}
+
+fn canonical_paths_match(left: &Path, right: &Path) -> bool {
+    left.canonicalize()
+        .ok()
+        .zip(right.canonicalize().ok())
+        .is_some_and(|(left, right)| left == right)
+}
+
+async fn publish_active_pointer(
+    pointer: &Path,
+    request: PendingMigration,
+) -> Result<PathBuf, AppError> {
+    require_database(&request.target)?;
+    crate::infrastructure::database::pool::validate_startup_database(
+        &request.target.join("app.db"),
+        true,
+    )
+    .await?;
     let active_pointer = pointer.with_file_name(DATA_ROOT_POINTER_FILE);
     atomic_json(
         &active_pointer,
         &DataRootPointer {
             data_root: request.target.to_string_lossy().into_owned(),
         },
-    )?;
+    )
+    .map_err(|error| AppError::initialization(format!(
+        "迁移已复制到 {}，但无法写入活动配置 {}。原库和副本均保留，请修复权限后重新启动以完成切换：{}",
+        request.target.display(), active_pointer.display(), error.message
+    )))?;
     let _ = fs::remove_file(pointer);
+    let _ = fs::remove_file(request.target.join(MIGRATION_OWNER_FILE));
     Ok(request.target)
 }
 
@@ -244,38 +409,196 @@ fn copy_migration_directory(source: &Path, target: &Path) -> Result<(), AppError
     Ok(())
 }
 
-pub fn cancel_pending_data_root_migration() -> Result<(), AppError> {
-    if let Some(pending) = migration_pointer() {
-        if pending.exists() {
-            fs::remove_file(&pending)
-                .map_err(|error| AppError::filesystem(format!("取消待迁移任务失败：{error}")))?;
-        }
+async fn cancellable_migration_at(
+    current: &Path,
+    pointer: &Path,
+) -> Result<Option<PendingMigration>, AppError> {
+    let Some(request) = read_pending_migration(pointer)? else {
+        return Ok(None);
+    };
+    if request.phase != MigrationPhase::BeforePublish
+        || request.operation_id.is_none()
+        || !canonical_paths_match(current, &request.source)
+    {
+        return Err(AppError::initialization(
+            "无法确认迁移尚未发布。请重新连接目标磁盘后重试；不会切回原库。",
+        ));
+    }
+    crate::infrastructure::database::pool::validate_startup_database(
+        &current.join("app.db"),
+        false,
+    )
+    .await?;
+    Ok(Some(request))
+}
+
+pub async fn can_cancel_pending_data_root_migration(current: &Path) -> bool {
+    let Some(pointer) = migration_pointer() else {
+        return false;
+    };
+    matches!(
+        cancellable_migration_at(current, &pointer).await,
+        Ok(Some(_))
+    )
+}
+
+pub async fn cancel_pending_data_root_migration(current: &Path) -> Result<(), AppError> {
+    if let Some(pointer) = migration_pointer() {
+        cancel_migration_at(current, &pointer).await?;
     }
     Ok(())
 }
 
-pub fn clear_persisted_data_root() -> Result<(), AppError> {
-    if let Some(pending) = migration_pointer() {
-        if pending.exists() {
-            fs::remove_file(pending).map_err(|e| AppError::filesystem(e.to_string()))?;
+async fn cancel_migration_at(current: &Path, pointer: &Path) -> Result<(), AppError> {
+    if let Some(request) = cancellable_migration_at(current, pointer).await? {
+        let _settings = lock_data_root_settings()?;
+        if read_pending_migration(pointer)?.as_ref() != Some(&request) {
+            return Err(AppError::initialization("迁移记录已改变，请重新检查。"));
         }
-    }
-    if let Some(pointer) = pointer_file_path() {
-        if pointer.exists() {
-            fs::remove_file(&pointer).map_err(|error| {
-                AppError::filesystem(format!("重置默认数据目录配置失败：{error}"))
-            })?;
-        }
+        fs::remove_file(pointer)
+            .map_err(|error| AppError::filesystem(format!("取消待迁移任务失败：{error}")))?;
     }
     Ok(())
 }
 
-pub fn configured_data_root() -> Option<PathBuf> {
-    resolve_data_root_from(std::env::var_os(DATA_ROOT_ENV)).or_else(read_persisted_data_root)
+pub async fn clear_persisted_data_root(default_root: &Path) -> Result<(), AppError> {
+    if std::env::var_os(DATA_ROOT_ENV).is_some_and(|v| !v.is_empty()) {
+        return Err(AppError::invalid_input(
+            "环境变量指定数据目录时不能切换数据库。",
+        ));
+    }
+    let pending = migration_pointer().ok_or_else(|| AppError::filesystem("无法定位迁移配置。"))?;
+    if read_optional_config(&pending)?.is_some() {
+        return Err(AppError::invalid_input("仍有待迁移操作，请先单独处理。"));
+    }
+    crate::infrastructure::database::pool::validate_startup_database(
+        &default_root.join("app.db"),
+        true,
+    )
+    .await
+    .map_err(|_| {
+        AppError::invalid_input("默认目录没有可用的旧库。请使用数据迁移，不会创建空库。")
+    })?;
+    let pointer =
+        pointer_file_path().ok_or_else(|| AppError::filesystem("无法定位活动数据配置。"))?;
+    // Persist the exact validated database rather than enabling first-run discovery
+    // if its files disappear between confirmation and the next launch.
+    let _settings = lock_data_root_settings()?;
+    if read_optional_config(&pending)?.is_some() {
+        return Err(AppError::invalid_input("迁移状态已变更，请先处理。"));
+    }
+    atomic_json(
+        &pointer,
+        &DataRootPointer {
+            data_root: default_root.to_string_lossy().into_owned(),
+        },
+    )
 }
 
-pub fn resolve_data_root(default_root: PathBuf) -> PathBuf {
-    configured_data_root().unwrap_or(default_root)
+pub struct StartupDataRoot {
+    pub path: PathBuf,
+    pub allow_database_creation: bool,
+}
+
+pub fn resolve_data_root(default_root: PathBuf) -> Result<StartupDataRoot, AppError> {
+    let pointer = pointer_file_path();
+    resolve_data_root_at(
+        default_root,
+        std::env::var_os(DATA_ROOT_ENV),
+        pointer.as_deref(),
+    )
+}
+
+fn resolve_data_root_at(
+    default_root: PathBuf,
+    override_value: Option<OsString>,
+    pointer: Option<&Path>,
+) -> Result<StartupDataRoot, AppError> {
+    if let Some(value) = override_value.filter(|value| !value.is_empty()) {
+        let path = resolve_data_root_from(Some(value)).ok_or_else(|| {
+            AppError::initialization("AI_STUDIO_DATA_ROOT 必须是绝对路径；不会改用其他数据库。")
+        })?;
+        return fresh_or_existing_root(path);
+    }
+    let pointer = pointer.ok_or_else(|| AppError::initialization("无法定位数据目录配置。"))?;
+    if let Some(path) = read_data_root_pointer(pointer)? {
+        require_database(&path)?;
+        return Ok(StartupDataRoot {
+            path,
+            allow_database_creation: false,
+        });
+    }
+    fresh_or_existing_root(default_root)
+}
+
+fn fresh_or_existing_root(path: PathBuf) -> Result<StartupDataRoot, AppError> {
+    if database_exists(&path)? {
+        return Ok(StartupDataRoot {
+            path,
+            allow_database_creation: false,
+        });
+    }
+    // Do not reinitialize a directory whose database is missing but project data survives.
+    for name in ["app.db-wal", "app.db-shm"] {
+        match fs::symlink_metadata(path.join(name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            _ => return Err(missing_database(&path)),
+        }
+    }
+    for name in ["projects", "backups"] {
+        let has_data = match fs::read_dir(path.join(name)) {
+            Ok(mut entries) => entries.next().is_some(),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(_) => true,
+        };
+        if has_data {
+            return Err(missing_database(&path));
+        }
+    }
+    Ok(StartupDataRoot {
+        path,
+        allow_database_creation: true,
+    })
+}
+
+fn missing_database(root: &Path) -> AppError {
+    AppError::initialization(format!(
+        "找不到数据目录 {} 中的 app.db。请连接原磁盘或从备份找回数据库；不会新建空库。",
+        root.display()
+    ))
+}
+
+fn require_database(root: &Path) -> Result<(), AppError> {
+    if database_exists(root)? {
+        Ok(())
+    } else {
+        Err(missing_database(root))
+    }
+}
+
+fn database_exists(root: &Path) -> Result<bool, AppError> {
+    let path = root.join("app.db");
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Ok(meta) if meta.is_file() => {}
+        _ => {
+            return Err(AppError::initialization(format!(
+                "无法访问数据库文件 {}。",
+                path.display()
+            )))
+        }
+    }
+    let mut header = [0u8; 16];
+    fs::File::open(&path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|e| AppError::initialization(format!("无法读取数据库 {}：{e}", path.display())))?;
+    if &header != b"SQLite format 3\0" {
+        return Err(AppError::initialization(format!(
+            "{} 不是有效的 SQLite 数据库。",
+            path.display()
+        )));
+    }
+    Ok(true)
 }
 
 /// Query free and total bytes on the filesystem containing `path`.
@@ -400,7 +723,7 @@ impl AppDataDirs {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_data_root_from, AppDataDirs};
+    use super::{resolve_data_root_at, resolve_data_root_from, AppDataDirs};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use tempfile::tempdir;
@@ -458,6 +781,90 @@ mod tests {
         assert_eq!(resolve_data_root_from(None), None);
     }
     #[tokio::test]
+    async fn configured_roots_never_fall_back_or_create_a_missing_database() {
+        let temp = tempdir().unwrap();
+        let default = temp.path().join("default");
+        let selected = temp.path().join("selected");
+        let pointer = temp.path().join(super::DATA_ROOT_POINTER_FILE);
+        let resolve = || resolve_data_root_at(default.clone(), None, Some(&pointer));
+
+        assert!(resolve().unwrap().allow_database_creation);
+        let default_dirs = AppDataDirs::initialize(default.clone()).unwrap();
+        let pool = crate::infrastructure::database::initialize(&default_dirs.database)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE default_marker (id INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        std::fs::write(&pointer, b"{bad").unwrap();
+        assert!(resolve().is_err());
+        std::fs::remove_file(&pointer).unwrap();
+        std::fs::create_dir(&pointer).unwrap();
+        assert!(resolve().is_err());
+        std::fs::remove_dir(&pointer).unwrap();
+
+        super::atomic_json(
+            &pointer,
+            &super::DataRootPointer {
+                data_root: "relative".into(),
+            },
+        )
+        .unwrap();
+        assert!(resolve().is_err());
+        super::atomic_json(
+            &pointer,
+            &super::DataRootPointer {
+                data_root: selected.to_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        assert!(resolve().is_err());
+        assert!(!selected.join("app.db").exists());
+
+        let pool = crate::infrastructure::database::initialize(&selected.join("app.db"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE selected_marker (id INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let startup = resolve().unwrap();
+        assert_eq!(startup.path, selected);
+        assert!(!startup.allow_database_creation);
+        let pool = crate::infrastructure::database::pool::initialize_with_creation_policy(
+            &startup.path.join("app.db"),
+            startup.allow_database_creation,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='selected_marker'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        pool.close().await;
+        assert_eq!(
+            resolve_data_root_at(
+                default.clone(),
+                Some(default.as_os_str().to_owned()),
+                Some(&pointer),
+            )
+            .unwrap()
+            .path,
+            default
+        );
+    }
+
+    #[tokio::test]
     async fn pending_migration_copies_latest_wal_and_config_only_at_startup() {
         let temp = tempdir().unwrap();
         let source = temp.path().join("old");
@@ -481,6 +888,10 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE assets (storage_path TEXT, thumbnail_path TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE workflow_versions (id TEXT); CREATE TABLE recipes (id TEXT);")
             .execute(&pool)
             .await
             .unwrap();
@@ -511,6 +922,8 @@ mod tests {
             &super::PendingMigration {
                 source: source.clone(),
                 target: target.clone(),
+                operation_id: None,
+                phase: super::MigrationPhase::Legacy,
             },
         )
         .unwrap();
@@ -520,9 +933,26 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(source.join("config/settings.json"), b"latest config").unwrap();
+        // Deny active-pointer replacement after the staging folder has been published.
+        let active_pointer = pointer.with_file_name(super::DATA_ROOT_POINTER_FILE);
+        std::fs::create_dir(&active_pointer).unwrap();
+        let error = super::complete_migration_at(&source, &pointer)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("但无法写入活动配置"), "{error:?}");
+        assert!(target.join("app.db").is_file());
+        assert!(pointer.is_file());
+        assert!(target.join(super::MIGRATION_OWNER_FILE).is_file());
+        std::fs::remove_dir(&active_pointer).unwrap();
+
         let migrated = super::complete_migration_at(&source, &pointer)
             .await
             .unwrap();
+        assert_eq!(
+            super::read_data_root_pointer(&active_pointer).unwrap(),
+            Some(target.clone())
+        );
+        assert!(!target.join(super::MIGRATION_OWNER_FILE).exists());
         assert_eq!(migrated, target);
         assert!(!pointer.exists());
         let copied = sqlx::sqlite::SqlitePoolOptions::new()
@@ -564,6 +994,56 @@ mod tests {
         pool.close().await;
     }
 
+    #[tokio::test]
+    async fn unavailable_target_can_only_cancel_when_journal_proves_not_published() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let parent = temp.path().join("removable");
+        let target = parent.join("AIStudioData");
+        let journal = temp.path().join("data_root_migration.json");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        let pool = crate::infrastructure::database::initialize(&source.join("app.db"))
+            .await
+            .unwrap();
+        pool.close().await;
+        let mut request = super::PendingMigration {
+            source: source.clone(),
+            target: target.clone(),
+            operation_id: Some(uuid::Uuid::new_v4()),
+            phase: super::MigrationPhase::BeforePublish,
+        };
+        super::atomic_json(&journal, &request).unwrap();
+        std::fs::remove_dir(&parent).unwrap();
+        assert!(super::complete_migration_at(&source, &journal)
+            .await
+            .is_err());
+        assert!(super::cancellable_migration_at(&source, &journal)
+            .await
+            .unwrap()
+            .is_some());
+        for phase in [
+            super::MigrationPhase::Legacy,
+            super::MigrationPhase::Publishing,
+        ] {
+            request.phase = phase;
+            super::atomic_json(&journal, &request).unwrap();
+            assert!(super::cancel_migration_at(&source, &journal).await.is_err());
+            assert!(journal.is_file());
+        }
+        request.phase = super::MigrationPhase::BeforePublish;
+        super::atomic_json(&journal, &request).unwrap();
+        super::cancel_migration_at(&source, &journal).await.unwrap();
+        assert_eq!(
+            super::complete_migration_at(&source, &journal)
+                .await
+                .unwrap(),
+            source
+        );
+        assert!(source.join("app.db").is_file());
+        assert!(!target.exists());
+    }
+
     #[test]
     fn migration_refuses_existing_or_nested_destinations_without_touching_them() {
         let temp = tempdir().unwrap();
@@ -585,6 +1065,10 @@ mod tests {
         let source = temp.path().join("old");
         let target = temp.path().join("new");
         std::fs::create_dir(&source).unwrap();
+        let pool = crate::infrastructure::database::initialize(&source.join("app.db"))
+            .await
+            .unwrap();
+        pool.close().await;
         std::fs::write(source.join("projects"), b"invalid directory").unwrap();
         let pointer = temp.path().join("data_root_migration.json");
         super::atomic_json(
@@ -592,6 +1076,8 @@ mod tests {
             &super::PendingMigration {
                 source: source.clone(),
                 target: target.clone(),
+                operation_id: None,
+                phase: super::MigrationPhase::Legacy,
             },
         )
         .unwrap();

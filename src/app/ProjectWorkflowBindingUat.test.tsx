@@ -18,7 +18,8 @@ const mocks = vi.hoisted(() => ({
   getWorkspaceResume: vi.fn(),
   saveWorkspaceResume: vi.fn(),
   getProductionAdmissionStatus: vi.fn(),
-  getRuntimeActivityStatus: vi.fn(),
+  getStartupTaskRecovery: vi.fn(),
+  reconcileActiveTasks: vi.fn(),
   listRecentTasks: vi.fn(),
   listShots: vi.fn(),
   selectedWorkflow: { workflowId: "IMAGE_WF", recipeId: "IMAGE_R" },
@@ -111,7 +112,8 @@ function prepareApp(catalog: RecipeViewModel[], hasProject = true, projectList =
   mocks.getWorkspaceResume.mockResolvedValue(hasProject ? { ...EMPTY_WORKSPACE_RESUME, lastProjectId: projectList[0]?.id, lastWorkspace: "command-center" } : EMPTY_WORKSPACE_RESUME);
   mocks.saveWorkspaceResume.mockImplementation(async (resume: unknown) => resume);
   mocks.getProductionAdmissionStatus.mockResolvedValue({ busy: false });
-  mocks.getRuntimeActivityStatus.mockResolvedValue({ activeTaskCount: 0, productionBusy: false });
+  mocks.getStartupTaskRecovery.mockResolvedValue({ phase: "complete", report: { examined: 0, succeeded: 0, failed: 0, deferred: 0, unresolved: 0 } });
+  mocks.reconcileActiveTasks.mockResolvedValue({ examined: 0, succeeded: 0, failed: 0, deferred: 0, unresolved: 0 });
   mocks.listRecentTasks.mockResolvedValue([]);
   mocks.listShots.mockResolvedValue([]);
   bootstrapMock.bootstrap.mockResolvedValue({
@@ -143,6 +145,17 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("Retired workflow route real-page UAT", () => {
+  it("only reads startup recovery and syncs after an explicit user action", async () => {
+    prepareApp([recipe(["video"])]);
+    const report = { examined: 3, succeeded: 1, failed: 0, deferred: 1, unresolved: 1 };
+    mocks.getStartupTaskRecovery.mockResolvedValue({ phase: "complete", report });
+    await screen.findByText(/请先核对 ComfyUI 中的原任务/);
+    expect(mocks.getStartupTaskRecovery).toHaveBeenCalledTimes(1);
+    expect(mocks.reconcileActiveTasks).not.toHaveBeenCalled();
+    await waitFor(() => expect(useProjectStore.getState().activeProjectId).toBe("project-1"));
+    await userEvent.click(screen.getByRole("button", { name: "重新同步任务" }));
+    await waitFor(() => expect(mocks.reconcileActiveTasks).toHaveBeenCalledTimes(1));
+  });
   it.each([["image"], ["video"], ["image", "video"], []] as Array<Array<"image" | "video">>)("never binds a generator for catalog outputs %j", async (...outputs) => {
     prepareApp([recipe(outputs)]);
     await openWorkflowAction();

@@ -2,7 +2,7 @@ use crate::{
     app_state::AppState,
     application::{
         comfy_memory_service::{ComfyMemoryReleaseError, ComfyMemoryReleaseResult},
-        comfy_service::{CapabilitySummary, ComfyStatusView},
+        comfy_service::{CapabilitySummary, ComfyConnectionStatus, ComfyStatusView},
         settings_service::{EndpointTestView, SettingsView},
     },
     error::AppError,
@@ -11,7 +11,14 @@ use tauri::State;
 
 #[tauri::command]
 pub async fn comfy_get_status(state: State<'_, AppState>) -> Result<ComfyStatusView, AppError> {
-    state.system.comfy.get_status().await
+    let status = state.system.comfy.get_status().await?;
+    // The existing runtime heartbeat is a hint to stop an offline delay.
+    // It never changes a task or starts recovery itself.
+    state
+        .tasks
+        .recovery
+        .observe_connectivity(matches!(status.status, ComfyConnectionStatus::Connected));
+    Ok(status)
 }
 
 #[tauri::command]
@@ -64,15 +71,10 @@ pub async fn comfy_save_endpoint(
 pub async fn comfy_free_memory(
     state: tauri::State<'_, AppState>,
 ) -> Result<ComfyMemoryReleaseResult, AppError> {
-    let _admission = state
+    state
         .production
         .queue
-        .acquire_runtime_configuration_admission()
-        .await;
-    state
-        .system
-        .comfy_memory
-        .release()
+        .release_comfy_memory(&state.system.comfy_memory)
         .await
         .map_err(map_memory_release_error)
 }
@@ -105,6 +107,9 @@ fn map_memory_release_error(error: ComfyMemoryReleaseError) -> AppError {
         )) => AppError::comfy_timeout(message),
         ComfyMemoryReleaseError::Comfy(error) => {
             AppError::comfy_memory_release_failed(error.to_string())
+        }
+        ComfyMemoryReleaseError::Unconfirmed(reason) => {
+            AppError::comfy_memory_release_failed(format!("无法确认 ComfyUI 空闲：{reason}"))
         }
     }
 }

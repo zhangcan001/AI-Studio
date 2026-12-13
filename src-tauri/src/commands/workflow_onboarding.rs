@@ -89,6 +89,21 @@ pub async fn workflow_onboarding_pick_api_workflow(
         .map_err(map_onboarding_error)
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub async fn workflow_reuse_import(
+    state: State<'_, AppState>,
+    draft_id: String,
+    workflow_version_id: String,
+    recipe_id: String,
+) -> Result<crate::application::workflow_onboarding_service::WorkflowReuseResultView, AppError> {
+    state
+        .workflow
+        .onboarding
+        .reuse_import(&draft_id, &workflow_version_id, &recipe_id)
+        .await
+        .map_err(map_onboarding_error)
+}
+
 /// INTERNAL_ADVANCED_EDITING_ONLY. Formal import uses analyze followed by explicit commit.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn workflow_onboarding_auto_import_api_workflow(

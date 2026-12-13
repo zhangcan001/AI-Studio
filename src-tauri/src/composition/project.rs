@@ -17,6 +17,8 @@ use std::{path::PathBuf, sync::Arc};
 
 /// Domain-specific ports and already-created cross-context authorities, never a second pool/queue.
 pub struct ProjectContextDependencies {
+    pub integrity:
+        Arc<dyn crate::application::project_integrity_service::ProjectIntegrityRepository>,
     pub projects: Arc<dyn ProjectRepository>,
     pub directories: Arc<dyn ProjectDirectoryStore>,
     pub clock: Arc<dyn Clock>,
@@ -37,16 +39,16 @@ impl ProjectServices {
         }
         Self {
             command_center: Arc::new(center),
+            integrity: deps.integrity,
             project: Arc::new(ProjectService::new(
                 deps.projects,
                 deps.directories,
                 deps.clock,
             )),
-            backup: Arc::new(ProjectBackupService::new(
-                deps.backup,
-                deps.projects_dir,
-                deps.cache_dir,
-            )),
+            backup: Arc::new(
+                ProjectBackupService::new(deps.backup, deps.projects_dir, deps.cache_dir)
+                    .with_disk_capacity(crate::infrastructure::filesystem::available_disk_bytes),
+            ),
             manifest: Arc::new(ProjectManifestService::new(deps.manifest_query)),
             workflow_binding: deps.workflow_binding,
         }
@@ -90,6 +92,9 @@ mod phase8_tests {
             overview_query: Arc::new(SqliteProjectCommandCenterRepository::new(pool.clone())),
             manifest_query: Arc::new(SqliteProjectManifestRepository::new(pool.clone())),
             backup: Arc::new(SqliteProjectBackupRepository::new(pool.clone())),
+            integrity: Arc::new(repositories::SqliteProjectIntegrityRepository::new(
+                pool.clone(),
+            )),
             audit,
             workflow_binding: binding.clone(),
             comfy_cache: None,

@@ -4,16 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const DIRECT_SQLX_MARKERS: &[&str] = &[
-    "sqlx",
-    "SqlitePool",
-    "Transaction<",
-    "FromRow",
-    "sqlx::query",
-    "sqlx::query_as",
-    "sqlx::query_scalar",
-];
-
 // These are the existing application SQLx exceptions outside DEV-087A. New
 // application files must use a port; DEV-087B will handle the two production
 // write-side services explicitly.
@@ -54,14 +44,141 @@ fn visit_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn production_source(source: &str) -> &str {
-    source.split("#[cfg(test)]").next().unwrap_or(source)
+fn explicitly_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attribute| {
+        attribute.path().is_ident("cfg")
+            && attribute
+                .parse_args::<syn::Ident>()
+                .is_ok_and(|condition| condition == "test")
+    })
+}
+
+fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+    use syn::Item::*;
+    match item {
+        Const(i) => &i.attrs,
+        Enum(i) => &i.attrs,
+        ExternCrate(i) => &i.attrs,
+        Fn(i) => &i.attrs,
+        ForeignMod(i) => &i.attrs,
+        Impl(i) => &i.attrs,
+        Macro(i) => &i.attrs,
+        Mod(i) => &i.attrs,
+        Static(i) => &i.attrs,
+        Struct(i) => &i.attrs,
+        Trait(i) => &i.attrs,
+        TraitAlias(i) => &i.attrs,
+        Type(i) => &i.attrs,
+        Union(i) => &i.attrs,
+        Use(i) => &i.attrs,
+        _ => &[],
+    }
 }
 
 fn contains_direct_sqlx(source: &str) -> bool {
-    DIRECT_SQLX_MARKERS
-        .iter()
-        .any(|marker| source.contains(marker))
+    use syn::visit::{self, Visit};
+    #[derive(Default)]
+    struct Sqlx(bool);
+    impl<'ast> Visit<'ast> for Sqlx {
+        fn visit_item(&mut self, item: &'ast syn::Item) {
+            if !explicitly_test(item_attrs(item)) {
+                visit::visit_item(self, item);
+            }
+        }
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            self.0 |= matches!(
+                ident.to_string().as_str(),
+                "sqlx" | "SqlitePool" | "SqliteConnection" | "Transaction" | "FromRow"
+            );
+        }
+    }
+    let file = syn::parse_file(source).expect("Rust source must parse");
+    let mut scanner = Sqlx::default();
+    scanner.visit_file(&file);
+    scanner.0
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TestModule {
+    path: String,
+    declared_in: String,
+    declaration: String,
+}
+
+fn external_module_path(module: &syn::ItemMod) -> Option<String> {
+    module.attrs.iter().find_map(|attribute| {
+        if attribute.path().is_ident("path") {
+            let syn::Meta::NameValue(value) = &attribute.meta else {
+                return None;
+            };
+            if let syn::Expr::Lit(expr) = &value.value {
+                if let syn::Lit::Str(path) = &expr.lit {
+                    return Some(path.value());
+                }
+            }
+        }
+        None
+    })
+}
+
+fn valid_test_module(declaration: &str, parent: &str) -> bool {
+    let Ok(expected) = syn::parse_str::<syn::ItemMod>(declaration) else {
+        return false;
+    };
+    let Ok(parent) = syn::parse_file(parent) else {
+        return false;
+    };
+    let mut candidates = parent.items.iter().filter_map(|item| match item {
+        syn::Item::Mod(m) if m.ident == expected.ident => Some(m),
+        _ => None,
+    });
+    candidates.next().is_some_and(|found| {
+        found.content.is_none()
+            && explicitly_test(&found.attrs)
+            && external_module_path(found) == external_module_path(&expected)
+    }) && candidates.next().is_none()
+}
+
+fn test_only_files(root: &Path) -> HashSet<String> {
+    let manifest: Vec<TestModule> =
+        serde_json::from_str(include_str!("../../scripts/test-only-rust-modules.json"))
+            .expect("shared test module manifest must parse");
+    manifest
+        .into_iter()
+        .filter_map(|entry| {
+            let relative = entry.path.strip_prefix("src-tauri/src/application/")?;
+            let parent = fs::read_to_string(root.join(&entry.declared_in))
+                .expect("test-module parent must exist");
+            assert!(root.join(&entry.path).is_file(), "{}", entry.path);
+            assert!(
+                valid_test_module(&entry.declaration, &parent),
+                "test module is not guarded by its declared parent: {}",
+                entry.path
+            );
+            Some(relative.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn boundary_guards_follow_test_declarations_without_skipping_later_production() {
+    assert!(!contains_direct_sqlx(
+        "#[cfg(test)] mod tests { use sqlx::SqlitePool; } fn ordinary() {}"
+    ));
+    assert!(contains_direct_sqlx(
+        "#[cfg(test)] mod tests { use sqlx::SqlitePool; } fn escaped() { sqlx::query(\"SELECT 1\"); }"
+    ));
+    assert!(contains_direct_sqlx("mod tests { use sqlx::SqlitePool; }"));
+    assert!(valid_test_module(
+        "#[cfg(test)] mod tests;",
+        "#[cfg(test)] mod tests;"
+    ));
+    assert!(!valid_test_module(
+        "#[cfg(test)] mod tests;",
+        "// #[cfg(test)] mod tests;\nmod tests;"
+    ));
+    assert!(!valid_test_module("#[cfg(test)] mod tests;", "mod tests;"));
 }
 
 #[test]
@@ -79,6 +196,7 @@ fn application_read_side_has_no_sqlx_and_no_unlisted_sqlx_files() {
         .copied()
         .collect::<HashSet<_>>();
     let mut unexpected = Vec::new();
+    let excluded = test_only_files(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap());
 
     for path in files {
         let relative = path
@@ -91,13 +209,16 @@ fn application_read_side_has_no_sqlx_and_no_unlisted_sqlx_files() {
             .and_then(|value| value.to_str())
             .expect("Rust source should have a file name");
         let source = fs::read_to_string(&path).expect("application source should be readable");
-        let production = production_source(&source);
+        if excluded.contains(&relative) {
+            continue;
+        }
+        let production = &source;
 
         if read_side.contains(file_name) && contains_direct_sqlx(production) {
             unexpected.push(format!(
                 "read-side service contains direct SQLx: {relative}"
             ));
-        } else if !allowlist.contains(file_name) && contains_direct_sqlx(production) {
+        } else if !allowlist.contains(relative.as_str()) && contains_direct_sqlx(production) {
             unexpected.push(format!("new application SQLx exception: {relative}"));
         }
     }
@@ -131,7 +252,7 @@ fn production_orchestrator_application_sqlx_is_zero() {
     let source =
         fs::read_to_string(path).expect("production orchestrator service should be readable");
     assert!(
-        !contains_direct_sqlx(production_source(&source)),
+        !contains_direct_sqlx(&source),
         "PRODUCTION_ORCHESTRATOR_APPLICATION_SQLX=0"
     );
 }

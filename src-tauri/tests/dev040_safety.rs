@@ -308,6 +308,14 @@ fn dev040_architecture_reuses_shot_batch_and_has_no_second_runtime_path() {
     assert!(migrations.iter().all(|name| {
         name.get(..3)
             .and_then(|prefix| prefix.parse::<u32>().ok())
-            .is_some_and(|version| version <= 50)
+            .is_some_and(|version| version <= 52)
+            || matches!(
+                name.as_str(),
+                "053_production_batch_history_visibility.sql"
+                    | "054_release_finished_folder_import_ownership.sql"
+                    | "055_import_operation_source.sql"
+                    | "056_project_scoped_associations.sql"
+                    | "057_immutable_batch_item_parent.sql"
+            )
     }));
 }

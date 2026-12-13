@@ -10,7 +10,7 @@ import type { RunsRoute } from '../features/runs/runsModel';
 import type { LibraryRoute } from '../features/library/libraryModel';
 
 const api = vi.hoisted(() => ({ runs: { list: vi.fn(), get: vi.fn(), resultsGet: vi.fn() }, library: { list: vi.fn(), get: vi.fn(), relationsGet: vi.fn(), versionsGet: vi.fn() } }));
-vi.mock('../product/client', () => ({ productClient: { run: api.runs, library: api.library } }));
+vi.mock('../product/client', () => ({ productClient: { run: { ...api.runs, page: (request: { projectId: string; filter: string; cursor: string | null }) => api.runs.list(request.projectId,request.filter,request.cursor) }, library: api.library } }));
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 const emptyRuns: RunList = { items: [], nextCursor: null, coverage: 'FINITE' };
 const emptyLibrary: LibraryList = { items: [], nextCursor: null, coverage: 'keyset-page', coverageMessage: 'fixture' };
@@ -64,7 +64,7 @@ it('phase11_runs coalesces only own-project invalidations and disposes listeners
 
 it('phase7b_runs slow detail IPC longer than the poll interval still commits instead of being superseded forever', async () => {
   vi.useFakeTimers();
-  const run = { ref: { source: 'task', id: 'x' } } as ProductRun;
+  const run = { projectId: 'a', ref: { source: 'task', id: 'x' } } as ProductRun;
   api.runs.get.mockImplementation(() => new Promise<ProductRun>(r => setTimeout(() => r(run), 6000)));
   const navigate = vi.fn(); const route: RunsRoute = { kind: 'runs', projectId: 'a', run: { source: 'task', id: 'x' } };
   const hook = renderHook(() => useRunsController({ route, navigate }));

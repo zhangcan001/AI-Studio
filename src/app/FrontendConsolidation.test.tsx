@@ -77,3 +77,18 @@ it("R03: manual synchronization reports failed tasks rather than three misleadin
   await act(async () => h.result.current.reconcileTasks());
   expect(h.result.current.recoveryNotice).toBe("已检查 1 个任务：0 个已更新，1 个失败，0 个等待后续同步，0 个状态未确定。");
 });
+
+it("old history cannot rewind a task completed while history was loading", async () => {
+  const pending = deferred<TaskView[]>();
+  const running: TaskView = {
+    id: "same-attempt", projectId: "a", status: "RUNNING", progress: { mode: "step", current: 1, total: 4 },
+    createdAt: "2026-12-12T00:00:00Z", outputAssetIds: [],
+  };
+  api.listRecentTasks.mockReturnValue(pending.promise);
+  renderHook(() => useProjectTaskRecovery("a", reportError, api));
+  const completed: TaskView = { ...running, status: "SUCCEEDED", finishedAt: "2026-12-12T00:01:00Z", outputAssetIds: ["asset"] };
+  act(() => useTaskStore.getState().upsertTask(completed));
+  await act(async () => pending.resolve([running]));
+  expect(useTaskStore.getState().recentTasks).toEqual([completed]);
+  expect(useTaskStore.getState().currentTask).toBe(completed);
+});

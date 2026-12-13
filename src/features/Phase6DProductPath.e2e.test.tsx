@@ -51,7 +51,7 @@ vi.mock("../product/client", () => ({
       mediaUrl: () => "http://fixture/media",
     },
     run: {
-      list: (...a: unknown[]) => api.runList(...a),
+      page: (...a: unknown[]) => api.runList(...a),
       get: (...a: unknown[]) => api.runGet(...a),
       resultsGet: (...a: unknown[]) => api.resultsGet(...a),
       resultReview: (...a: unknown[]) => api.resultReview(...a),

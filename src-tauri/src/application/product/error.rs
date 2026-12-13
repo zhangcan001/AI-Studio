@@ -22,6 +22,10 @@ pub struct ProductErrorDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_row: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<&'static str>,
     pub retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

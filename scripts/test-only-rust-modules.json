@@ -1,0 +1,62 @@
+[
+  {
+    "path": "src-tauri/src/application/workflow_lifecycle_service/tests/direct_install.rs",
+    "declaredIn": "src-tauri/src/application/workflow_lifecycle_service.rs",
+    "declaration": "#[cfg(test)]\n#[path = \"workflow_lifecycle_service/tests/direct_install.rs\"]\nmod direct_install;"
+  },
+  {
+    "path": "src-tauri/src/application/folder_batch_import_service/tests.rs",
+    "declaredIn": "src-tauri/src/application/folder_batch_import_service/mod.rs",
+    "declaration": "#[cfg(test)]\nmod tests;"
+  },
+  {
+    "path": "src-tauri/src/application/cancellation_e2e.rs",
+    "declaredIn": "src-tauri/src/application/mod.rs",
+    "declaration": "#[cfg(test)]\nmod cancellation_e2e;"
+  },
+  {
+    "path": "src-tauri/src/application/dev027_e2e.rs",
+    "declaredIn": "src-tauri/src/application/mod.rs",
+    "declaration": "#[cfg(test)]\nmod dev027_e2e;"
+  },
+  {
+    "path": "src-tauri/src/application/dev031_e2e.rs",
+    "declaredIn": "src-tauri/src/application/mod.rs",
+    "declaration": "#[cfg(test)]\nmod dev031_e2e;"
+  },
+  {
+    "path": "src-tauri/src/application/generation_e2e.rs",
+    "declaredIn": "src-tauri/src/application/mod.rs",
+    "declaration": "#[cfg(test)]\nmod generation_e2e;"
+  },
+  {
+    "path": "src-tauri/src/application/workflow_recognition_v3_replay.rs",
+    "declaredIn": "src-tauri/src/application/mod.rs",
+    "declaration": "#[cfg(test)]\nmod workflow_recognition_v3_replay;"
+  },
+  {
+    "path": "src-tauri/src/application/binding_lifecycle_race_tests.rs",
+    "declaredIn": "src-tauri/src/application/project_workflow_binding_service.rs",
+    "declaration": "#[cfg(test)]\n#[path = \"binding_lifecycle_race_tests.rs\"]\nmod lifecycle_race_tests;"
+  },
+  {
+    "path": "src-tauri/src/application/workflow_analysis_recipe_correctness_tests.rs",
+    "declaredIn": "src-tauri/src/application/workflow_analysis_service.rs",
+    "declaration": "#[cfg(test)]\n#[path = \"workflow_analysis_recipe_correctness_tests.rs\"]\nmod recipe_correctness_tests;"
+  },
+  {
+    "path": "src-tauri/src/domain/consistency/tests.rs",
+    "declaredIn": "src-tauri/src/domain/consistency/mod.rs",
+    "declaration": "#[cfg(test)]\nmod tests;"
+  },
+  {
+    "path": "src-tauri/src/infrastructure/database/dev033_benchmark.rs",
+    "declaredIn": "src-tauri/src/infrastructure/database/mod.rs",
+    "declaration": "#[cfg(test)]\nmod dev033_benchmark;"
+  },
+  {
+    "path": "src-tauri/src/infrastructure/database/dev048_consistency_e2e.rs",
+    "declaredIn": "src-tauri/src/infrastructure/database/mod.rs",
+    "declaration": "#[cfg(test)]\nmod dev048_consistency_e2e;"
+  }
+]

@@ -1,20 +1,27 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { publishProductChange } from "../../product/productChanges";
 import { GeneratorSettingsPage } from "./GeneratorSettingsPage";
 import { GENERATOR_BINDINGS_CHANGED, LAST_GENERATOR_SESSION_KEY, type GeneratorBindingSummary, type GeneratorOption } from "../../product/types";
 const api = vi.hoisted(() => ({ overview: vi.fn(), list: vi.fn(), set: vi.fn() }));
 vi.mock("../../product/client", () => ({ productClient: { project: { getOverview: api.overview, generatorBindingSet: async (projectId:string, request:import("../../product/types").GeneratorBindingSetRequest) => { const result = await api.set(projectId,request); publishProductChange("product_generator_binding_set", {projectId,request}, result); return result; } }, creation: { generatorsList: api.list } } }));
-const native = vi.hoisted(() => ({ listen: vi.fn(), query: vi.fn(), toggle: vi.fn(), importPath: vi.fn() }));
+const native = vi.hoisted(() => ({
+  listen: vi.fn(), query: vi.fn(), toggle: vi.fn(), importPath: vi.fn(), picker: vi.fn(),
+  analyze: vi.fn(), reuse: vi.fn(), commit: vi.fn(), discard: vi.fn(),
+  install: vi.fn(), recheck: vi.fn(), exportPackage: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/webview", () => ({getCurrentWebview: () => ({onDragDropEvent: native.listen})}));
 vi.mock("../../services/workflowClient", () => ({
  queryWorkflowWorkspace:native.query, setWorkflowEnabled:native.toggle, importWorkflowFromPath:native.importPath,
- commitWorkflowImport:vi.fn(),discardOnboarding:vi.fn(),pickApiWorkflow:vi.fn(),reanalyzeWorkflowImport:vi.fn(),removeWorkflow:vi.fn(),restoreWorkflow:vi.fn(),setOnboardingInputMapping:vi.fn(),setOnboardingMetadata:vi.fn(),setOnboardingOutputMapping:vi.fn(),
+ commitWorkflowImport:native.commit, discardOnboarding:native.discard, pickApiWorkflow:native.picker,
+ reanalyzeWorkflowImport:native.analyze, reuseWorkflowImport:native.reuse,
+ exportWorkflowRecipePackage:native.exportPackage, installWorkflowPackage:native.install, recheckInstalledWorkflowPackage:native.recheck,
+ removeWorkflow:vi.fn(), restoreWorkflow:vi.fn(), setOnboardingInputMapping:vi.fn(), setOnboardingMetadata:vi.fn(), setOnboardingOutputMapping:vi.fn(),
 }));
 const options: GeneratorOption[] = ["one", "two"].map(selectionRef => ({ selectionRef, name: "wfl_krea2_fixture.json", version: "2", mode: "T2V", mediaKind: "video", availability: true, availabilityReason: null, recommended: true, fields: [{ type: "textarea", key: "prompt", label: "Prompt", required: true, default: "" }] }));
 let bindings: GeneratorBindingSummary[];
-beforeEach(() => { vi.clearAllMocks(); bindings = [{ stage: "VIDEO", mode: "DEFAULT", selectionRef: "one", bindingInstanceId: "instance-A", revision: 3 }]; api.overview.mockImplementation(async () => ({ generatorBindings: bindings })); api.list.mockImplementation(async (_project, stage) => stage === "video" ? options : []); api.set.mockResolvedValue([]); });
+beforeEach(() => { vi.clearAllMocks(); for (const mock of Object.values(native)) mock.mockReset(); bindings = [{ stage: "VIDEO", mode: "DEFAULT", selectionRef: "one", bindingInstanceId: "instance-A", revision: 3 }]; api.overview.mockImplementation(async () => ({ generatorBindings: bindings })); api.list.mockImplementation(async (_project, stage) => stage === "video" ? options : []); api.set.mockResolvedValue([]); });
 afterEach(() => { cleanup(); Reflect.deleteProperty(window, "__TAURI_INTERNALS__"); });
 it("phase6_target1 friendly normal projection hides raw identities and requirements use semantic labels", async () => {
   render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
@@ -308,4 +315,157 @@ it("serializes native drops while a workflow import is still unresolved", async 
  await act(async()=>{callback({payload:{type:"drop",paths:["C:/one.json"]}});});
  await act(async()=>{callback({payload:{type:"drop",paths:["C:/two.json"]}});});
  expect(native.importPath).toHaveBeenCalledTimes(1);
+});
+
+
+const pika = {
+  workflowId: "pika", workflowVersionId: "pika-v", recipeId: "pika-r1",
+  name: "Pika Flex 6 步", workflowVersion: "1.3.0", recipeVersion: "1.0.0", category: "video", mode: "REF2VA",
+};
+const pikaSecond = { ...pika, recipeId: "pika-r2", recipeVersion: "1.0.1" };
+function mockWorkflowDesktop(items: unknown[] = []) {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+  native.listen.mockResolvedValue(() => {});
+  native.query.mockResolvedValue({ items });
+  native.discard.mockResolvedValue(undefined);
+}
+
+it("reuses the only exact API recipe without running recognition or changing bindings", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "direct", originalFilename: "another-name.json", reuseCandidates: [pika] });
+  native.reuse.mockResolvedValueOnce({ candidate: pika, runnable: true, capability: { state: "READY", issues: [] } });
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  await screen.findByText("已找到相同的 API 工作流");
+  fireEvent.click(screen.getByRole("button", { name: "使用已有配方" }));
+  expect(await screen.findByText(/已复用.*Pika Flex.*没有新建配方/)).toBeTruthy();
+  expect(native.reuse).toHaveBeenCalledExactlyOnceWith("direct", "pika-v", "pika-r1");
+  expect(native.discard).toHaveBeenCalledExactlyOnceWith("direct");
+  expect(native.analyze).not.toHaveBeenCalled();
+  expect(native.commit).not.toHaveBeenCalled();
+  expect(api.set).not.toHaveBeenCalled();
+});
+
+it("requires explicit selection when an exact API graph has two recipes", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "multiple", originalFilename: "pika.json", reuseCandidates: [pika, pikaSecond] });
+  native.reuse.mockResolvedValueOnce({ candidate: pikaSecond, runnable: true, capability: { state: "READY", issues: [] } });
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  const use = await screen.findByRole<HTMLButtonElement>("button", { name: "使用已有配方" });
+  expect(use.disabled).toBe(true);
+  const choices = screen.getByLabelText<HTMLSelectElement>("已有配方");
+  const second = within(choices).getByRole<HTMLOptionElement>("option", { name: /配方 1\.0\.1/ });
+  fireEvent.change(choices, { target: { value: second.value } });
+  fireEvent.click(use);
+  await screen.findByText(/已复用.*配方 1\.0\.1/);
+  expect(native.reuse).toHaveBeenCalledExactlyOnceWith("multiple", "pika-v", "pika-r2");
+  expect(native.analyze).not.toHaveBeenCalled();
+  expect(native.commit).not.toHaveBeenCalled();
+});
+
+it("runs recognition only after requesting a new recipe and explicitly commits it", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "different-map", originalFilename: "pika.json", reuseCandidates: [pika] });
+  native.analyze.mockResolvedValueOnce({
+    draftId: "different-map", state: "ALREADY_EXISTS", existingWorkflowId: "pika",
+    metadata: { name: pika.name, category: "video", mode: "reference_video" },
+    capability: { issues: [] }, inferences: [], issues: [],
+  });
+  native.commit.mockResolvedValueOnce({});
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  fireEvent.click(await screen.findByRole("button", { name: "重新识别参数，另建配方" }));
+  expect(native.analyze).toHaveBeenCalledExactlyOnceWith("different-map");
+  expect(native.commit).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "确认另建配方" }));
+  await waitFor(() => expect(native.commit).toHaveBeenCalledExactlyOnceWith({ draftId: "different-map", action: "NEW_RECIPE", workflowId: "pika", setCurrent: true }));
+});
+
+it("reuses the usual Pika recipe or exports an explicitly selected exact package", async () => {
+  mockWorkflowDesktop([{
+    registry: { workflowId: "pika", name: pika.name, sourceKind: "PRODUCT", libraryState: "ACTIVE" },
+    runtime: [pika, pikaSecond].map(row => ({ ...row, artifactStatus: "REGISTERED" })),
+  }]);
+  native.exportPackage.mockResolvedValueOnce(null).mockResolvedValueOnce({ fileName: "Pika.aistudio-workflow.zip" });
+  const result = {
+    ...pika, status: "ALREADY_INSTALLED", capability: "READY", runnable: true, enabled: true, isCurrent: true, canRecheck: true, issues: [],
+  };
+  native.install.mockResolvedValueOnce(result);
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  const choices = await screen.findByLabelText<HTMLSelectElement>("要导出的配方");
+  const exact = within(choices).getByRole<HTMLOptionElement>("option", { name: /配方 1\.0\.1/ });
+  fireEvent.change(choices, { target: { value: exact.value } });
+  const exportButton = screen.getByRole<HTMLButtonElement>("button", { name: "导出所选配方为工作流包" });
+  fireEvent.click(exportButton);
+  await waitFor(() => expect(exportButton.disabled).toBe(false));
+  expect(screen.queryByText("已导出所选配方的工作流包。")).toBeNull();
+  fireEvent.click(exportButton);
+  await screen.findByText("已导出所选配方的工作流包。");
+  expect(native.exportPackage.mock.calls).toEqual([["pika-v", "pika-r2"], ["pika-v", "pika-r2"]]);
+  fireEvent.click(screen.getByRole("button", { name: "安装工作流包（ZIP）" }));
+  const receipt = await screen.findByRole("article", { name: "工作流包安装结果" });
+  expect(within(receipt).getByText(/工作流包已存在.*Pika Flex/)).toBeTruthy();
+  expect(within(receipt).getByText(/未改动项目绑定，也未启动生成/)).toBeTruthy();
+  expect(native.analyze).not.toHaveBeenCalled();
+  expect(api.set).not.toHaveBeenCalled();
+});
+
+it("keeps unavailable ZIP installed but not usable until a successful explicit recheck", async () => {
+  mockWorkflowDesktop();
+  const result = {
+    ...pika, status: "INSTALLED", capability: "MISSING_NODES", runnable: false, enabled: false, isCurrent: true, canRecheck: true,
+    issues: [{ code: "MISSING_NODE", message: "缺少 PikaSampler 节点。" }],
+  };
+  native.install.mockResolvedValueOnce(result);
+  native.recheck.mockResolvedValueOnce({ ...result, status: "ALREADY_INSTALLED", capability: "READY", runnable: true, enabled: true, issues: [] });
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "安装工作流包（ZIP）" }));
+  await screen.findByText("缺少 PikaSampler 节点。");
+  expect(screen.queryByText(/可从生成器下拉框选用/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "重新检测并启用此版本" }));
+  await screen.findByText(/可从生成器下拉框选用/);
+  expect(native.recheck).toHaveBeenCalledExactlyOnceWith("pika-v", "pika-r1");
+  expect(native.analyze).not.toHaveBeenCalled();
+  expect(api.set).not.toHaveBeenCalled();
+});
+
+it("explains same-version conflicts without exposing filesystem paths or recording success", async () => {
+  mockWorkflowDesktop();
+  native.install.mockRejectedValueOnce(new Error("RECIPE_VERSION_CONFLICT: C:/private/staging"));
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "安装工作流包（ZIP）" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("未覆盖");
+  expect(document.body.textContent).not.toContain("C:/private/");
+  expect(screen.queryByRole("article", { name: "工作流包安装结果" })).toBeNull();
+});
+
+
+it("preserves ordinary recognition for a new JSON without exact matches", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "unknown", originalFilename: "other.json" });
+  native.analyze.mockResolvedValueOnce({
+    draftId: "unknown", state: "NEEDS_REVIEW", metadata: { name: "Other graph", category: "video", mode: "image_to_video" },
+    capability: { issues: [] }, inferences: [], issues: [],
+  });
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  await screen.findByText("识别结果预览");
+  expect(native.analyze).toHaveBeenCalledExactlyOnceWith("unknown");
+  expect(native.reuse).not.toHaveBeenCalled();
+  expect(native.commit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "取消"}));
+  await waitFor(() => expect(native.discard).toHaveBeenCalledExactlyOnceWith("unknown"));
+});
+
+it("shows a clear stale-selection error without falling back to an inferred recipe", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "stale", originalFilename: "pika.json", reuseCandidates: [pika] });
+  native.reuse.mockRejectedValueOnce(new Error("WORKFLOW_REUSE_STALE: unavailable"));
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  fireEvent.click(await screen.findByRole("button", { name: "使用已有配方" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("所选配方已变更或停用");
+  expect(native.analyze).not.toHaveBeenCalled();
+  expect(native.commit).not.toHaveBeenCalled();
 });

@@ -7,10 +7,24 @@ export const scopeKey = (route: CreateRoute) => `${route.projectId}:${route.shot
 /** UI default only. Saved Shot/Recipe identities and draft/reuse selections take precedence. */
 export function defaultGenerator(generators: GeneratorOption[], recentSelection?: string) {
   const available = generators.filter(generator => generator.availability);
-  const reference = available.filter(generator => generator.mediaKind === "video" && generator.mode.toUpperCase() === "REF2VA");
-  return reference.find(generator => generator.recommended) ?? reference[0]
-    ?? available.find(generator => generator.selectionRef === recentSelection)
-    ?? available.find(generator => generator.recommended) ?? available[0];
+  const configured = generators.find(generator => generator.selectionSource === "projectDefault");
+  if (configured) return configured.availability ? configured : undefined;
+  const legacyCatalog = generators.every(option => option.selectionSource === undefined);
+  // A legacy response predates explicit selection sources. Keep its tested
+  // unique reference default, never use a display name to select a version.
+  if (legacyCatalog) {
+    const references = available.filter(option => option.mode?.toUpperCase() === "REF2VA");
+    if (references.length === 1) return references[0];
+  }
+  const recent = available.find(generator => generator.selectionRef === recentSelection);
+  if (recent) return recent;
+  const recommended = available.filter(generator => generator.recommended);
+  if (recommended.length === 1) return recommended[0];
+  if (available.length === 1) return available[0];
+  // Compatibility with older backends without source metadata; new
+  // responses cannot pick one of several equally valid versions by order.
+  if (legacyCatalog) return recommended[0];
+  return undefined;
 }
 export function normalCreate(route: AppRoute) { return route.kind === "create" && route.surface !== "batch"; }
 export { modeLabel, generatorLabel, fieldLabel, packageKind, packageVariantHint, packageOptionLabel } from "../../product/generatorPresentation";

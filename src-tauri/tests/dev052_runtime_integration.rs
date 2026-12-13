@@ -953,7 +953,7 @@ async fn harness_with_packages(
         comfy_service.clone(),
         workflow_lifecycle_service.clone(),
         queue_service.clone(),
-        directory.path().join("logs"),
+        Arc::new(Vec::new),
         LoggingStatus {
             available: false,
             retention_days: 7,
@@ -2399,9 +2399,14 @@ async fn dev078_b3_resume_checks_only_the_current_pending_workflow() {
     .execute(&harness.pool)
     .await
     .expect("old workflow version should be a valid terminal fixture");
+    // A real historical pair can be unavailable without being inconsistent.
+    sqlx::query("INSERT INTO recipes (id,workflow_version_id,version,schema_version,recipe_yaml,recipe_sha256,created_at)
+                SELECT 'old-unavailable-recipe','missing-old-workflow',version,schema_version,recipe_yaml,recipe_sha256,created_at FROM recipes WHERE id=?")
+        .bind(&harness.recipe_id).execute(&harness.pool).await.unwrap();
+
     sqlx::query(
         "UPDATE production_batch_items
-         SET status = 'SUCCEEDED', workflow_version_id = 'missing-old-workflow'
+         SET status = 'SUCCEEDED', workflow_version_id = 'missing-old-workflow', recipe_id = 'old-unavailable-recipe'
          WHERE batch_id = ? AND ordinal = 0",
     )
     .bind(&batch_id)
@@ -2464,6 +2469,132 @@ async fn dev078_b4_existing_busy_admission_wins_before_runtime_checks() {
     );
 
     harness.comfy.release_submission();
+}
+
+#[tokio::test]
+async fn prepared_batches_can_queue_and_dispatch_after_the_current_batch() {
+    use ai_studio_lib::application::production_start_admission_service::ProductionStartDisposition;
+
+    let harness = harness().await;
+    harness
+        .queue
+        .ensure_startup_recovery(harness.admission.clone())
+        .await
+        .unwrap();
+    let first = create_runtime_batch(&harness, 1).await;
+    harness.comfy.hold_submission();
+    assert_eq!(
+        harness
+            .admission
+            .request_start(PROJECT_ID, &first)
+            .await
+            .unwrap(),
+        ProductionStartDisposition::Started
+    );
+    tokio::time::timeout(Duration::from_secs(10), harness.comfy.wait_for_submission())
+        .await
+        .unwrap();
+
+    // Preparing and starting more batches must not dispatch another Task while busy.
+    let second = create_runtime_batch(&harness, 1).await;
+    let third = create_runtime_batch(&harness, 1).await;
+    for batch in [&second, &third, &second] {
+        assert_eq!(
+            harness
+                .admission
+                .request_start(PROJECT_ID, batch)
+                .await
+                .unwrap(),
+            ProductionStartDisposition::Queued
+        );
+    }
+    let pending = harness
+        .queue_repository
+        .list_deferred_starts()
+        .await
+        .unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|request| request.batch_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![second.as_str(), third.as_str()]
+    );
+    assert_eq!(count(&harness.pool, "tasks").await, 1);
+    assert_eq!(harness.comfy.submit_calls.load(Ordering::SeqCst), 1);
+
+    harness.comfy.release_submission();
+    wait_for_dispatch_counts(&harness, 3, 3).await;
+    assert_eq!(harness.comfy.submit_calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn pausing_during_deferred_preflight_revokes_the_start_and_allows_the_next_batch() {
+    let h = harness().await;
+    let paused_id = create_runtime_batch(&h, 1).await;
+    let next_id = create_runtime_batch(&h, 1).await;
+    h.queue.defer_start(PROJECT_ID, &paused_id).await.unwrap();
+    h.comfy.reject_submission_as_validation_error();
+    h.comfy.hold_health_check();
+    h.queue
+        .ensure_startup_recovery(h.admission.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), h.comfy.wait_for_health_check())
+        .await
+        .expect("deferred preflight should reach ComfyUI before Pause");
+    h.admission
+        .request_start(PROJECT_ID, &next_id)
+        .await
+        .unwrap();
+    h.queue.pause(PROJECT_ID, &paused_id).await.unwrap();
+    assert_eq!(
+        h.queue
+            .get(PROJECT_ID, &paused_id)
+            .await
+            .unwrap()
+            .batch
+            .status,
+        ProductionBatchStatus::Paused
+    );
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 0);
+    h.comfy.release_health_check();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let next = h.queue.get(PROJECT_ID, &next_id).await.unwrap();
+            if next.items[0].status.is_terminal()
+                && matches!(
+                    next.batch.status,
+                    ProductionBatchStatus::Completed | ProductionBatchStatus::Paused
+                )
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next FIFO batch should run and settle after the simulated rejection");
+    let paused = h.queue.get(PROJECT_ID, &paused_id).await.unwrap();
+    assert_eq!(paused.batch.status, ProductionBatchStatus::Paused);
+    assert_eq!(paused.items[0].status, ProductionBatchItemStatus::Pending);
+    assert!(paused.items[0].task_id.is_none());
+    assert!(h
+        .queue
+        .deferred_start_state(PROJECT_ID, &paused_id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 1);
+
+    // An explicit Continue still uses the normal start checks and submits once.
+    h.admission
+        .request_start(PROJECT_ID, &paused_id)
+        .await
+        .unwrap();
+    wait_for_dispatch_counts(&h, 2, 2).await;
+    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -3282,7 +3413,13 @@ async fn transient_queue_failure_retries_through_existing_admission_and_stops_at
         .store(true, Ordering::SeqCst);
     harness.comfy.transient_failures.store(2, Ordering::SeqCst);
     harness.queue.set_desktop_preferences_hook(
-        harness.comfy.clone(),
+        Arc::new(
+            ai_studio_lib::application::comfy_memory_service::ComfyMemoryService::new(
+                harness.comfy.clone(),
+                Arc::new(SqliteTaskRepository::new(harness.pool.clone())),
+                harness.queue_repository.clone(),
+            ),
+        ),
         Arc::new(|| ai_studio_lib::application::ports::DesktopPreferences {
             transient_retry_limit: 1,
             ..Default::default()
@@ -3340,7 +3477,13 @@ async fn disabling_auto_retry_during_backoff_prevents_a_new_submission() {
     let limit = Arc::new(AtomicUsize::new(1));
     let configured = limit.clone();
     harness.queue.set_desktop_preferences_hook(
-        harness.comfy.clone(),
+        Arc::new(
+            ai_studio_lib::application::comfy_memory_service::ComfyMemoryService::new(
+                harness.comfy.clone(),
+                Arc::new(SqliteTaskRepository::new(harness.pool.clone())),
+                harness.queue_repository.clone(),
+            ),
+        ),
         Arc::new(
             move || ai_studio_lib::application::ports::DesktopPreferences {
                 transient_retry_limit: configured.load(Ordering::SeqCst) as u8,
@@ -3392,69 +3535,6 @@ async fn disabling_auto_retry_during_backoff_prevents_a_new_submission() {
         .unwrap();
     assert_eq!(detail.items.len(), 1);
     assert_eq!(harness.comfy.submit_calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn pausing_during_deferred_preflight_revokes_the_start_and_allows_the_next_batch() {
-    let h = harness().await;
-    let paused_id = create_runtime_batch(&h, 1).await;
-    let next_id = create_runtime_batch(&h, 1).await;
-    h.queue.defer_start(PROJECT_ID, &paused_id).await.unwrap();
-    h.comfy.reject_submission_as_validation_error();
-    h.comfy.hold_health_check();
-    h.queue
-        .ensure_startup_recovery(h.admission.clone())
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), h.comfy.wait_for_health_check())
-        .await
-        .expect("deferred preflight should reach ComfyUI before Pause");
-    h.queue.defer_start(PROJECT_ID, &next_id).await.unwrap();
-    h.queue.pause(PROJECT_ID, &paused_id).await.unwrap();
-    assert_eq!(
-        h.queue
-            .get(PROJECT_ID, &paused_id)
-            .await
-            .unwrap()
-            .batch
-            .status,
-        ProductionBatchStatus::Paused
-    );
-    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 0);
-    h.comfy.release_health_check();
-
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let next = h.queue.get(PROJECT_ID, &next_id).await.unwrap();
-            if next.items[0].status.is_terminal()
-                && matches!(
-                    next.batch.status,
-                    ProductionBatchStatus::Completed | ProductionBatchStatus::Paused
-                )
-            {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the next FIFO batch should run and settle after the simulated rejection");
-    let paused = h.queue.get(PROJECT_ID, &paused_id).await.unwrap();
-    assert_eq!(paused.batch.status, ProductionBatchStatus::Paused);
-    assert_eq!(paused.items[0].status, ProductionBatchItemStatus::Pending);
-    assert!(paused.items[0].task_id.is_none());
-    assert!(h
-        .queue
-        .deferred_start_state(PROJECT_ID, &paused_id)
-        .await
-        .unwrap()
-        .is_none());
-    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 1);
-
-    // An explicit Continue still uses the normal start checks and submits once.
-    h.admission.start(PROJECT_ID, &paused_id).await.unwrap();
-    wait_for_dispatch_counts(&h, 2, 2).await;
-    assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

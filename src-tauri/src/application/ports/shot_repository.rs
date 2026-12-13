@@ -117,6 +117,20 @@ pub trait ShotRepository: Send + Sync {
         asset_id: &str,
     ) -> Result<(), RepositoryError>;
 
+    async fn select_result_checked(
+        &self,
+        project_id: &str,
+        shot_id: &str,
+        stage: ShotStage,
+        asset_id: &str,
+        _require_source: bool,
+    ) -> Result<(), RepositoryError> {
+        match stage {
+            ShotStage::Image => self.select_image(project_id, shot_id, asset_id).await,
+            ShotStage::Video => self.select_video(project_id, shot_id, asset_id).await,
+        }
+    }
+
     async fn link_generation(
         &self,
         project_id: &str,

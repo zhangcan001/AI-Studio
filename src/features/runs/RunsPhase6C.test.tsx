@@ -3,10 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RunsPage } from "./RunsPage";
 import { actionLabel, coverageMessage, runKey, sourceLabels } from "./runsModel";
-import type { ProductRun, RunResult } from "../../product/types";
+import type { ProductRun, RunSummary, RunResult } from "../../product/types";
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), get: vi.fn(), resultsGet: vi.fn(), start: vi.fn(), pause: vi.fn(),
+  page: vi.fn(), get: vi.fn(), resultsGet: vi.fn(), start: vi.fn(), pause: vi.fn(),
   cancel: vi.fn(), retry: vi.fn(), resultReview: vi.fn(), generatorsList: vi.fn(),
 }));
 vi.mock("../../product/client", () => ({
@@ -35,6 +35,12 @@ const production: ProductRun = {
   ...task, ref: { source: "production-run", id: "prod-a" }, title: "生产 A", status: "QUEUED",
   availableActions: ["START"], resultsSummary: [],
 };
+const summarize = (r: ProductRun): RunSummary => ({
+  ref: r.ref, projectId: r.projectId, title: r.title, status: r.status, updatedAt: r.updatedAt,
+  progress: r.progress, resultCount: r.resultsSummary.length, errorSummary: r.errorSummary,
+  startDisposition: r.ref.source === 'production-run' ? "ready" : null, integrity: "ok",
+});
+const coverage = "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES_V1";
 const result: RunResult = {
   assetId: "ast-1", name: "结果", mediaKind: "video", assetExists: true, availability: "available",
   reviewState: "PENDING", reviewRevision: 1, sourceShotIds: [], selectedShotIds: [], thumbnailBytes: null,
@@ -42,10 +48,10 @@ const result: RunResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.list.mockResolvedValue({
-    items: [production, batch, task],
+  api.page.mockResolvedValue({
+    items: [production, batch, task].map(summarize),
     nextCursor: null,
-    coverage: "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES",
+    coverage,
   });
   api.get.mockImplementation(async (_p: string, ref: { source: string; id: string }) =>
     [production, batch, task].find(r => r.ref.source === ref.source && r.ref.id === ref.id) ?? task);
@@ -97,9 +103,9 @@ it("C06 project fence: switching project clears prior list via new list call", a
   const view = render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: task.ref }} navigate={navigate} />);
   await screen.findByLabelText("运行详情");
   expect(screen.getByLabelText("运行详情").textContent).toContain("任务 A");
-  api.list.mockResolvedValue({ items: [], nextCursor: null, coverage: "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES" });
+  api.page.mockResolvedValue({ items: [], nextCursor: null, coverage });
   view.rerender(<RunsPage route={{ kind: "runs", projectId: "project-b" }} navigate={navigate} />);
-  await waitFor(() => expect(api.list).toHaveBeenCalledWith("project-b", "all", null));
+  await waitFor(() => expect(api.page).toHaveBeenCalledWith({projectId:"project-b", filter:"all", keyword:"", cursor:null}));
   await screen.findByText("当前筛选没有运行。");
 });
 
@@ -124,17 +130,19 @@ it("C09 deep-link context restores RunRef and preserves review independence copy
   expect(detail.textContent).toContain("队列批次");
   expect(screen.getByRole("button", { name: "暂停（不抢占当前推理）" })).toBeTruthy();
   expect(screen.getByRole("button", { name: /^取消运行/ })).toBeTruthy();
-  expect(screen.getByText(/不提供完整混合运行历史分页/)).toBeTruthy();
+  expect(screen.getByText(/更早的任务请查看完整任务历史/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /下一页|更多历史/ })).toBeNull();
 });
 
-it("C05/C08 list never invents cursor; unexpected nextCursor is stripped and alerted", async () => {
-  api.list.mockResolvedValueOnce({
-    items: [task],
-    nextCursor: "forged",
-    coverage: "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES",
-  });
+it("C05/C08 uses the opaque server cursor only on explicit load and retains the range", async () => {
+  api.page.mockResolvedValueOnce({ items: [summarize(task)], nextCursor: "opaque-token", coverage })
+    .mockResolvedValueOnce({ items: [summarize(batch)], nextCursor: null, coverage });
   render(<RunsPage route={{ kind: "runs", projectId: "project-a" }} navigate={vi.fn()} />);
-  await screen.findByText(/服务端返回了意外游标/);
-  expect(api.list).toHaveBeenCalledWith("project-a", "all", null);
+  const more = await screen.findByRole("button", { name: "加载更多运行" });
+  expect(api.page).toHaveBeenCalledTimes(1);
+  fireEvent.click(more);
+  await screen.findByText("批次 A");
+  expect(screen.getByText("任务 A")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "加载更多运行" })).toBeNull();
+  expect(api.page).toHaveBeenNthCalledWith(2, {projectId:"project-a", filter:"all", keyword:"", cursor:"opaque-token"});
 });

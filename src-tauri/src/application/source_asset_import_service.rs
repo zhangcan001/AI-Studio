@@ -15,7 +15,9 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+mod reuse;
 mod source_paths;
+pub use reuse::{SourceImportItem, SourceImportOutcome};
 use source_paths::{open_source_file, scan_images, MAX_SOURCE_FILES};
 
 /// Narrow folder-import facade. Legacy source import retains its own budgets.
@@ -166,6 +168,7 @@ pub struct SourceAssetImportService {
     asset_repository: Arc<dyn AssetRepository>,
     clock: Arc<dyn Clock>,
     media_probe: Arc<dyn MediaProbe>,
+    content_reuse_gate: tokio::sync::Mutex<()>,
 }
 
 impl SourceAssetImportService {
@@ -181,6 +184,7 @@ impl SourceAssetImportService {
             asset_repository,
             clock,
             media_probe: Arc::new(CommandMediaProbe::default()),
+            content_reuse_gate: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -189,6 +193,17 @@ impl SourceAssetImportService {
         project_id: &str,
         original_name: &str,
         bytes: &[u8],
+    ) -> Result<Asset, SourceAssetImportError> {
+        self.import_bytes_with_id(project_id, original_name, bytes, AssetId::new())
+            .await
+    }
+
+    pub(crate) async fn import_bytes_with_id(
+        &self,
+        project_id: &str,
+        original_name: &str,
+        bytes: &[u8],
+        asset_id: AssetId,
     ) -> Result<Asset, SourceAssetImportError> {
         let original_name = safe_file_name(original_name)?;
         let inspected = inspect_import_image(&original_name, bytes)?;
@@ -201,7 +216,6 @@ impl SourceAssetImportService {
                 project_id: project_id.to_owned(),
             })?;
 
-        let asset_id = AssetId::new();
         let stored = self
             .asset_store
             .write_source_image(&project_root, &asset_id, inspected.extension, bytes)
@@ -422,8 +436,15 @@ impl SourceAssetImportService {
         path: &Path,
     ) -> Result<Asset, SourceAssetImportError> {
         let file = open_media_source(path)?;
-        self.import_media_file(project_id, path, SourceMediaKind::Video, file, None)
-            .await
+        self.import_media_file(
+            project_id,
+            path,
+            SourceMediaKind::Video,
+            file,
+            None,
+            AssetId::new(),
+        )
+        .await
     }
 
     pub async fn import_audio_file(
@@ -432,10 +453,18 @@ impl SourceAssetImportService {
         path: &Path,
     ) -> Result<Asset, SourceAssetImportError> {
         let file = open_media_source(path)?;
-        self.import_media_file(project_id, path, SourceMediaKind::Audio, file, None)
-            .await
+        self.import_media_file(
+            project_id,
+            path,
+            SourceMediaKind::Audio,
+            file,
+            None,
+            AssetId::new(),
+        )
+        .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn import_verified_folder_media(
         &self,
         project_id: &str,
@@ -443,6 +472,26 @@ impl SourceAssetImportService {
         relative: &str,
         kind: SourceMediaKind,
         expected_digest: &str,
+    ) -> Result<Asset, SourceAssetImportError> {
+        self.import_verified_folder_media_with_id(
+            project_id,
+            root,
+            relative,
+            kind,
+            expected_digest,
+            AssetId::new(),
+        )
+        .await
+    }
+
+    pub(crate) async fn import_verified_folder_media_with_id(
+        &self,
+        project_id: &str,
+        root: &Path,
+        relative: &str,
+        kind: SourceMediaKind,
+        expected_digest: &str,
+        asset_id: AssetId,
     ) -> Result<Asset, SourceAssetImportError> {
         let file = open_import_file(root, relative).map_err(|error| {
             invalid_source_error(kind, format!("selected media cannot be opened: {error}"))
@@ -453,6 +502,7 @@ impl SourceAssetImportService {
             kind,
             file,
             Some(expected_digest),
+            asset_id,
         )
         .await
     }
@@ -501,6 +551,7 @@ impl SourceAssetImportService {
         kind: SourceMediaKind,
         file: std::fs::File,
         expected_digest: Option<&str>,
+        asset_id: AssetId,
     ) -> Result<Asset, SourceAssetImportError> {
         let original_name = path
             .file_name()
@@ -540,7 +591,6 @@ impl SourceAssetImportService {
             .ok_or_else(|| SourceAssetImportError::ProjectStorageMissing {
                 project_id: project_id.to_owned(),
             })?;
-        let asset_id = AssetId::new();
         let mut writer = match kind {
             SourceMediaKind::Video => {
                 self.asset_store

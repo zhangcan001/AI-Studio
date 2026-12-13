@@ -9,9 +9,25 @@ use std::{path::Path, time::Duration};
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 pub async fn initialize(database_path: &Path) -> Result<SqlitePool, AppError> {
+    initialize_with_creation_policy(database_path, true).await
+}
+
+pub(crate) async fn initialize_with_creation_policy(
+    database_path: &Path,
+    allow_creation: bool,
+) -> Result<SqlitePool, AppError> {
+    // Check before SQLite can create or populate a new file.
+    let existing = match std::fs::metadata(database_path) {
+        Ok(metadata) => metadata.len() != 0,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && allow_creation => false,
+        Err(_) => return Err(AppError::database("无法检查数据库状态；不会执行升级。")),
+    };
+    if !allow_creation {
+        validate_startup_database(database_path, false).await?;
+    }
     let options = SqliteConnectOptions::new()
         .filename(database_path)
-        .create_if_missing(true)
+        .create_if_missing(allow_creation)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
@@ -26,7 +42,9 @@ pub async fn initialize(database_path: &Path) -> Result<SqlitePool, AppError> {
     configure_pragmas(&pool).await?;
     tracing::info!("database connected");
 
-    backup_database_before_migration(&pool, database_path).await;
+    if existing {
+        backup_database_before_migration(&pool, database_path).await?;
+    }
 
     MIGRATOR.run(&pool).await.map_err(|error| {
         tracing::error!(?error, "database migration failed");
@@ -56,40 +74,149 @@ pub async fn checkpoint_wal(pool: &SqlitePool) -> Result<(), AppError> {
 
 /// Mature desktop safety net: before running pending SQLx migrations on an existing
 /// database, snapshot `app.db` into `<data_root>/backups/` (retaining the latest 5).
-async fn backup_database_before_migration(pool: &SqlitePool, database_path: &Path) {
-    let Ok(meta) = std::fs::metadata(database_path) else {
-        return;
+async fn backup_database_before_migration(
+    pool: &SqlitePool,
+    database_path: &Path,
+) -> Result<(), AppError> {
+    let fail = || {
+        AppError::database(format!(
+            "无法创建并验证升级前备份（{}）。本次未执行升级；请检查备份目录权限和磁盘空间后重试。",
+            database_path.display()
+        ))
     };
-    if !meta.is_file() || meta.len() == 0 {
-        return;
-    }
-    let applied_count: i64 = sqlx::query_scalar(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations') \
-         THEN (SELECT COUNT(*) FROM _sqlx_migrations WHERE success = 1) ELSE 0 END",
+    let has_history: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
     )
     .fetch_one(pool)
     .await
-    .unwrap_or(0);
-    let total_migrations = MIGRATOR.migrations.len() as i64;
-    if applied_count >= total_migrations {
-        return;
-    }
-    let Some(parent) = database_path.parent() else {
-        return;
+    .map_err(|_| fail())?;
+    let applied: std::collections::HashSet<i64> = if has_history {
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success = 1")
+            .fetch_all(pool)
+            .await
+            .map_err(|_| fail())?
+            .into_iter()
+            .collect()
+    } else {
+        Default::default()
     };
-    let backup_dir = parent.join("backups");
-    if std::fs::create_dir_all(&backup_dir).is_err() {
-        return;
+    if !MIGRATOR.iter().any(|migration| {
+        !migration.migration_type.is_down_migration() && !applied.contains(&migration.version)
+    }) {
+        return Ok(());
     }
+    let backup_dir = database_path.parent().ok_or_else(fail)?.join("backups");
+    std::fs::create_dir_all(&backup_dir).map_err(|_| fail())?;
     let stamp = uuid::Uuid::new_v4().simple().to_string();
-    let target = backup_dir.join(format!("app.db.pre-migrate-v{applied_count}-{stamp}.bak"));
-    match snapshot_database(pool, &target).await {
-        Ok(()) => prune_old_migration_backups(&backup_dir, 5),
-        Err(error) => tracing::warn!(
-            error_code = error.code(),
-            "pre-migration database backup unavailable"
-        ),
+    let applied_version = applied.iter().max().copied().unwrap_or(0);
+    let basename = format!("app.db.pre-migrate-v{applied_version}-{stamp}");
+    let partial = backup_dir.join(format!("{basename}.partial"));
+    let target = backup_dir.join(format!("{basename}.bak"));
+    // Reserve our own filename; SQLite VACUUM INTO accepts an empty destination.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|_| fail())?;
+    let result = async {
+        snapshot_database(pool, &partial)
+            .await
+            .map_err(|_| fail())?;
+        let mut connection = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&partial)
+                .read_only(true),
+        )
+        .await
+        .map_err(|_| fail())?;
+        let integrity: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(&mut connection)
+            .await
+            .map_err(|_| fail())?;
+        let version_matches = if has_history {
+            let found: std::collections::HashSet<i64> =
+                sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success = 1")
+                    .fetch_all(&mut connection)
+                    .await
+                    .map_err(|_| fail())?
+                    .into_iter()
+                    .collect();
+            found == applied
+        } else {
+            true
+        };
+        connection.close().await.map_err(|_| fail())?;
+        if integrity.as_slice() != ["ok"] || !version_matches {
+            return Err(fail());
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&partial)
+            .and_then(|file| file.sync_all())
+            .map_err(|_| fail())?;
+        std::fs::rename(&partial, &target).map_err(|_| fail())?;
+        Ok(())
     }
+    .await;
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result?;
+    prune_old_migration_backups(&backup_dir, 5);
+    Ok(())
+}
+
+/// Confirm the file belongs to Studio without ever creating it or opening it for writes.
+pub(crate) async fn validate_startup_database(
+    path: &Path,
+    check_integrity: bool,
+) -> Result<(), AppError> {
+    let describe_error = || {
+        AppError::initialization(format!(
+            "无法确认 {} 是可用的 AI Studio 数据库。请核对原数据目录，不会打开其他库。",
+            path.display()
+        ))
+    };
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(5)),
+    )
+    .await
+    .map_err(|_| describe_error())?;
+    let table_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('projects','workflow_versions','recipes')",
+    )
+    .fetch_one(&mut connection).await.map_err(|_| describe_error())?;
+    if table_count != 3 {
+        return Err(describe_error());
+    }
+    if check_integrity {
+        let results: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+            .fetch_all(&mut connection)
+            .await
+            .map_err(|_| describe_error())?;
+        if results.as_slice() != ["ok"] {
+            return Err(describe_error());
+        }
+    }
+    connection.close().await.map_err(|_| describe_error())
+}
+
+pub(crate) async fn startup_database_project_count(path: &Path) -> Option<i64> {
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(2)),
+    )
+    .await
+    .ok()?;
+    sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+        .fetch_one(&mut connection)
+        .await
+        .ok()
 }
 
 /// SQLite creates a consistent snapshot including committed WAL pages.
@@ -278,6 +405,36 @@ async fn configure_pragmas(pool: &SqlitePool) -> Result<(), AppError> {
         .map_err(|_| AppError::database("failed to set SQLite busy timeout"))?;
 
     Ok(())
+}
+
+/// Build an authentic SQLite test prefix with SQLx checksums, never by
+/// dropping objects from the latest schema.
+#[cfg(test)]
+pub(crate) async fn historical_pool_for_tests(path: &Path, through: i64) -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .expect("isolated historical database");
+    let migrations: Vec<_> = MIGRATOR
+        .iter()
+        .take_while(|m| m.version <= through)
+        .cloned()
+        .collect();
+    assert_eq!(migrations.last().map(|m| m.version), Some(through));
+    Migrator {
+        migrations: std::borrow::Cow::Owned(migrations),
+        ..Migrator::DEFAULT
+    }
+    .run(&pool)
+    .await
+    .expect("authentic migration prefix");
+    pool
 }
 
 /// Test-only: highest numeric prefix among `migrations/NNN_*.sql`, so schema-head
@@ -573,6 +730,115 @@ mod tests {
 
         pool.close().await;
         assert!(database_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn migration_requires_verified_snapshot_of_existing_database() {
+        let temporary = tempdir().unwrap();
+        let path = temporary.path().join("app.db");
+        let backup_dir = temporary.path().join("backups");
+        let head = super::latest_migration_version_for_tests();
+        let mut historical = sqlx::migrate::Migrator::DEFAULT;
+        historical.migrations = std::borrow::Cow::Owned(
+            super::MIGRATOR
+                .iter()
+                .filter(|m| m.version < head)
+                .cloned()
+                .collect(),
+        );
+        let legacy = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap();
+        historical.run(&legacy).await.unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, name, root_path, created_at, updated_at)
+                     VALUES ('backup-fixture', 'before upgrade', 'fixture', '0', '0')",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        let version = "SELECT MAX(version) FROM _sqlx_migrations WHERE success=1";
+        let old_version: i64 = sqlx::query_scalar(version)
+            .fetch_one(&legacy)
+            .await
+            .unwrap();
+
+        std::fs::write(&backup_dir, b"backup directory blocked").unwrap();
+        let error = super::initialize_with_creation_policy(&path, false)
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("未执行升级"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(version)
+                .fetch_one(&legacy)
+                .await
+                .unwrap(),
+            old_version
+        );
+
+        std::fs::remove_file(&backup_dir).unwrap();
+        let upgraded = super::initialize_with_creation_policy(&path, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(version)
+                .fetch_one(&upgraded)
+                .await
+                .unwrap(),
+            head
+        );
+        let entries: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].extension().unwrap(), "bak");
+        let snapshot = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&entries[0])
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(version)
+                .fetch_one(&snapshot)
+                .await
+                .unwrap(),
+            old_version
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE id='backup-fixture'")
+                .fetch_one(&snapshot)
+                .await
+                .unwrap(),
+            "before upgrade"
+        );
+        snapshot.close().await;
+        upgraded.close().await;
+        legacy.close().await;
+    }
+
+    #[tokio::test]
+    async fn first_start_and_current_schema_do_not_require_backup_directory() {
+        let temporary = tempdir().unwrap();
+        let path = temporary.path().join("app.db");
+        std::fs::write(temporary.path().join("backups"), b"not a directory").unwrap();
+        initialize(&path).await.unwrap().close().await;
+        super::initialize_with_creation_policy(&path, false)
+            .await
+            .unwrap()
+            .close()
+            .await;
     }
 
     #[tokio::test]

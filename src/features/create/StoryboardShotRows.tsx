@@ -1,3 +1,4 @@
+import { KIND_LABEL, semanticJson, type Scalars, scalarValues, numberOf, aspectKey, recognize } from "./storyboardRowInputs";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
@@ -8,8 +9,7 @@ import { requestConfirm } from "../../services/confirmDialog";
 import { CandidateThumbnail, loadLibraryImageUrl, retainLibraryImage, useMediaLightbox } from "./CreateMediaPreview";
 import "./CreatePage.css";
 import type { GeneratorOption, RunRef } from "../../product/types";
-import type { DraftValue } from "../../types/generation";
-import { explicitEntityMentions, parseShotPrompt, resolvePreset, resolvePromptSettings, type ParsedShotPrompt, type ResolutionPresetLike } from "./shotPromptParser";
+import { explicitEntityMentions, resolvePreset, type ResolutionPresetLike } from "./shotPromptParser";
 import { defaultGenerator, draftFor } from "./createModel";
 import type { VideoInputView } from "../../types/shotVideoInput";
 import { invalidateVideoInputs, subscribeVideoInputInvalidation } from "../../product/videoInputInvalidation";
@@ -20,7 +20,6 @@ import { useStudioStore } from "../../stores/studioStore";
 import { useProjectSessionState } from "../../hooks/useProjectSessionState";
 import type { CreationShotSummary } from "../../product/types";
 
-const KIND_LABEL: Record<StoryEntityKind, string> = { character: "角色", scene: "场景", prop: "物品", composition: "构图" };
 const KINDS: StoryEntityKind[] = ["scene", "character", "prop", "composition"];
 export const STORYBOARD_FILTERS = ["ALL", "TODO", "QUEUED", "GENERATING", "PAUSED", "REVIEW", "UNSELECTED", "COMPLETED", "FAILED"] as const;
 const FILTERS: (StoryboardShotStatus | "ALL" | "UNSELECTED")[] = [...STORYBOARD_FILTERS];
@@ -257,51 +256,6 @@ function Avatar({ entity, url }: { entity: StoryEntity; url?: string }) {
 }
 
 function newKey() { try { return crypto.randomUUID(); } catch { return `sb-${Date.now()}-${Math.random().toString(36).slice(2)}`; } }
-function semanticJson(value: unknown) {
-  return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item)
-    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item) ?? "undefined";
-}
-
-type Scalar = Extract<DraftValue, {type: "string" | "integer" | "number" | "seed_random" | "seed_fixed"}>;
-type Scalars = Record<string, Scalar>;
-const SCALAR_TYPES = new Set(["integer", "number", "seed_random", "seed_fixed"]);
-/** Only generator scalars are persisted in stage configs; prompt/assets are owned elsewhere. */
-function scalarValues(values: Record<string, DraftValue> | undefined): Scalars {
-  return Object.fromEntries(Object.entries(values ?? {}).filter((entry): entry is [string, Scalar] => SCALAR_TYPES.has(entry[1].type)));
-}
-function numberOf(v: DraftValue | undefined) { return v?.type === "integer" || v?.type === "number" ? v.value : undefined; }
-function aspectKey(p: ResolutionPresetLike) { const m = /-(\d+)x(\d+)$/.exec(p.id); return m ? `${m[1]}:${m[2]}` : `${p.width}:${p.height}`; }
-
-interface Recognized { parsed: ParsedShotPrompt; values?: Scalars; addEntityIds: string[]; labels: string[]; warnings: string[] }
-
-/** Turns parser output into concrete writes for this shot + generator; labels describe them. */
-function recognize(text: string, entities: StoryEntity[], bound: StoryEntity[], generator: GeneratorOption | undefined, current: Scalars, previousText: string): Recognized {
-  const parsed = parseShotPrompt(text, entities);
-  const before = parseShotPrompt(previousText);
-  // Only newly edited parameter phrases may override later manual controls.
-  const changed = { ...parsed,
-    durationSeconds: before.durationSeconds !== parsed.durationSeconds ? parsed.durationSeconds : undefined,
-    aspect: before.aspect !== parsed.aspect ? parsed.aspect : undefined,
-    resolution: semanticJson(before.resolution) !== semanticJson(parsed.resolution) ? parsed.resolution : undefined,
-  };
-  const labels: string[] = [];
-  let values: Scalars | undefined;
-  const settings = resolvePromptSettings(changed, generator, current);
-  if (changed.durationSeconds !== undefined) {
-    if (settings.duration) {
-      if (numberOf(current.duration_seconds) !== settings.duration.value) { values = { ...(values ?? current), duration_seconds: settings.duration }; labels.push(`时长 ${settings.duration.value} 秒`); }
-    } else labels.push(`时长 ${changed.durationSeconds} 秒（当前生成器无此参数）`);
-  }
-  const w = numberOf(current.width), h = numberOf(current.height);
-  const preset = settings.preset;
-  if (preset && (preset.width !== w || preset.height !== h)) { values = { ...(values ?? current), width: { type: "integer", value: preset.width }, height: { type: "integer", value: preset.height } }; labels.push(`画幅 ${aspectKey(preset)} · ${preset.width}×${preset.height}${parsed.resolution?.kind === "pixels" ? ` · ${preset.width * preset.height} 像素` : ""}`); }
-  else if ((parsed.aspect || parsed.resolution) && !generator?.resolutionPresets?.length) labels.push("画幅/分辨率（请先在详情中选择生成器）");
-  const addEntityIds = parsed.entityIds.filter(id => !bound.some(b => b.id === id));
-  for (const id of addEntityIds) { const e = entities.find(x => x.id === id); if (e) labels.push(`${KIND_LABEL[e.kind]} @${e.name}`); }
-  if (parsed.shotNumber !== undefined) labels.push(`镜号 ${parsed.shotNumber}（仅识别，顺序不变）`);
-  return { parsed, values, addEntityIds, labels, warnings: settings.warnings };
-}
-
 const EMPTY_SECTIONS: ShotPromptSections = { style: null, summary: null, soundscape: null, music: null };
 const SECTION_FIELDS: [keyof ShotPromptSections, string, string][] = [
   ["style", "风格", "1–2 句英文：画风、光线、色调、景深"],
@@ -398,9 +352,21 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
   const saveName = () => { const next = name.trim(); if (!next) {setError("镜头名称不能为空，请修改或明确放弃。");return;} if(next===savedName()){clearField("name",name);setName(savedName());return;} void run(async () => { await productClient.creation.updateShot(projectId, { shotId: item.id, name: next }); acknowledgedName.current = { base: item.name, value: next }; clearField("name",name); onChanged(); }); };
   const cancelGeneration = async () => {
     const active = item.run;
-    if (!active || !active.availableActions.includes("CANCEL")) return;
+    const scope = scopeEpoch.current;
+    if (!active || item.error || item.status !== "GENERATING") return;
     if (!(await requestConfirm({ title: "取消生成", message: `取消分镜「${item.name}」的生成？正在生成的视频会被中断，已生成的视频和素材会保留。`, confirmLabel: "取消生成", tone: "danger" }))) return;
-    void run(async () => { await productClient.run.cancel(projectId, active.ref); setNote("已取消生成"); onChanged(); });
+    void run(async () => {
+      // The list read only carries a verified locator. Rust rechecks ownership
+      // and the live run's authorization before the explicit cancellation.
+      if (scope !== scopeEpoch.current) return;
+      const current = await productClient.run.get(projectId, active.ref);
+      if (scope !== scopeEpoch.current) return;
+      if (current.projectId !== projectId || !current.availableActions.includes("CANCEL")
+        || !current.detail?.sources.some(source => source.id === item.id && source.stage === "video")) {
+        throw { code: "RUN_CANCEL_UNSUPPORTED", message: "当前无法确认此镜头可取消，请打开运行详情。" };
+      }
+      await productClient.run.cancel(projectId, active.ref); setNote("已取消生成"); onChanged();
+    });
   };
   const remove = async () => {
     if (!(await requestConfirm({ title: "删除分镜", message: `删除分镜「${item.name}」？此操作不可撤销。`, confirmLabel: "确认删除", tone: "danger" }))) return;
@@ -914,7 +880,7 @@ function ShotRowCard({ projectId, item, position, entities, entitiesReady, entit
       <button ref={generateButton} type="button" className="primary" disabled={generating || bindingsDisabled || !selectionRef || Boolean(entityIssue) || Boolean(durationIssue)} title={entityIssue ?? durationIssue ?? (selectionRef ? "写入生产队列并生成" : "请先选择本镜头的生成器")} onClick={generate} onBlur={() => { if (deferredPromptBlur.current) { deferredPromptBlur.current = false; savePrompt(); } const field = deferredFieldBlur.current; deferredFieldBlur.current = undefined; if (field === "name") saveName(); if (field === "duration") saveDuration(); if (field === "sections") saveSections(); }}>{item.candidates.length ? "按当前设置再生成" : "生成视频"}</button>
       <button type="button" onClick={onOpen}>编辑与详情</button>
       {onReview && item.candidates.length > 0 && item.run && <button type="button" disabled={disabled} onClick={onReview}>审核与选用</button>}
-      {item.status === "GENERATING" && item.run?.availableActions.includes("CANCEL") && <button type="button" className="shot-row-danger" disabled={busy} onClick={cancelGeneration}>取消生成</button>}
+      {item.status === "GENERATING" && item.run && !item.error && <button type="button" className="shot-row-danger" disabled={busy} onClick={cancelGeneration}>取消生成</button>}
       <details ref={moreMenuRef} className="shot-row-more">
         <summary aria-label={`${item.name} 更多操作`} title="排序、插入、复制与删除">⋯ 更多</summary>
         <div className="shot-row-more-menu">

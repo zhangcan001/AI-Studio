@@ -1,58 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-export const TEST_ONLY_MODULES = [
-  {
-    path: 'src-tauri/src/application/cancellation_e2e.rs',
-    declaredIn: 'src-tauri/src/application/mod.rs',
-    declaration: '#[cfg(test)]\nmod cancellation_e2e;',
-  },
-  {
-    path: 'src-tauri/src/application/dev027_e2e.rs',
-    declaredIn: 'src-tauri/src/application/mod.rs',
-    declaration: '#[cfg(test)]\nmod dev027_e2e;',
-  },
-  {
-    path: 'src-tauri/src/application/dev031_e2e.rs',
-    declaredIn: 'src-tauri/src/application/mod.rs',
-    declaration: '#[cfg(test)]\nmod dev031_e2e;',
-  },
-  {
-    path: 'src-tauri/src/application/generation_e2e.rs',
-    declaredIn: 'src-tauri/src/application/mod.rs',
-    declaration: '#[cfg(test)]\nmod generation_e2e;',
-  },
-  {
-    path: 'src-tauri/src/application/workflow_recognition_v3_replay.rs',
-    declaredIn: 'src-tauri/src/application/mod.rs',
-    declaration: '#[cfg(test)]\nmod workflow_recognition_v3_replay;',
-  },
-  {
-    path: 'src-tauri/src/application/binding_lifecycle_race_tests.rs',
-    declaredIn: 'src-tauri/src/application/project_workflow_binding_service.rs',
-    declaration: '#[cfg(test)]\n#[path = "binding_lifecycle_race_tests.rs"]\nmod lifecycle_race_tests;',
-  },
-  {
-    path: 'src-tauri/src/application/workflow_analysis_recipe_correctness_tests.rs',
-    declaredIn: 'src-tauri/src/application/workflow_analysis_service.rs',
-    declaration: '#[cfg(test)]\n#[path = "workflow_analysis_recipe_correctness_tests.rs"]\nmod recipe_correctness_tests;',
-  },
-  {
-    path: 'src-tauri/src/domain/consistency/tests.rs',
-    declaredIn: 'src-tauri/src/domain/consistency/mod.rs',
-    declaration: '#[cfg(test)]\nmod tests;',
-  },
-  {
-    path: 'src-tauri/src/infrastructure/database/dev033_benchmark.rs',
-    declaredIn: 'src-tauri/src/infrastructure/database/mod.rs',
-    declaration: '#[cfg(test)]\nmod dev033_benchmark;',
-  },
-  {
-    path: 'src-tauri/src/infrastructure/database/dev048_consistency_e2e.rs',
-    declaredIn: 'src-tauri/src/infrastructure/database/mod.rs',
-    declaration: '#[cfg(test)]\nmod dev048_consistency_e2e;',
-  },
-];
+export const TEST_ONLY_MODULES = JSON.parse(
+  readFileSync(new URL('./test-only-rust-modules.json', import.meta.url), 'utf8'),
+);
 
 // Lightweight lexical masking keeps offsets, including nested Rust comments and raw strings.
 export function maskRust(source, maskStrings = true) {
@@ -193,7 +144,10 @@ export function backendBoundary(root, options = {}) {
     const excluded = testOnlyModules.find((e) => e.path === path);
     if (excluded) {
       const declaration = readFileSync(join(root, excluded.declaredIn), 'utf8');
-      if (!maskRust(declaration.replaceAll('\r\n', '\n'), false).includes(excluded.declaration.replaceAll('\r\n', '\n'))) {
+      const normalized = declaration.replaceAll('\r\n', '\n');
+      const expected = excluded.declaration.replaceAll('\r\n', '\n');
+      if (!maskRust(normalized, false).includes(expected)
+          || !maskRust(normalized).includes(maskRust(expected))) {
         violations.push(`${path}: test-only declaration changed`);
       }
       continue;

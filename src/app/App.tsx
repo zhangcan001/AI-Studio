@@ -1,14 +1,14 @@
-import { useProjectTaskRecovery } from "../features/tasks/useProjectTaskRecovery";
+import { describeTaskRecovery, useProjectTaskRecovery } from "../features/tasks/useProjectTaskRecovery";
 import { NormalProductPages } from "./NormalProductPages";
 import { useRuntimeStatusMonitor } from "./useRuntimeStatusMonitor";
 import type { ComfyStatus } from "../types/comfy";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getComfyStatus,
   getDesktopPreferences,
   listRecentTasks,
   getAsset,
-  getRuntimeActivityStatus,
+  getStartupTaskRecovery,
   getProductionAdmissionStatus,
   listGenerationCatalog,
   listProjects,
@@ -19,7 +19,7 @@ import {
   setAppUnsavedDraft,
 } from "../services/tauriClient";
 import { subscribeTaskUpdates } from "../services/taskEvents";
-import { emitToast, onAppEvent } from "../services/appEvents";
+import { onAppEvent } from "../services/appEvents";
 import { useTaskStore } from "../stores/taskStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useWorkspaceResumeStore } from "../stores/workspaceResumeStore";
@@ -27,12 +27,12 @@ import type { RecipeViewModel } from "../types/generation";
 import type { TemplateProjectResult } from "../types/organization";
 import { bootstrap, type BootstrapState } from "./bootstrap";
 import { WorkspaceErrorBoundary } from "./WorkspaceErrorBoundary";
-import { storyboardDraftKeys, studioHasUnsavedDraft, useStudioStore } from "../stores/studioStore";
+import { creationProjectHasUnsavedDraft, storyboardDraftKeys, studioHasUnsavedDraft, useStudioStore } from "../stores/studioStore";
 import type { ReusableGenerationDraft } from "../types/history";
 import type { ProjectView } from "../types/project";
 import type { ProductionAdmissionStatus } from "../types/productionQueue";
 import { type Workspace } from "../types/workspaceResume";
-import { formatUiError, toUserMessage } from "../i18n/errorMessages";
+import { toUserMessage } from "../i18n/errorMessages";
 import { comfyStatusLabel, projectDisplayName } from "../i18n/statusLabels";
 import { StartupScreen } from "./StartupScreen";
 import { invalidateRuns } from "../product/runInvalidation";
@@ -91,9 +91,32 @@ export function leavesStoryboardWithDrafts(current: AppRoute, next: AppRoute) {
     && storyboardDraftKeys(useStudioStore.getState(),current.projectId).length>0;
 }
 
+// Send the first transition immediately and serialize subsequent changes. A
+// delayed clean notification must never arrive after a newer dirty one.
+export function desktopDraftPublisher(send: (dirty: boolean) => Promise<void>) {
+  let requested: boolean | undefined;
+  let sending = false;
+  return function publish(dirty: boolean) {
+    if (requested === dirty) return;
+    requested = dirty;
+    if (sending) return;
+    sending = true;
+    const flush = (value: boolean) => {
+      void send(value).catch(() => { /* outside Tauri */ }).finally(() => {
+        if (requested !== undefined && requested !== value) flush(requested);
+        else sending = false;
+      });
+    };
+    flush(dirty);
+  };
+}
+
 function App() {
   const { confirm: confirmDraftDiscard, dialog: draftConfirmation } = useDraftConfirmation();
-  const { route, navigate: dispatchNavigate, restore, back, switchProject } = useAppRoute();
+  const { route, navigate: dispatchNavigate, restore, back, switchProject, previewBack, previewProject } = useAppRoute();
+  const navigationInFlight = useRef(false);
+  const currentRouteRef = useRef(route);
+  currentRouteRef.current = route;
   const location = useMemo(() => toLegacyLocation(route), [route]);
   const workspace = location.workspace;
   const activeStudioSection = location.section ?? defaultStudioSectionForWorkspace(workspace);
@@ -101,7 +124,7 @@ function App() {
   const focusedTaskId = location.taskId;
   const focusedCollectionFilter = location.collectionFilter;
   const [shotDraftDirty, setShotDraftDirty] = useState(false);
-  const storeDraftDirty = useStudioStore(studioHasUnsavedDraft);
+  const publishDraftFlag = useMemo(() => desktopDraftPublisher(setAppUnsavedDraft), []);
   const desktopNotificationsRef = useRef(true);
   const [desktopPrefs, setDesktopPrefs] = useState<import("../types/settings").DesktopPreferences>();
   useEffect(() => {
@@ -131,9 +154,11 @@ function App() {
       })
       .catch(() => { /* ignore */ });
   }, [desktopPrefs]);
-  useEffect(() => {
-    void setAppUnsavedDraft(Boolean(shotDraftDirty || storeDraftDirty)).catch(() => { /* ignore outside Tauri */ });
-  }, [shotDraftDirty, storeDraftDirty]);
+  useLayoutEffect(() => {
+    const update = () => publishDraftFlag(shotDraftDirty || studioHasUnsavedDraft(useStudioStore.getState()));
+    update();
+    return useStudioStore.subscribe(update);
+  }, [shotDraftDirty, publishDraftFlag]);
   const [bootstrapState, setBootstrapState] = useState<BootstrapState | null>(null);
   const applyRuntimeStatus = useCallback((status?: ComfyStatus) => {
     setBootstrapState(current => {
@@ -156,6 +181,8 @@ function App() {
   const activeProjectId = routeProjectId(route);
   const activeProject = projects.find((project) => project.id === activeProjectId);
   const { recentTasks, projectContextLoading, reconciling, recoveryNotice, setRecoveryNotice, reconcileTasks } = useProjectTaskRecovery(activeProjectId, setError, taskRecoveryServices);
+  const [startupRecoveryNotice, setStartupRecoveryNotice] = useState<string | null>(null);
+  const displayedRecoveryNotice = recoveryNotice ?? startupRecoveryNotice;
   const prevTaskStatusesRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const prev = prevTaskStatusesRef.current;
@@ -207,10 +234,21 @@ function App() {
     let unlisten: (() => void) | undefined;
     let admissionRefreshTimer: number | undefined;
 
+    const taskFacts = new Map<string, { status: string; outputs: string; error?: string; promptId?: string }>();
     void subscribeTaskUpdates((task) => {
-      invalidateRuns(task.projectId, { statusOnly: !["SUCCEEDED", "FAILED", "CANCELLED"].includes(task.status) });
-      if (admissionRefreshTimer !== undefined) window.clearTimeout(admissionRefreshTimer);
-      admissionRefreshTimer = window.setTimeout(() => void refreshProductionAdmission(), 1_000);
+      const key = task.projectId + ":" + task.id;
+      const before = taskFacts.get(key);
+      const current = { status: task.status, outputs: JSON.stringify(task.outputAssetIds ?? []), error: task.error?.code, promptId: task.promptId };
+      taskFacts.delete(key);
+      taskFacts.set(key, current);
+      if (taskFacts.size > 256) taskFacts.delete(taskFacts.keys().next().value!);
+      const kind = !before ? "membership" : before.outputs !== current.outputs ? "result"
+        : before.status !== current.status || before.error !== current.error || before.promptId !== current.promptId ? "status" : "progress";
+      invalidateRuns(task.projectId, { kind, statusOnly: kind === "progress" || (kind === "status" && !["SUCCEEDED", "FAILED", "CANCELLED"].includes(task.status)), library: kind === "result" });
+      if (kind !== "progress") {
+        if (admissionRefreshTimer !== undefined) window.clearTimeout(admissionRefreshTimer);
+        admissionRefreshTimer = window.setTimeout(() => void refreshProductionAdmission(), 1_000);
+      }
       const currentProjectId = useProjectStore.getState().activeProjectId;
       if (!currentProjectId || task.projectId !== currentProjectId) return;
       useTaskStore.getState().upsertTask(task);
@@ -227,35 +265,32 @@ function App() {
         }
       });
 
+    let recoveryTimer: number | undefined;
+    const readStartupRecovery = async () => {
+      try {
+        const recovery = await getStartupTaskRecovery();
+        if (cancelled) return;
+        if (recovery.phase === "running") {
+          setStartupRecoveryNotice("正在同步上次未完成的任务……");
+          recoveryTimer = window.setTimeout(() => void readStartupRecovery(), 600);
+          return;
+        }
+        const summary = recovery.report?.examined ? describeTaskRecovery(recovery.report) : "";
+        setStartupRecoveryNotice(recovery.phase === "failed"
+          ? [summary, "自动恢复未完成，待启动的生产没有恢复。可点击「重新同步任务」。"].filter(Boolean).join(" ")
+          : summary || null);
+      } catch {
+        if (!cancelled) setStartupRecoveryNotice("暂时无法读取上次任务的恢复状态，可点击「重新同步任务」。");
+      }
+    };
+
     void Promise.all([bootstrap(), listGenerationCatalog()])
       .then(([state, recipes]) => {
         if (!cancelled) {
           setBootstrapState(state);
           setStartupError(null);
           setCatalog(recipes);
-          void getRuntimeActivityStatus()
-            .then((activity) => {
-              if (cancelled) return;
-              const shouldSync = activity.activeTaskCount > 0 || activity.productionBusy;
-              if (shouldSync) setRecoveryNotice("正在同步上次未完成的任务……");
-              return reconcileActiveTasks().then((report) => {
-                if (!cancelled && shouldSync) {
-                  const message = `已同步 ${report.examined} 个任务。`;
-                  setRecoveryNotice(message);
-                  emitToast(message, "success");
-                }
-              });
-            })
-            .catch((recoveryError: unknown) => {
-              if (!cancelled) {
-                const formatted = formatUiError(recoveryError);
-                setRecoveryNotice(
-                  formatted.code === "PRODUCTION_QUEUE_RECOVERY_FAILED"
-                    ? formatted.message
-                    : "上次任务状态暂时无法确认，请稍后重新同步。",
-                );
-              }
-            });
+          void readStartupRecovery();
         }
       })
       .catch((bootstrapError: unknown) => {
@@ -267,6 +302,7 @@ function App() {
     return () => {
       cancelled = true;
       if (admissionRefreshTimer !== undefined) window.clearTimeout(admissionRefreshTimer);
+      if (recoveryTimer !== undefined) window.clearTimeout(recoveryTimer);
       unlisten?.();
     };
   }, [refreshProductionAdmission, startupAttempt]);
@@ -314,31 +350,51 @@ function App() {
     };
   }, [loadWorkspaceResume, setProjectError, setProjectLoading, setProjects, restore]);
 
-  useEffect(() => {
-  }, [activeProjectId]);
-
   const hasRowDrafts = () => Boolean(activeProjectId && storyboardDraftKeys(useStudioStore.getState(),activeProjectId).length);
   const rowLeaveMessage = "分镜有未保存的草稿，尚未写入镜头。继续离开？分镜行草稿仅在本次会话保留；其他未保存的创作修改会放弃。";
-  async function allowProjectSwitch(projectId?: string, discardApproved = false) {
-    if (!projectId || projectId === activeProjectId) return true;
-    const studio = useStudioStore.getState();
-    if (!discardApproved && (studio.draftDirty||hasRowDrafts()) && !await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:"当前项目有未保存的创作草稿。切换项目会放弃该草稿，是否继续？")) return false;
-    studio.resetDraft();
-    useTaskStore.getState().clear();
-    useProjectStore.getState().setActiveProject(projectId);
-    return true;
+  async function commitNavigation(next: AppRoute, commit: () => void, replaceCreationDraft = false) {
+    const owner = currentRouteRef.current;
+    const targetProject = routeProjectId(next);
+    const fromProject = routeProjectId(owner) ?? activeProjectId;
+    const targetExists = () => !targetProject || useProjectStore.getState().projects.some(project => project.id === targetProject);
+    if (!targetExists()) { setError("目标项目不存在或已不可用。"); return false; }
+    if (navigationInFlight.current) return false;
+    navigationInFlight.current = true;
+    try {
+      const studio = useStudioStore.getState();
+      const differentProject = Boolean(targetProject && targetProject !== fromProject);
+      const nextLegacy = toLegacyLocation(next);
+      const preserves = preservesCreateDraftForSettings(owner, next, studio.creationLabReturn?.scope);
+      const leavesView = nextLegacy.workspace !== "shots" || targetProject !== fromProject
+        || nextLegacy.shotId !== resumeShotId || nextLegacy.section !== activeStudioSection
+        || (next.kind === "create" && owner.kind === "create" && next.stage !== owner.stage);
+      const creationDirty = Boolean(fromProject && creationProjectHasUnsavedDraft(studio, fromProject));
+      const rowsDirty = hasRowDrafts();
+      const confirmLoss = (replaceCreationDraft && creationDirty) || leavesStoryboardWithDrafts(owner, next) || (differentProject && (creationDirty || rowsDirty || shotDraftDirty))
+        || (!preserves && leavesView && (shotDraftDirty || creationDirty));
+      if (confirmLoss) {
+        const warning = rowsDirty ? rowLeaveMessage
+          : owner.kind === "library" ? "当前页面还有未保存的修改。离开会放弃这些修改，是否继续？"
+          : owner.kind === "project-settings" && owner.section === "generators" ? "当前生成器设置有未保存的修改。离开会放弃这些修改，是否继续？"
+          : "当前项目有未保存的创作修改。继续会放弃这些修改，是否继续？";
+        if (!await confirmDraftDiscard(warning)) return false;
+      }
+      // Never apply a delayed confirmation to a different navigation or deleted project.
+      if (currentRouteRef.current !== owner || !targetExists()) return false;
+      const live = useStudioStore.getState();
+      if (differentProject && targetProject) {
+        live.resetDraft(fromProject);
+        useTaskStore.getState().clear();
+        useProjectStore.getState().setActiveProject(targetProject);
+      } else if (confirmLoss && !preserves && creationDirty && fromProject) {
+        live.discardCreationProject(fromProject);
+      }
+      commit();
+      return true;
+    } finally { navigationInFlight.current = false; }
   }
-  async function navigate(next: import("./routes/types").AppRoute) {
-    const nextLegacy = toLegacyLocation(next);
-    const preserveCreateDraft = preservesCreateDraftForSettings(route, next, useStudioStore.getState().creationLabReturn?.scope);
-    let discardApproved=false;
-    if (leavesStoryboardWithDrafts(route,next) || (!preserveCreateDraft && shotDraftDirty && (nextLegacy.workspace !== "shots" || nextLegacy.projectId !== activeProjectId || nextLegacy.shotId !== resumeShotId || nextLegacy.section !== activeStudioSection))) {
-      if (!await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:route.kind==="library"?"当前页面及项目有未保存的修改。离开会放弃这些修改，是否继续？":route.kind==="project-settings"&&route.section==="generators"?"当前生成器设置有未保存的修改。离开会放弃这些修改，是否继续？":"镜头有未保存的修改。离开会放弃这些修改，是否继续？")) return false;
-      discardApproved=true;
-    }
-    if (!await allowProjectSwitch(routeProjectId(next),discardApproved)) return false;
-    dispatchNavigate(next);
-    return true;
+  function navigate(next: AppRoute) {
+    return commitNavigation(next, () => dispatchNavigate(next));
   }
   function navigateLegacy(target: LegacyLocation) {
     const projectId = target.projectId ?? activeProjectId ?? useProjectStore.getState().activeProjectId;
@@ -362,13 +418,8 @@ function App() {
 
   function openShot(shotId: string, section: StudioSection = "creation") { navigateLegacy({ workspace: "shots", section, shotId }); }
   async function openProject(projectId: string, destination?: Workspace, section?: StudioSection) {
-    if (!projects.some((project) => project.id === projectId)) return;
     if (destination) { await navigateLegacy({ projectId, workspace: destination, section }); return; }
-    const discardApproved=(shotDraftDirty||hasRowDrafts()) && projectId !== activeProjectId;
-    if (discardApproved && !await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:route.kind==="library"?"当前页面及项目有未保存的修改。切换项目会放弃这些修改，是否继续？":route.kind==="project-settings"&&route.section==="generators"?"当前生成器设置有未保存的修改。离开会放弃这些修改，是否继续？":"镜头有未保存的修改。切换项目会放弃这些修改，是否继续？")) return;
-    if (!await allowProjectSwitch(projectId,discardApproved)) return;
-    setError(null);
-    switchProject(projectId);
+    await commitNavigation(previewProject(projectId), () => { setError(null); switchProject(projectId); });
   }
   function openProductionQueue() {
     navigateLegacy({ projectId: productionAdmission.projectId, workspace: "shots", section: "production", batchId: productionAdmission.batchId });
@@ -436,19 +487,15 @@ function App() {
       setError("当前产品仅支持视频工作流复用，图片工作流已停用。");
       return;
     }
-    useStudioStore.getState().loadDraft(
-      workflow,
-      draft.values,
-      draft.modelVersionId ?? undefined,
-      draft.promptVersionId ?? undefined,
-    );
-    useStudioStore.getState().setReuseProvenance({
-      workflowName: draft.workflowName,
-      createdAt: draft.createdAt,
-    });
-    setError(null);
-    // Video-only product: reuse history directly into the canonical video storyboard workbench.
-    void navigate({ kind: "create", projectId: activeProjectId, stage: "video" });
+    const next = { kind: "create", projectId: activeProjectId, stage: "video" } as const;
+    void commitNavigation(next, () => {
+      // Do not change the live editor before the transition has been approved.
+      dispatchNavigate(next);
+      const studio = useStudioStore.getState();
+      studio.loadDraft(workflow, draft.values, draft.modelVersionId ?? undefined, draft.promptVersionId ?? undefined);
+      studio.setReuseProvenance({ workflowName: draft.workflowName, createdAt: draft.createdAt });
+      setError(null);
+    }, true);
   }
 
   function handleProjectUpdated(project: ProjectView) {
@@ -511,7 +558,7 @@ function App() {
       <ShellHost
         route={route}
         navigate={navigate}
-        back={async () => { if ((!shotDraftDirty&&!hasRowDrafts()) || await confirmDraftDiscard(hasRowDrafts()?rowLeaveMessage:route.kind==="project-settings"&&route.section==="generators"?"当前生成器设置有未保存的修改。离开会放弃这些修改，是否继续？":"镜头有未保存的修改。返回会放弃这些修改，是否继续？")) back(); }}
+        back={() => void commitNavigation(previewBack(), back)}
         projectName={activeProject ? projectDisplayName(activeProject.id, activeProject.name) : undefined}
         projectSelector={projectSelector}
         runtime={comfy}
@@ -523,7 +570,7 @@ function App() {
           <div>
             <span className="section-label">生产队列正在运行</span>
             <strong>{productionAdmission.batchName ?? "生产队列"}</strong>
-            <p>当前 GPU 正在执行生产任务{productionAdmission.activeTaskId ? `（任务 ${productionAdmission.activeTaskId}）` : ""}；新的生成任务暂时不可提交。服务端执行准入会保持 GPU 串行。</p>
+            <p>当前 GPU 正在执行生产任务{productionAdmission.activeTaskId ? `（任务 ${productionAdmission.activeTaskId}）` : ""}；可继续导入分镜或提交生成，新任务将排队等待。</p>
           </div>
           <button
             type="button"
@@ -550,22 +597,22 @@ function App() {
         </section>
       )}
 
-      {(hasActiveTasks || recoveryNotice) && (
+      {(hasActiveTasks || displayedRecoveryNotice) && (
         <section className="task-recovery-bar" aria-live="polite">
           <div>
             <span className="section-label">任务恢复</span>
-            <p>{recoveryNotice ?? "启动后检测到尚未结束的任务。"}</p>
+            <p>{displayedRecoveryNotice ?? "启动后检测到尚未结束的任务。"}</p>
           </div>
           <div className="task-recovery-actions">
             <button type="button" onClick={() => void reconcileTasks()} disabled={reconciling}>
               {reconciling ? "正在同步..." : "重新同步任务"}
             </button>
-            {!hasActiveTasks && recoveryNotice && (
+            {!hasActiveTasks && displayedRecoveryNotice && (
               <button
                 type="button"
                 className="quiet-button banner-dismiss-btn"
                 aria-label="关闭任务恢复提示"
-                onClick={() => setRecoveryNotice(null)}
+                onClick={() => { setRecoveryNotice(null); setStartupRecoveryNotice(null); }}
               >
                 ×
               </button>

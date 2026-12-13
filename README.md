@@ -18,7 +18,7 @@ workflow/version/recipe details remain in **Advanced Workflow Lab**. **System
 Settings** exposes read-only diagnostics and a local, privacy-filtered diagnostic
 export. Queue Start remains the only production execution gate.
 
-Project archives currently export **Backup v20**. The reader accepts v1–v20;
+The current source exports **Backup v21**. Its reader accepts v1–v21;
 older formats cannot contain later fields, and missing dependencies/warnings
 remain visible. See the release notes and candidate checklist for actual
 compatibility and installed-app evidence, not a blanket data-loss guarantee.

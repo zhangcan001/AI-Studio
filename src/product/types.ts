@@ -2,7 +2,18 @@ export const GENERATOR_BINDINGS_CHANGED = "ai-studio:generator-bindings-changed"
 export const LAST_GENERATOR_SESSION_KEY = "aistudio.create.lastGenerator.v1";
 
 export interface RunRef { source: "production-run" | "queue-batch" | "task"; id: string }
+export interface GeneratorCapabilities {
+  durationSeconds: { min: number | null; max: number | null; step: number | null } | null;
+  firstFrame: boolean;
+  lastFrame: boolean;
+  mediaSlots: { key: string; kind: "image" | "video" | "audio"; min: number; max: number; ordered: boolean }[];
+  requiredKeys: string[];
+}
+
 export interface GeneratorOption {
+  selectionSource?: "explicit" | "shot" | "projectDefault" | "projectMode" | "catalog";
+  needsConfirmation?: boolean;
+  capabilities?: GeneratorCapabilities;
   selectionRef: string;
   name: string;
   version: string;
@@ -117,6 +128,20 @@ export interface CreationAccepted {
   startIssue: CreationReadiness["issues"][number] | null;
 }
 
+export interface BoardCommitRequest {
+  projectId: string;
+  operationId: string;
+  selectionRef: string;
+  rows: { name: string; prompt: string; values: import("../types/generation").GenerationValues; inputs: import("../types/shotVideoInput").VideoInputAsset[] }[];
+}
+export interface BoardReceipt {
+  version: 1;
+  projectId: string;
+  operationId: string;
+  shotIds: string[];
+}
+export interface BoardReceiptPage { items: BoardReceipt[]; nextCursor: string | null }
+
 export type RunListFilter = "all" | "active" | "failed" | "completed";
 export interface RunList { items: ProductRun[]; nextCursor: string | null; coverage: string }
 export interface RunShotContext { id: string; name: string; stage: string }
@@ -128,3 +153,53 @@ export type CreationShotRowSave = { shotId: string; stage: "video"; prompt?: str
 export type CreationShotRowSaveResult = { shot: CreationShot; boundEntities: import("../types/storyEntity").StoryEntity[] };
 
 export interface SelectedVideoExport {exported:number;failed:number;directory:string;entries:{ordinal:number;shotId:string;shotName:string;assetId:string;fileName:string|null;error:string|null}[];manifestError:string|null;openError:string|null;mergedVideo?:string|null;mergedError?:string|null;edlFile?:string|null;fcpxmlFile?:string|null;timelineError?:string|null}
+
+/** Lightweight display, never a source of execution/retry permission. */
+export interface RunSummary {
+  ref: RunRef;
+  projectId: string;
+  title: string;
+  status: ProductRun["status"];
+  startDisposition: "ready" | "waiting" | "blocked" | null;
+  updatedAt: string;
+  progress: ProductRun["progress"];
+  resultCount: number;
+  errorSummary: string | null;
+  integrity: "ok" | "review";
+}
+
+export interface RunPageRequest {
+  projectId: string;
+  filter?: RunListFilter;
+  keyword?: string | null;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export interface RunSummaryPage {
+  items: RunSummary[];
+  nextCursor: string | null;
+  coverage: string;
+}
+
+export interface ShotRunState {
+  shotId: string;
+  runRef: RunRef | null;
+  taskId: string | null;
+  state: ProductRun["status"] | "UNKNOWN" | null;
+  startBlocked?: boolean;
+  resultRevision: string;
+  title: string;
+  progress: ProductRun["progress"];
+}
+export interface ShotRunStates {
+  projectId: string;
+  items: ShotRunState[];
+  unlocatedActiveCount: number;
+}
+
+export interface RunActivitySummary {
+  total: number;
+  items: RunSummary[];
+  primaryTaskId: string | null;
+}

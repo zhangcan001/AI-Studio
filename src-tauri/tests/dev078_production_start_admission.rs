@@ -21,11 +21,11 @@ fn production_queue_start_delegates_to_runtime_admission_service() {
     let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
 
     assert!(
-        normalized.contains(".production .admission .start("),
+        normalized.contains(".production .admission .request_start("),
         "production_queue_start must delegate to the runtime admission service"
     );
     assert!(
-        body.contains(".start(&project_id, &batch_id)"),
+        body.contains(".request_start(&project_id, &batch_id)"),
         "the boundary must pass the original project and batch identifiers"
     );
     assert!(

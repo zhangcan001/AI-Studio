@@ -1,14 +1,14 @@
 import { publishProductChange } from "./productChanges";
-import { commitWorkflowImport, discardOnboarding, importWorkflowFromPath, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport, removeWorkflow, restoreWorkflow, setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled } from "../services/workflowClient";
+import { commitWorkflowImport, discardOnboarding, exportWorkflowRecipePackage, importWorkflowFromPath, installWorkflowPackage, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport, recheckInstalledWorkflowPackage, removeWorkflow, restoreWorkflow, reuseWorkflowImport, setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled } from "../services/workflowClient";
 export type { WorkflowWorkspaceQueryResponse } from "../services/workflowClient";
 
 /** Restricted import/settings bridge; execution remains owned by Production Queue. */
-export const customWorkflowTransport = { commitWorkflowImport, discardOnboarding, importWorkflowFromPath, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport, removeWorkflow, restoreWorkflow, setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled };
+export const customWorkflowTransport = { commitWorkflowImport, discardOnboarding, exportWorkflowRecipePackage, importWorkflowFromPath, installWorkflowPackage, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport, recheckInstalledWorkflowPackage, removeWorkflow, restoreWorkflow, reuseWorkflowImport, setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled };
 
 import { invokeCommand } from "../services/ipc";
 import { normalizeProductError } from "./errors";
 import { buildAssetMediaUrl } from "../services/mediaUrl";
-import { folderBatchImportPick, pickFolderImportFromPath, folderBatchImportRescan, folderBatchImportDiscard, folderBatchImportCommit } from "../services/tauriClient";
+import { folderBatchImportPick, pickFolderImportFromPath, folderBatchImportRescan, folderBatchImportDiscard, folderBatchImportCommit, folderBatchImportAcknowledge, folderBatchImportUnfinished } from "../services/tauriClient";
 
 /** Product bridge reuses the exact typed Native commands; no feature gains legacy access. */
 export const folderImportTransport = {
@@ -16,13 +16,18 @@ export const folderImportTransport = {
   pickPath: (projectId:string, path:string) => pickFolderImportFromPath(projectId, path),
   rescan: (sessionId:string, options:import("../types/folderBatchImport").FolderImportPreviewOptions) => folderBatchImportRescan(sessionId,options),
   discard: (sessionId:string) => folderBatchImportDiscard(sessionId),
+  acknowledge: folderBatchImportAcknowledge,
+  unfinished: folderBatchImportUnfinished,
   commit: (request:import("../types/folderBatchImport").FolderImportCommitRequest) => folderBatchImportCommit(request),
 };
 
 export const productMediaUrl = buildAssetMediaUrl;
-import type { CreationSubmission, CreationReadiness, CreationAccepted, CreationContext, CreationShot, CreationShotSummary, CreationShotUpdate, GeneratorBindingSetRequest, GeneratorBindingSummary, GeneratorOption, ProductRun, ProjectOverview, RunRef, RunRetryRequest, RunList, RunListFilter } from "./types";
+import type { CreationSubmission, CreationReadiness, CreationAccepted, CreationContext, CreationShot, CreationShotSummary, CreationShotUpdate, GeneratorBindingSetRequest, GeneratorBindingSummary, GeneratorOption, ProductRun, ProjectOverview, RunRef, RunRetryRequest } from "./types";
 
 export interface ProductCommands {
+  bulk_assign_shot_prompt: { args: { request: { projectId: string; shotIds: string[]; stage: "video"; source: { type: "text"; text: string } } }; result: { projectId: string; stage: "video"; updatedShotIds: string[]; promptEntryId?: string | null; promptVersionId?: string | null } };
+  shot_list: { args: { projectId: string }; result: import("../types/shot").ShotView[] };
+  shot_reorder: { args: { request: { projectId: string; orderedIds: string[] } }; result: import("../types/shot").ShotView[] };
   product_creation_shots_configure: {args:{projectId:string;request:{shotIds:string[];selectionRef:string;values:import("../types/shot").ShotInputValues}};result:{projectId:string;stage:string;configuredShotIds:string[]}};
   product_creation_inputs_get: { args: { selection: import("../types/shotVideoInput").VideoInputSelection }; result: import("../types/shotVideoInput").VideoInputView };
   product_creation_inputs_save: { args: { request: import("../types/shotVideoInput").VideoInputSave }; result: import("../types/shotVideoInput").VideoInputView };
@@ -55,7 +60,9 @@ export interface ProductCommands {
   product_run_result_review_reset: { args: { projectId: string; runRef: RunRef; assetId: string; expectedRevision: number }; result: void };
   product_asset_reveal: { args: { projectId: string; assetId: string }; result: void };
   product_run_result_review: { args: { projectId: string; request: import("./types").RunResultReviewRequest }; result: void };
-  product_run_list: { args: { projectId: string; filter: RunListFilter; cursor: string | null }; result: RunList };
+  product_run_page: { args: { request: import("./types").RunPageRequest }; result: import("./types").RunSummaryPage };
+  product_run_shot_states: { args: { request: { projectId: string; shotIds: string[] } }; result: import("./types").ShotRunStates };
+  product_run_activity_summary: { args: { projectId: string }; result: import("./types").RunActivitySummary };
   product_run_start: { args: { projectId: string; runRef: RunRef }; result: ProductRun };
   product_run_pause: { args: { projectId: string; runRef: RunRef }; result: ProductRun };
   product_run_cancel: { args: { projectId: string; runRef: RunRef }; result: ProductRun };
@@ -65,12 +72,17 @@ export interface ProductCommands {
   product_creation_get: { args: { projectId: string; shotId: string | null; stage: "image" | "video" }; result: CreationContext };
   product_selected_videos_export: { args: { projectId: string; openDirectory?: boolean; confirmedRejectedAssetIds?: string[]; concatVideo?: boolean; exportNleTimeline?: boolean }; result: import("./types").SelectedVideoExport | null };
   product_creation_workbench_get: { args: { projectId: string; stage: "image" | "video"; limit: number; offset?: number }; result: import("./types").CreationWorkbench };
+  product_creation_board_commit: { args: { request: import("./types").BoardCommitRequest }; result: import("./types").BoardReceipt };
+  product_creation_board_receipt: { args: { projectId: string; operationId: string }; result: import("./types").BoardReceipt | null };
+  product_creation_board_close_uncommitted: { args: { projectId: string; operationId: string }; result: import("./types").BoardReceipt | null };
+  product_creation_board_receipts: { args: { projectId: string; cursor: string | null; limit?: number }; result: import("./types").BoardReceiptPage };
   product_creation_shot_create: { args: { projectId: string; sourceShotId?: string }; result: CreationShotSummary };
   product_creation_shot_row_save: { args: { projectId: string; request: import("./types").CreationShotRowSave }; result: import("./types").CreationShotRowSaveResult };
   product_creation_shot_update: { args: { projectId: string; request: CreationShotUpdate }; result: CreationShotSummary };
   product_creation_shot_delete: { args: { projectId: string; shotId: string }; result: void };
   product_creation_references_set: { args: { projectId: string; shotId: string; stage: "image" | "video"; assetIds: string[] }; result: CreationShot };
   product_creation_result_select: { args: { projectId: string; shotId: string; stage: "image" | "video"; assetId: string }; result: CreationShot };
+  product_project_integrity_page: { args: { request: { projectId: string; kind?: string; cursor?: string | null; limit?: number } }; result: { projectId: string; items: { kind: string; recordId: string }[]; nextCursor: string | null } };
   product_project_overview: { args: { projectId: string }; result: ProjectOverview };
   product_generators_list: { args: { projectId: string; shotId: string | null; stage: "image" | "video" }; result: GeneratorOption[] };
   product_generator_binding_set: { args: { projectId: string; request: GeneratorBindingSetRequest }; result: GeneratorBindingSummary[] };
@@ -88,7 +100,9 @@ export async function productRequest<K extends keyof ProductCommands>(command: K
 
 /** Typed adapters to the existing Shot authority, not another ordering model. */
 export const shotOrderTransport = {
-  assignPrompt: (projectId: string, shotIds: string[], text: string) => invokeCommand<{projectId:string;stage:string;updatedShotIds:string[]}>("bulk_assign_shot_prompt", { request: {projectId,shotIds,stage:"video",source:{type:"text",text}} }),
-  list: (projectId: string) => invokeCommand<import("../types/shot").ShotView[]>("shot_list", { projectId }),
-  reorder: (projectId: string, orderedIds: string[]) => invokeCommand<import("../types/shot").ShotView[]>("shot_reorder", { request: { projectId, orderedIds } }),
+  assignPrompt: (projectId: string, shotIds: string[], text: string) =>
+    productRequest("bulk_assign_shot_prompt", { request: { projectId, shotIds, stage: "video", source: { type: "text", text } } }),
+  list: (projectId: string) => productRequest("shot_list", { projectId }),
+  reorder: (projectId: string, orderedIds: string[]) =>
+    productRequest("shot_reorder", { request: { projectId, orderedIds } }),
 };

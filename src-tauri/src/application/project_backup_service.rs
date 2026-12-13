@@ -2,8 +2,9 @@ use crate::application::backup_format::{
     collect_exact_asset_id_references, remap_snapshot_asset_references,
 };
 use crate::application::ports::{
-    ProjectBackupRepository, ProjectBackupRepositorySource, ProjectBackupRestorePlan,
-    ProjectBackupRestoreResult, ProjectRecord, ProjectRepository, RepositoryError,
+    DiskCapacityProbe, ProjectBackupRepository, ProjectBackupRepositorySource,
+    ProjectBackupRestorePlan, ProjectBackupRestoreResult, ProjectRecord, ProjectRepository,
+    RepositoryError,
 };
 use crate::application::product::h3_resolution::MAX_SHOT_DURATION_SECONDS;
 use crate::domain::consistency::{
@@ -26,6 +27,9 @@ use std::{
 use uuid::Uuid;
 use zip::{write::FileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+mod archive_media;
+use archive_media::BoundedMediaCopy;
+
 const BACKUP_FORMAT: &str = "ai-studio-project-backup";
 const BACKUP_VERSION: u32 = 21;
 
@@ -33,7 +37,7 @@ pub(crate) mod queue_metadata {
     //! Additive v21 queue metadata; historical archives may omit all three fields.
     use super::{BackupBatchItem, BackupDocument};
     use crate::application::production_queue_service::{
-        DIRECT_GENERATION_CONTEXT_KEY, RESTORED_EXECUTION_UNKNOWN,
+        DIRECT_GENERATION_CONTEXT_KEY, RESTORED_EXECUTION_UNKNOWN, RESTORED_PENDING_RETRY,
     };
     use crate::error::AppError;
     use serde_json::{Map, Value};
@@ -207,6 +211,30 @@ pub(crate) mod queue_metadata {
             if unmapped {
                 context.insert(RESTORED_EXECUTION_UNKNOWN.to_owned(), Value::Bool(true));
             }
+            // This is a local recovery fact, not an authority imported from a ZIP.
+            // A live Task can be excluded from a backup, so use the original item
+            // state and reference, never just the absence of a restored Task.
+            context.remove(RESTORED_PENDING_RETRY);
+            if item.status == "PENDING"
+                && item.task_id.is_none()
+                && item.error_code.is_none()
+                && item.error_message.is_none()
+                && !unmapped
+                && item.execution_type.is_some_and(|kind| {
+                    context.get("executionType").and_then(Value::as_str) == Some(kind.as_str())
+                })
+                && item
+                    .submission_idempotency_key
+                    .as_deref()
+                    .is_some_and(|key| {
+                        context
+                            .get("submissionIdempotencyKey")
+                            .and_then(Value::as_str)
+                            == Some(key)
+                    })
+            {
+                context.insert(RESTORED_PENDING_RETRY.to_owned(), Value::Bool(true));
+            }
             if item.execution_type.is_none() {
                 // No type inference from names, keys or recipe shape. This is a
                 // persisted fail-closed flag in the existing execution context.
@@ -366,6 +394,84 @@ impl Drop for Inspection {
     }
 }
 
+async fn backup_disk_work<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    static DISK_WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = DISK_WORK
+        .acquire()
+        .await
+        .map_err(|_| AppError::internal("备份文件工作队列不可用"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| AppError::internal("备份文件操作未完成"))?
+}
+
+pub(crate) fn missing_story_images(
+    entities: &[BackupStoryEntity],
+    asset_ids: &HashSet<&str>,
+) -> Vec<String> {
+    entities
+        .iter()
+        .filter_map(|entity| {
+            let missing_cover = entity
+                .cover_asset_id
+                .as_deref()
+                .is_some_and(|id| !asset_ids.contains(id));
+            let missing_images = entity
+                .image_asset_ids
+                .iter()
+                .filter(|id| !asset_ids.contains(id.as_str()))
+                .count();
+            (missing_cover || missing_images > 0).then(|| {
+                format!(
+                    "「{}」缺少{}{}张参考图",
+                    entity.name,
+                    if missing_cover { "封面及" } else { "" },
+                    missing_images
+                )
+            })
+        })
+        .collect()
+}
+
+fn story_archive_warnings(document: &BackupDocument) -> Vec<String> {
+    let assets = document
+        .assets
+        .iter()
+        .map(|asset| asset.id.as_str())
+        .collect();
+    let mut issues = missing_story_images(&document.story_entities, &assets);
+    let shots: HashSet<_> = document.shots.iter().map(|shot| shot.id.as_str()).collect();
+    let entities: HashSet<_> = document
+        .story_entities
+        .iter()
+        .map(|entity| entity.id.as_str())
+        .collect();
+    let missing_bindings = document
+        .shot_story_entity_bindings
+        .iter()
+        .filter(|binding| {
+            !shots.contains(binding.shot_id.as_str())
+                || !entities.contains(binding.entity_id.as_str())
+        })
+        .count();
+    if missing_bindings > 0 {
+        issues.push(format!("{missing_bindings} 条镜头绑定缺少镜头或角色、场景"));
+    }
+    if issues.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "此归档内容不完整，缺少的图片或绑定无法恢复：{}。",
+            issues.join("；")
+        )]
+    }
+}
+
 fn prune_inspection_archives(dir: &Path) {
     let Ok(metadata) = fs::symlink_metadata(dir) else {
         return;
@@ -515,7 +621,22 @@ fn discard_restore_staging(path: &Path) -> io::Result<()> {
     fs::remove_dir(path)
 }
 
+fn require_backup_capacity(
+    capacity: &DiskCapacityProbe,
+    path: &Path,
+    required: u64,
+    location: &'static str,
+) -> Result<(), AppError> {
+    if capacity(path).is_some_and(|available| available < required) {
+        return Err(AppError::filesystem(format!(
+            "{location}的可用空间不足，未开始写入归档。"
+        )));
+    }
+    Ok(())
+}
+
 pub struct ProjectBackupService {
+    disk_capacity: Arc<DiskCapacityProbe>,
     repository: Arc<dyn ProjectBackupRepository>,
     projects_dir: PathBuf,
     inspection_dir: PathBuf,
@@ -531,10 +652,19 @@ impl ProjectBackupService {
         prune_inspection_archives(&cache_dir.join("backup-inspections"));
         Self {
             repository: repository.into_repository(),
+            disk_capacity: Arc::new(|_| None),
             projects_dir,
             inspection_dir: cache_dir.join("backup-inspections"),
             inspections: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub(crate) fn with_disk_capacity(
+        mut self,
+        available_bytes: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.disk_capacity = Arc::new(available_bytes);
+        self
     }
 
     pub(crate) async fn recover_interrupted_restores(
@@ -661,20 +791,19 @@ impl ProjectBackupService {
         let document = built.document.clone();
         let files = built.files.clone();
         let temporary_for_writer = temporary.clone();
-        let write_result = match tokio::task::spawn_blocking(move || -> Result<(), AppError> {
-            write_zip_to_path(&document, &files, &temporary_for_writer)?;
+        let capacity = Arc::clone(&self.disk_capacity);
+        let write_result = backup_disk_work(move || -> Result<(), AppError> {
+            write_zip_to_path_with_capacity(
+                &document,
+                &files,
+                &temporary_for_writer,
+                capacity.as_ref(),
+            )?;
             let (manifest, inspected_doc, entry_names) = inspect_archive(&temporary_for_writer)?;
             validate_document_entries(&inspected_doc, &entry_names, manifest.version)?;
             Ok(())
         })
-        .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = fs::remove_file(&temporary);
-                return Err(AppError::internal(format!("备份写入任务失败：{error}")));
-            }
-        };
+        .await;
         if let Err(error) = write_result {
             let _ = fs::remove_file(&temporary);
             return Err(error);
@@ -699,36 +828,52 @@ impl ProjectBackupService {
     }
 
     pub async fn inspect(&self, source: PathBuf) -> Result<ProjectBackupPreviewView, AppError> {
-        prune_inspection_archives(&self.inspection_dir);
-        fs::create_dir_all(&self.inspection_dir)
-            .map_err(|error| AppError::filesystem(error.to_string()))?;
-        let inspection_id = format!("bki_{}", Uuid::new_v4());
-        let archive_path = self.inspection_dir.join(format!("{inspection_id}.zip"));
-        let inspection = Inspection {
-            archive_path: archive_path.clone(),
-            expires_at: std::time::Instant::now() + INSPECTION_TTL,
-        };
-        let input = File::open(&source).map_err(|error| AppError::filesystem(error.to_string()))?;
-        let metadata = input
-            .metadata()
-            .map_err(|error| AppError::filesystem(error.to_string()))?;
-        if !metadata.is_file() || metadata.len() > MAX_ZIP_BYTES {
-            return Err(AppError::backup_invalid(
-                "备份压缩包超过 20 GiB 限制或不是普通文件",
-            ));
-        }
-        let mut output =
-            File::create(&archive_path).map_err(|error| AppError::filesystem(error.to_string()))?;
-        let copied = io::copy(&mut input.take(MAX_ZIP_BYTES + 1), &mut output)
-            .map_err(|error| AppError::filesystem(error.to_string()))?;
-        if copied > MAX_ZIP_BYTES {
-            return Err(AppError::backup_invalid("备份压缩包超过 20 GiB 限制"));
-        }
-        drop(output);
-        // Inspect the retained bytes before the first await. Source replacement
-        // during dependency lookup can no longer change what Restore receives.
-        let (manifest, document, entry_names) = inspect_archive(&archive_path)?;
-        validate_document_entries(&document, &entry_names, manifest.version)?;
+        let inspection_dir = self.inspection_dir.clone();
+        let capacity = Arc::clone(&self.disk_capacity);
+        let (inspection_id, mut inspection, manifest, document) = backup_disk_work(move || {
+            prune_inspection_archives(&inspection_dir);
+            fs::create_dir_all(&inspection_dir)
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            let inspection_id = format!("bki_{}", Uuid::new_v4());
+            let archive_path = inspection_dir.join(format!("{inspection_id}.zip"));
+            let inspection = Inspection {
+                archive_path: archive_path.clone(),
+                expires_at: std::time::Instant::now() + INSPECTION_TTL,
+            };
+            let input =
+                File::open(&source).map_err(|error| AppError::filesystem(error.to_string()))?;
+            let metadata = input
+                .metadata()
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            if !metadata.is_file() || metadata.len() > MAX_ZIP_BYTES {
+                return Err(AppError::backup_invalid(
+                    "备份压缩包超过 20 GiB 限制或不是普通文件",
+                ));
+            }
+            require_backup_capacity(
+                capacity.as_ref(),
+                &inspection_dir,
+                metadata.len(),
+                "归档检查临时目录",
+            )?;
+            let mut output = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&archive_path)
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            let copied = io::copy(&mut input.take(MAX_ZIP_BYTES + 1), &mut output)
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            if copied > MAX_ZIP_BYTES {
+                return Err(AppError::backup_invalid("备份压缩包超过 20 GiB 限制"));
+            }
+            drop(output);
+            // Inspect the retained copy, not the user-selected path.
+            let (manifest, document, entry_names) = inspect_archive(&archive_path)?;
+            validate_document_entries(&document, &entry_names, manifest.version)?;
+            Ok((inspection_id, inspection, manifest, document))
+        })
+        .await?;
+        let archive_path = &inspection.archive_path;
         let missing_workflows = self.find_missing_workflows(&document).await?;
         // CopyFile can preserve the original archive timestamp on Windows.
         // The cache TTL starts now, not when the user's backup was exported.
@@ -739,6 +884,7 @@ impl ProjectBackupService {
                 file.set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
             })
             .map_err(|error| AppError::filesystem(error.to_string()))?;
+        inspection.expires_at = std::time::Instant::now() + INSPECTION_TTL;
         let preview = ProjectBackupPreviewView {
             inspection_id: inspection_id.clone(),
             project_name: manifest.project.name,
@@ -775,8 +921,16 @@ impl ProjectBackupService {
             artifact_reviews: document.artifact_reviews.len(),
             missing_workflows,
             active_tasks_excluded: document.active_tasks_excluded,
-            warning: "项目归档包含项目历史、提示词、素材与溯源，请妥善保存。检查不会修改数据库。"
-                .to_owned(),
+            warning: {
+                let mut tip =
+                    "项目归档包含项目历史、提示词、素材与溯源，请妥善保存。检查不会修改数据库。"
+                        .to_owned();
+                let warnings = story_archive_warnings(&document);
+                if !warnings.is_empty() {
+                    tip.push_str(&warnings.join("；"));
+                }
+                tip
+            },
         };
         self.inspections
             .lock()
@@ -796,9 +950,15 @@ impl ProjectBackupService {
     }
 
     pub async fn restore(&self, inspection_id: &str) -> Result<RestoredProjectView, AppError> {
-        let inspection = self.take_inspection(inspection_id)?;
-        let (manifest, document, entry_names) = inspect_archive(&inspection.archive_path)?;
-        validate_document_entries(&document, &entry_names, manifest.version)?;
+        let inspection = Arc::new(self.take_inspection(inspection_id)?);
+        let input = Arc::clone(&inspection);
+        let (manifest, document) = backup_disk_work(move || {
+            let (manifest, document, entry_names) = inspect_archive(&input.archive_path)?;
+            validate_document_entries(&document, &entry_names, manifest.version)?;
+            Ok((manifest, document))
+        })
+        .await?;
+        let story_warnings = story_archive_warnings(&document);
         let missing = self.find_missing_workflows(&document).await?;
         if missing.iter().any(|item| item.starts_with("正式输入：")) {
             return Err(AppError::backup_invalid(format!("正式参考所需的精确生成器不可执行，请先安装匹配的 WorkflowVersion 和 Recipe 后重新检查备份：{}", missing.join("；"))));
@@ -809,12 +969,6 @@ impl ProjectBackupService {
         let staging_root = self
             .projects_dir
             .join(format!("{RESTORE_STAGING_PREFIX}{new_project_id}"));
-        let mut archive = ZipArchive::new(
-            File::open(&inspection.archive_path)
-                .map_err(|error| AppError::filesystem(error.to_string()))?,
-        )
-        .map_err(|error| AppError::backup_invalid(format!("备份压缩包无法读取：{error}")))?;
-
         let now = Utc::now();
         let new_name = restored_name(&manifest.project.name);
         let new_description = Some(format!("从项目“{}”恢复", manifest.project.name));
@@ -1026,30 +1180,53 @@ impl ProjectBackupService {
         }
 
         let restored_snapshots = prepare_restored_snapshots(&document, &asset_ids)?;
-        fs::create_dir_all(&self.projects_dir)
-            .map_err(|error| AppError::filesystem(error.to_string()))?;
-        create_restore_staging(&staging_root, &new_project_id)
-            .map_err(|error| AppError::filesystem(error.to_string()))?;
-        let copy_result = copy_assets(
-            &mut archive,
-            &staging_root,
-            &final_root,
-            &document.assets,
-            &asset_ids,
-        );
-        let restored_assets = match copy_result {
-            Ok(assets) => assets,
-            Err(error) => {
+        let projects_dir = self.projects_dir.clone();
+        let publish_root = final_root.clone();
+        let capacity = Arc::clone(&self.disk_capacity);
+        let input = Arc::clone(&inspection);
+        let (document, asset_ids, restored_assets) = backup_disk_work(move || {
+            let mut archive = ZipArchive::new(
+                File::open(&input.archive_path)
+                    .map_err(|error| AppError::filesystem(error.to_string()))?,
+            )
+            .map_err(|error| AppError::backup_invalid(format!("备份压缩包无法读取：{error}")))?;
+
+            fs::create_dir_all(&projects_dir)
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            validate_archive_entries(&mut archive, MAX_ENTRY_BYTES, MAX_ZIP_BYTES)?;
+            let restore_bytes = restore_media_bytes(&mut archive, &document.assets)?;
+            require_backup_capacity(
+                capacity.as_ref(),
+                &projects_dir,
+                restore_bytes,
+                "项目恢复目录",
+            )?;
+            create_restore_staging(&staging_root, &new_project_id)
+                .map_err(|error| AppError::filesystem(error.to_string()))?;
+            let copy_result = copy_assets(
+                &mut archive,
+                &staging_root,
+                &publish_root,
+                &document.assets,
+                &asset_ids,
+            );
+            let restored_assets = match copy_result {
+                Ok(assets) => assets,
+                Err(error) => {
+                    let _ = discard_restore_staging(&staging_root);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = fs::rename(&staging_root, &publish_root) {
                 let _ = discard_restore_staging(&staging_root);
-                return Err(error);
+                return Err(AppError::filesystem(format!(
+                    "恢复项目目录发布失败：{error}"
+                )));
             }
-        };
-        if let Err(error) = fs::rename(&staging_root, &final_root) {
-            let _ = discard_restore_staging(&staging_root);
-            return Err(AppError::filesystem(format!(
-                "恢复项目目录发布失败：{error}"
-            )));
-        }
+
+            Ok((document, asset_ids, restored_assets))
+        })
+        .await?;
 
         let restored_project = project.clone();
         let restored_asset_count = document.assets.len();
@@ -1110,12 +1287,13 @@ impl ProjectBackupService {
         let _ = fs::remove_file(&inspection.archive_path);
         let missing_models = restore_meta.unresolved_model_version_ids.clone();
         let missing_tools = restore_meta.unresolved_tool_instance_ids.clone();
-        let warnings = build_restore_warnings(
+        let mut warnings = build_restore_warnings(
             manifest.version,
             expected_generation_tool_usages,
             expected_generation_asset_versions,
             &restore_meta,
         );
+        warnings.extend(story_warnings);
         Ok(RestoredProjectView {
             id: restored_project.id,
             name: restored_project.name,
@@ -2104,6 +2282,8 @@ pub(crate) struct BackupTask {
     pub(crate) submission_attempt: Option<i64>,
     #[serde(default)]
     pub(crate) parent_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hidden_at: Option<String>,
     pub(crate) workflow_id: String,
     pub(crate) workflow_version_id: String,
     pub(crate) recipe_id: String,
@@ -2232,6 +2412,8 @@ pub(crate) struct BackupBatch {
     pub(crate) status: String,
     pub(crate) continue_on_failure: i64,
     pub(crate) archived_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) history_hidden_at: Option<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
@@ -2633,10 +2815,20 @@ fn hash_bytes(bytes: &[u8]) -> String {
 
 const STREAM_CHUNK_BYTES: usize = 1024 * 1024;
 
+#[cfg(test)]
 fn write_zip_to_path(
     document: &BackupDocument,
     files: &[BackupFileSource],
     destination: &Path,
+) -> Result<(), AppError> {
+    write_zip_to_path_with_capacity(document, files, destination, &|_| None)
+}
+
+fn write_zip_to_path_with_capacity(
+    document: &BackupDocument,
+    files: &[BackupFileSource],
+    destination: &Path,
+    capacity: &DiskCapacityProbe,
 ) -> Result<(), AppError> {
     if files.len().saturating_add(PACKAGE_JSON_ENTRIES) > MAX_ENTRIES {
         return Err(AppError::backup_invalid("备份文件数量超过限制"));
@@ -2666,7 +2858,18 @@ fn write_zip_to_path(
         logical_snapshot_checksum: Some(logical_snapshot_checksum),
         media_inventory,
     };
-    let file = File::create(destination)
+    // Conservative preflight. Compression may reduce these bytes; actual
+    // writes still handle capacity changing after the check.
+    let estimate = files
+        .iter()
+        .fold(project_json_bytes.len() as u64, |total, file| {
+            total.saturating_add(file.expected_size)
+        });
+    require_backup_capacity(capacity, destination, estimate, "项目导出目录")?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
         .map_err(|error| AppError::filesystem(format!("备份临时文件创建失败：{error}")))?;
     let mut writer = ZipWriter::new(BufWriter::with_capacity(STREAM_CHUNK_BYTES, file));
     let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -2932,7 +3135,9 @@ fn validate_archive_entries<R: io::Read + io::Seek>(
             return Err(AppError::backup_invalid("备份条目超过单文件大小限制"));
         }
         total_uncompressed = total_uncompressed.saturating_add(entry.size());
-        names.insert(name);
+        if !names.insert(name) {
+            return Err(AppError::backup_invalid("备份包含重复路径"));
+        }
     }
     if total_uncompressed > total_limit {
         return Err(AppError::backup_invalid("备份解压后超过大小限制"));
@@ -3023,6 +3228,8 @@ fn validate_manifest_integrity(
             return Err(AppError::backup_invalid("备份清单计数与逻辑快照不一致"));
         }
     }
+    let mut copier = BoundedMediaCopy::new();
+    let mut seen_media = HashSet::new();
     for media in &manifest.media_inventory {
         if !safe_zip_path(&media.path) || !entry_names.contains(&media.path) {
             return Err(AppError::backup_invalid(format!(
@@ -3030,7 +3237,10 @@ fn validate_manifest_integrity(
                 media.path
             )));
         }
-        let (size, sha256) = hash_zip_entry(archive, &media.path)?;
+        if !seen_media.insert(&media.path) {
+            return Err(AppError::backup_invalid("备份媒体清单包含重复条目"));
+        }
+        let (size, sha256) = copier.hash_entry(archive, &media.path)?;
         if size != media.size || !sha256.eq_ignore_ascii_case(&media.sha256) {
             return Err(AppError::backup_asset_hash_mismatch(format!(
                 "备份媒体校验值不匹配：{}",
@@ -3038,6 +3248,7 @@ fn validate_manifest_integrity(
             )));
         }
     }
+    copier.record_stats("inspect");
     // provenance.json is optional for historical v18 / early v19 packages.
     if entry_names.contains("provenance.json") {
         let provenance: BackupProvenanceDocument = read_zip_json(archive, "provenance.json")?;
@@ -3051,39 +3262,6 @@ fn validate_manifest_integrity(
         }
     }
     Ok(())
-}
-
-fn hash_zip_entry(archive: &mut ZipArchive<File>, path: &str) -> Result<(u64, String), AppError> {
-    let mut entry = archive
-        .by_name(path)
-        .map_err(|_| AppError::backup_invalid(format!("备份缺少 {path}")))?;
-    if entry.size() > MAX_ENTRY_BYTES {
-        return Err(AppError::backup_invalid("备份条目超过单文件大小限制"));
-    }
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; STREAM_CHUNK_BYTES];
-    let mut total = 0_u64;
-    loop {
-        let read = entry
-            .read(&mut buffer)
-            .map_err(|error| AppError::backup_invalid(format!("备份媒体读取失败：{error}")))?;
-        if read == 0 {
-            break;
-        }
-        total = total
-            .checked_add(read as u64)
-            .ok_or_else(|| AppError::backup_invalid("备份媒体大小溢出"))?;
-        if total > MAX_ENTRY_BYTES {
-            return Err(AppError::backup_invalid("备份条目超过单文件大小限制"));
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    Ok((total, sha256))
 }
 
 fn read_zip_bytes_entry<R: Read + io::Seek>(
@@ -3106,14 +3284,15 @@ fn read_zip_bytes_entry_bounded<R: Read + io::Seek>(
             "备份 JSON 条目超过大小限制：{path}"
         )));
     }
+    let declared_size = entry.size();
     let mut bytes = Vec::new();
     entry
-        .take(limit.saturating_add(1))
+        .take(declared_size.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| AppError::backup_invalid(format!("备份 JSON 读取失败：{error}")))?;
-    if bytes.len() as u64 > limit {
+    if bytes.len() as u64 != declared_size {
         return Err(AppError::backup_invalid(format!(
-            "备份 JSON 条目超过大小限制：{path}"
+            "备份 JSON 条目解压大小与声明不符：{path}"
         )));
     }
     Ok(bytes)
@@ -5214,6 +5393,25 @@ fn restored_name(name: &str) -> String {
     result
 }
 
+fn restore_media_bytes(
+    archive: &mut ZipArchive<File>,
+    assets: &[BackupAsset],
+) -> Result<u64, AppError> {
+    let mut total = 0_u64;
+    for name in assets.iter().flat_map(|asset| {
+        std::iter::once(asset.content_path.as_str()).chain(asset.thumbnail_path.as_deref())
+    }) {
+        let entry = archive
+            .by_name(name)
+            .map_err(|_| AppError::backup_invalid("备份资产条目不存在"))?;
+        total = total
+            .checked_add(entry.size())
+            .filter(|total| *total <= MAX_ZIP_BYTES)
+            .ok_or_else(|| AppError::backup_invalid("恢复计划超过解压总大小限制"))?;
+    }
+    Ok(total)
+}
+
 fn copy_assets(
     archive: &mut ZipArchive<File>,
     staging_root: &Path,
@@ -5223,6 +5421,7 @@ fn copy_assets(
 ) -> Result<Vec<RestoredAsset>, AppError> {
     fs::create_dir_all(staging_root).map_err(|error| AppError::filesystem(error.to_string()))?;
     let mut restored = Vec::new();
+    let mut copier = BoundedMediaCopy::new();
     for asset in assets {
         if !safe_component(&asset.category) || !safe_component(&asset.asset_type) {
             return Err(AppError::backup_invalid("备份资产分类不安全"));
@@ -5236,7 +5435,7 @@ fn copy_assets(
             .join(&asset.asset_type)
             .join(format!("{new_id}.{extension}"));
         let storage_path = final_root.join(&relative);
-        write_zip_entry(
+        copier.write_entry(
             archive,
             &asset.content_path,
             staging_root.join(&relative),
@@ -5249,7 +5448,7 @@ fn copy_assets(
                 .join("thumbnails")
                 .join(&asset.asset_type)
                 .join(format!("{new_id}.{thumb_ext}"));
-            write_zip_entry(archive, zip_path, staging_root.join(&relative), "", -1)?;
+            copier.write_entry(archive, zip_path, staging_root.join(&relative), "", -1)?;
             Some(final_root.join(relative).to_string_lossy().to_string())
         } else {
             None
@@ -5261,40 +5460,8 @@ fn copy_assets(
             thumbnail_path,
         });
     }
+    copier.record_stats("restore");
     Ok(restored)
-}
-
-fn write_zip_entry(
-    archive: &mut ZipArchive<File>,
-    zip_path: &str,
-    destination: PathBuf,
-    expected_hash: &str,
-    expected_size: i64,
-) -> Result<(), AppError> {
-    let mut entry = archive
-        .by_name(zip_path)
-        .map_err(|_| AppError::backup_invalid("备份资产条目不存在"))?;
-    let mut bytes = Vec::new();
-    entry
-        .read_to_end(&mut bytes)
-        .map_err(|error| AppError::filesystem(error.to_string()))?;
-    if expected_size >= 0 && bytes.len() as i64 != expected_size {
-        return Err(AppError::backup_asset_hash_mismatch("备份资产大小不匹配"));
-    }
-    if !expected_hash.is_empty() && !hash_bytes(&bytes).eq_ignore_ascii_case(expected_hash) {
-        return Err(AppError::backup_asset_hash_mismatch("备份资产校验值不匹配"));
-    }
-    let parent = destination
-        .parent()
-        .ok_or_else(|| AppError::filesystem("恢复资产目录不可用"))?;
-    fs::create_dir_all(parent).map_err(|error| AppError::filesystem(error.to_string()))?;
-    let mut file =
-        File::create(&destination).map_err(|error| AppError::filesystem(error.to_string()))?;
-    file.write_all(&bytes)
-        .map_err(|error| AppError::filesystem(error.to_string()))?;
-    file.sync_all()
-        .map_err(|error| AppError::filesystem(error.to_string()))?;
-    Ok(())
 }
 
 fn prepare_restored_snapshots(
@@ -7962,6 +8129,7 @@ mod tests {
                 submission_idempotency_key: None,
                 submission_attempt: None,
                 parent_task_id: None,
+                hidden_at: None,
                 workflow_id: "workflow-1".to_owned(),
                 workflow_version_id: "workflow-version-1".to_owned(),
                 recipe_id: "recipe-1".to_owned(),
@@ -8697,6 +8865,12 @@ mod tests {
                 "Live dispatcher requests must never resume implicitly on restore.",
             ),
             (
+                "folder_batch_import_operations",
+                "Local interruption journal refers to original project identifiers. Portable restore must not carry unfinished import intent or review locks into the new project.",
+            ),
+            ("folder_import_owned_resources", "Local rollback ownership; never travels with portable backups."),
+            ("folder_import_write_scope", "Uncommitted SQLite write author marker, not project data."),
+            (
                 "project_templates",
                 "Global reusable templates, no project ownership.",
             ),
@@ -9093,6 +9267,58 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(usage.as_deref(), Some("opening"));
+    }
+
+    #[tokio::test]
+    async fn backup_refuses_to_omit_role_images_from_active_collection() {
+        let directory = tempdir().unwrap();
+        let (pool, service, project_id, archive) =
+            seed_current_v20_legacy_shot_fixture(&directory).await;
+        sqlx::query("INSERT INTO story_entities (id, project_id, kind, name, description, cover_asset_id, created_at, updated_at)
+                     VALUES ('ent_restore_fixture', ?, 'character', '图片测试角色', '', 'ast_current_v20', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+            .bind(&project_id).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO story_entity_images (entity_id, asset_id, ordinal, created_at)
+                     VALUES ('ent_restore_fixture', 'ast_current_v20', 0, '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE assets SET source_task_id='tsk_current_v20' WHERE id='ast_current_v20'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE tasks SET status='COLLECTING' WHERE id='tsk_current_v20'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = service
+            .export(&project_id, archive.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("图片测试角色") && error.message.contains("封面及1张参考图"),
+            "{error:?}"
+        );
+        assert!(!archive.is_file());
+        sqlx::query("UPDATE tasks SET status='SUCCEEDED' WHERE id='tsk_current_v20'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        service.export(&project_id, archive.clone()).await.unwrap();
+        let preview = service.inspect(archive).await.unwrap();
+        let restored = service.restore(&preview.inspection_id).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM story_entity_images i JOIN story_entities e ON e.id=i.entity_id
+             WHERE e.project_id=? AND e.cover_asset_id=i.asset_id",
+        )
+        .bind(restored.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
@@ -10203,7 +10429,113 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w04_cross_install_restore_remaps_version_ids() {
+    async fn archive_round_trip_keeps_distinct_same_version_recipes_and_collision_aliases() {
+        let source = tempdir().unwrap();
+        let (pool, service, project, archive) = seed_current_v20_legacy_shot_fixture(&source).await;
+        sqlx::raw_sql(
+            "UPDATE recipes SET version='restored' WHERE id='recipe-1';
+             INSERT INTO recipes (id, workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256, created_at)
+                SELECT 'recipe-2', workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256, created_at
+                FROM recipes WHERE id='recipe-1';
+             INSERT INTO recipes (id, workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256, created_at)
+                SELECT 'recipe-3', workflow_version_id, version, schema_version, 'schema_version: 2', 'different', created_at
+                FROM recipes WHERE id='recipe-1';
+             UPDATE project_workflow_bindings SET recipe_id='recipe-2'
+               WHERE project_id='project-current-v20' AND stage='VIDEO';
+             UPDATE shot_stage_configs SET recipe_id='recipe-2'
+               WHERE shot_id='sht_current_v20' AND stage='video';
+             INSERT INTO presets (id, project_id, workflow_version_id, recipe_id, name, values_json, created_at, updated_at)
+               VALUES ('pst_3','project-current-v20','workflow-version-1','recipe-3','Third preset','{}',
+                 '2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+             INSERT INTO workflow_runtime_artifacts
+                (id, workflow_version_id, recipe_id, package_name, source_kind, workflow_sha256, recipe_sha256, created_at)
+                VALUES ('art_b','workflow-version-1','recipe-2','pkg_b','USER','sha','sha','2026-01-01T00:00:00Z');",
+        )
+        .execute(&pool).await.unwrap();
+        service.export(&project, archive.clone()).await.unwrap();
+
+        let destination = tempdir().unwrap();
+        let dirs = AppDataDirs::initialize(destination.path().join("destination")).unwrap();
+        let target = initialize(&dirs.database).await.unwrap();
+        let restore_service = test_service(&target, dirs.projects.clone(), dirs.cache.clone());
+        let first = restore_service.inspect(archive.clone()).await.unwrap();
+        let restored = restore_service.restore(&first.inspection_id).await.unwrap();
+        let unchanged: Vec<String> = sqlx::query_scalar("SELECT id FROM recipes ORDER BY id")
+            .fetch_all(&target)
+            .await
+            .unwrap();
+        assert_eq!(unchanged, ["recipe-1", "recipe-2", "recipe-3"]);
+
+        // A different database already uses the first ID, with different content.
+        let second_dirs = AppDataDirs::initialize(destination.path().join("collision")).unwrap();
+        let other = initialize(&second_dirs.database).await.unwrap();
+        crate::infrastructure::database::repositories::test_support::seed_task_dependencies(&other)
+            .await;
+        let collision_service = test_service(
+            &other,
+            second_dirs.projects.clone(),
+            second_dirs.cache.clone(),
+        );
+        let mut first_alias = None;
+        for index in 0..2 {
+            let inspected = collision_service.inspect(archive.clone()).await.unwrap();
+            let copy = collision_service
+                .restore(&inspected.inspection_id)
+                .await
+                .unwrap();
+            let alias: String =
+                sqlx::query_scalar("SELECT recipe_id FROM tasks WHERE project_id=?")
+                    .bind(&copy.id)
+                    .fetch_one(&other)
+                    .await
+                    .unwrap();
+            assert!(alias.starts_with("rcp_restore_"), "{alias}");
+            assert_eq!(first_alias.get_or_insert_with(|| alias.clone()), &alias);
+            let saved = destination
+                .path()
+                .join(format!("reexport-{index}.aiarchive"));
+            collision_service
+                .export(&copy.id, saved.clone())
+                .await
+                .unwrap();
+            let (_, round_trip, _) = inspect_archive(&saved).unwrap();
+            assert_eq!(round_trip.tasks[0].recipe_id, alias);
+            assert_eq!(round_trip.items[0].recipe_id, alias);
+            assert_eq!(round_trip.presets[0].recipe_id, "recipe-3");
+            let video_binding = round_trip
+                .project_workflow_bindings
+                .iter()
+                .find(|row| row.stage == "VIDEO")
+                .unwrap();
+            let video_config = round_trip
+                .shot_stage_configs
+                .iter()
+                .find(|row| row.stage == "video")
+                .unwrap();
+            assert_eq!(video_binding.recipe_id, "recipe-2");
+            assert_eq!(video_config.recipe_id, "recipe-2");
+            assert_eq!(video_config.workflow_version_id, "workflow-version-1");
+            assert_eq!(
+                round_trip.workflow_registry.unwrap().runtime_artifacts[0].recipe_id,
+                "recipe-2"
+            );
+        }
+        let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recipes")
+            .fetch_one(&other)
+            .await
+            .unwrap();
+        assert_eq!(row_count, 4);
+        let empty_reexport = destination.path().join("empty-db-round-trip.aiarchive");
+        restore_service
+            .export(&restored.id, empty_reexport.clone())
+            .await
+            .unwrap();
+        let (_, result, _) = inspect_archive(&empty_reexport).unwrap();
+        assert_eq!(result.tasks[0].recipe_id, "recipe-1");
+    }
+
+    #[tokio::test]
+    async fn w04_cross_install_remaps_version_but_keeps_unproven_recipe_identity() {
         #[allow(unused_imports)]
         use super::{
             BackupProjectWorkflowBinding, BackupWorkflow, BackupWorkflowRecipe,
@@ -10307,7 +10639,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(binding.0, "wv_local");
-        assert_eq!(binding.1, "rcp_local");
+        assert_eq!(binding.1, "rcp_remote");
         let version_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM workflow_versions WHERE workflow_id = 'wfl_cross' AND version = '1.0.0'",
         )
@@ -10318,7 +10650,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w04_artifact_matched_by_package_name_hash() {
+    async fn w04_artifact_remaps_recipe_only_with_exact_canonical_package_evidence() {
         #[allow(unused_imports)]
         use super::{
             BackupProjectWorkflowBinding, BackupWorkflow, BackupWorkflowRecipe,
@@ -10825,6 +11157,7 @@ mod tests {
             submission_idempotency_key: None,
             submission_attempt: None,
             parent_task_id: None,
+            hidden_at: None,
             workflow_id: "workflow-1".to_owned(),
             workflow_version_id: "workflow-version-1".to_owned(),
             recipe_id: "recipe-1".to_owned(),
@@ -11175,6 +11508,7 @@ mod tests {
             submission_idempotency_key: None,
             submission_attempt: None,
             parent_task_id: None,
+            hidden_at: None,
             workflow_id: "workflow-1".to_owned(),
             workflow_version_id: "workflow-version-1".to_owned(),
             recipe_id: "recipe-1".to_owned(),
@@ -11424,6 +11758,7 @@ mod tests {
             Some("prm_multimedia"),
             timestamp,
         )];
+        document.tasks[0].hidden_at = Some(timestamp.to_owned());
         document.prompt_entries = vec![BackupPromptEntry {
             id: "prm_multimedia".to_owned(),
             project_id: old_project.to_owned(),
@@ -11625,6 +11960,25 @@ mod tests {
         assert!(restored.missing_tools.is_empty());
         assert!(restored.missing_models.is_empty());
         assert!(restored.missing_files.is_empty());
+        use crate::application::ports::{ProjectBackupRepository, TaskRepository};
+        use crate::infrastructure::database::repositories::{
+            SqliteProjectBackupRepository, SqliteTaskRepository,
+        };
+        let task_repo = SqliteTaskRepository::new(pool.clone());
+        assert!(task_repo
+            .list_recent(&restored.id, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let archived_again = SqliteProjectBackupRepository::new(pool.clone())
+            .load_export_snapshot(&restored.id)
+            .await
+            .unwrap();
+        assert_eq!(archived_again.document.tasks.len(), 1);
+        assert_eq!(
+            archived_again.document.tasks[0].hidden_at.as_deref(),
+            Some(timestamp)
+        );
 
         let restored_asset_ids: Vec<String> =
             sqlx::query_scalar("SELECT id FROM assets WHERE project_id = ? ORDER BY id")

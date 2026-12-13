@@ -3,8 +3,8 @@ use crate::{
     application::workflow_lifecycle_coordinator::WorkflowLifecycleCoordinatorError,
     application::workflow_lifecycle_service::{
         WorkflowDeletionInspection, WorkflowDeletionResult, WorkflowExportView,
-        WorkflowLifecycleError, WorkflowProductionWorkspaceResponse, WorkflowRestoreResult,
-        WorkflowRestoreView, WorkflowVersionDiffView,
+        WorkflowLifecycleError, WorkflowPackageInstallView, WorkflowProductionWorkspaceResponse,
+        WorkflowRestoreResult, WorkflowRestoreView, WorkflowVersionDiffView,
     },
     error::AppError,
 };
@@ -164,6 +164,120 @@ pub async fn workflow_compare_versions(
         .compare_versions(&version_a_id, &version_b_id)
         .await
         .map_err(map_error)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn workflow_export_recipe_package(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    workflow_version_id: String,
+    recipe_id: String,
+) -> Result<Option<WorkflowExportView>, AppError> {
+    let export = state
+        .workflow
+        .lifecycle
+        .export_recipe_package(&workflow_version_id, &recipe_id)
+        .await
+        .map_err(map_error)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app_handle
+        .dialog()
+        .file()
+        .add_filter("AI Studio Workflow Package", &["zip"])
+        .set_file_name(&export.file_name)
+        .save_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(file) = rx
+        .await
+        .map_err(|_| AppError::filesystem("工作流包保存对话框已关闭。"))?
+    else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|_| AppError::filesystem("工作流包保存位置不可用。"))?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return Err(AppError::filesystem(
+            "请使用 .aistudio-workflow.zip 文件名保存。",
+        ));
+    }
+    state
+        .workflow
+        .files
+        .write_archive(&path, &export.bytes)
+        .await?;
+    Ok(Some(export))
+}
+
+async fn cache_install(state: &AppState, receipt: &WorkflowPackageInstallView) {
+    // Registration has committed. A cache miss cannot turn it into a failed
+    // installation or cause the UI to retry the write.
+    if state
+        .workflow
+        .workspace_query
+        .cache_capability_for_recipe(
+            &receipt.workflow_version_id,
+            &receipt.recipe_id,
+            receipt.checked.clone(),
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!("workflow install: exact capability cache refresh deferred");
+    }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn workflow_install_package(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<WorkflowPackageInstallView>, AppError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app_handle
+        .dialog()
+        .file()
+        .add_filter("AI Studio Workflow Package", &["zip"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let Some(file) = rx
+        .await
+        .map_err(|_| AppError::filesystem("工作流包选择对话框已关闭。"))?
+    else {
+        return Ok(None);
+    };
+    let path = file
+        .into_path()
+        .map_err(|_| AppError::filesystem("工作流包文件不可用。"))?;
+    let package = state.workflow.files.read_archive(&path).await?;
+    let result = state
+        .workflow
+        .lifecycle
+        .install_package(package)
+        .await
+        .map_err(map_error)?;
+    cache_install(&state, &result).await;
+    Ok(Some(result))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn workflow_recheck_installed_package(
+    state: State<'_, AppState>,
+    workflow_version_id: String,
+    recipe_id: String,
+) -> Result<WorkflowPackageInstallView, AppError> {
+    let result = state
+        .workflow
+        .lifecycle
+        .recheck_installed_package(&workflow_version_id, &recipe_id)
+        .await
+        .map_err(map_error)?;
+    cache_install(&state, &result).await;
+    Ok(result)
 }
 
 #[tauri::command(rename_all = "camelCase")]

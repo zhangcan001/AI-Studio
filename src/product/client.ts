@@ -1,5 +1,5 @@
 import { productRequest, productMediaUrl, folderImportTransport, shotOrderTransport } from "./transport";
-import type { CreationSubmission, CreationShotUpdate, GeneratorBindingSetRequest, RunRef, RunRetryRequest, RunListFilter } from "./types";
+import type { CreationSubmission, CreationShotUpdate, GeneratorBindingSetRequest, RunRef, RunRetryRequest } from "./types";
 
 export const productClient = {
   folderImport: folderImportTransport,
@@ -49,6 +49,7 @@ export const productClient = {
     mediaUrl: productMediaUrl,
   },
   project: {
+    integrityPage: (projectId: string, kind?: string, cursor?: string | null) => productRequest("product_project_integrity_page", { request: { projectId, kind, cursor } }),
     getOverview: (projectId: string) => productRequest("product_project_overview", { projectId }),
     generatorBindingSet: (projectId: string, request: GeneratorBindingSetRequest) => productRequest("product_generator_binding_set", { projectId, request }),
   },
@@ -66,6 +67,10 @@ export const productClient = {
     generate: (request: CreationSubmission) => productRequest("product_creation_generate", { request }),
     get: (projectId: string, shotId: string | null, stage: "image" | "video") => productRequest("product_creation_get", { projectId, shotId, stage }),
     workbench: (projectId: string, stage: "image" | "video", limit: number, offset?: number) => productRequest("product_creation_workbench_get", { projectId, stage, limit, ...(offset ? {offset} : {}) }),
+    boardCommit: (request: import("./types").BoardCommitRequest) => productRequest("product_creation_board_commit", { request }),
+    boardReceipt: (projectId: string, operationId: string) => productRequest("product_creation_board_receipt", { projectId, operationId }),
+    boardCloseUncommitted: (projectId: string, operationId: string) => productRequest("product_creation_board_close_uncommitted", { projectId, operationId }),
+    boardReceipts: (projectId: string, cursor: string | null = null) => productRequest("product_creation_board_receipts", { projectId, cursor }),
     createShot: (projectId: string) => productRequest("product_creation_shot_create", { projectId }),
     cloneShot: (projectId: string, sourceShotId: string) => productRequest("product_creation_shot_create", { projectId, sourceShotId }),
     saveShotRow: (projectId: string, request: import("./types").CreationShotRowSave) => productRequest("product_creation_shot_row_save", { projectId, request }),
@@ -79,7 +84,9 @@ export const productClient = {
     resultReviewReset: (projectId: string, runRef: RunRef, assetId: string, expectedRevision: number) => productRequest("product_run_result_review_reset", { projectId, runRef, assetId, expectedRevision }),
     resultsGet: (projectId: string, runRef: RunRef) => productRequest("product_run_results_get", { projectId, runRef }),
     resultReview: (projectId: string, request: import("./types").RunResultReviewRequest) => productRequest("product_run_result_review", { projectId, request }),
-    list: (projectId: string, filter: RunListFilter = "all", cursor: string | null = null) => productRequest("product_run_list", { projectId, filter, cursor }),
+    page: (request: import("./types").RunPageRequest) => productRequest("product_run_page", { request }),
+    shotStates: (projectId: string, shotIds: string[]) => productRequest("product_run_shot_states", { request: { projectId, shotIds } }),
+    activitySummary: (projectId: string) => productRequest("product_run_activity_summary", { projectId }),
     start: (projectId: string, runRef: RunRef) => productRequest("product_run_start", { projectId, runRef }),
     pause: (projectId: string, runRef: RunRef) => productRequest("product_run_pause", { projectId, runRef }),
     cancel: (projectId: string, runRef: RunRef) => productRequest("product_run_cancel", { projectId, runRef }),

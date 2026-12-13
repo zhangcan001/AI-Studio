@@ -14,7 +14,47 @@ export function storyboardDraftKeys(state: Pick<StudioState,"storyboardPrompts"|
     try { const scope:unknown=JSON.parse(key);return Array.isArray(scope)&&scope.length===3&&scope[0]===projectId&&(shotId===undefined||scope[1]===shotId); } catch {return false;}
   });
 }
+export type CreationDraftScope = readonly [projectId: string, shotId: string | null, stage: "image" | "video"];
+export const creationDraftKey = (scope: CreationDraftScope) => JSON.stringify(scope);
+export interface CreationDraftRecord {
+  selection: string;
+  values: GenerationValues;
+  dirty: boolean;
+  editRevision: number;
+  savedRevision: number;
+  inputRevision?: string | null;
+  formalVersion?: string;
+  provenance?: import("../product/types").CreationPromptProvenance;
+}
+type CreationReceipt = { runRef: import("../product/types").RunRef; accepted: import("../product/types").CreationAccepted };
+function belongsToProject(key: string, projectId: string) {
+  try {
+    const scope = JSON.parse(key) as unknown;
+    return Array.isArray(scope) && scope.length === 3 && scope[0] === projectId;
+  } catch { return false; }
+}
+
 interface StudioState {
+  // Active values are a compatibility view of the current draft. An inactive
+  // record is moved here rather than copied to a second active store.
+  activeCreationKey?: string;
+  creationVisit: number;
+  creationRevision: number;
+  creationSavedRevision: number;
+  creationDrafts: Record<string, CreationDraftRecord>;
+  creationReceipts: Record<string, CreationReceipt>;
+  creationAttempts: Record<string, Record<string, string>>;
+  activateCreation: (key: string) => number;
+  parkCreation: (key: string, visit: number, selection: string, inputRevision: string | null, formalVersion?: string) => void;
+  saveCreationRevision: (key: string, visit: number, revision: number) => boolean;
+  rememberCreationReceipt: (key: string, receipt: CreationReceipt) => void;
+  creationAttempt: (key: string, fingerprint: string) => string;
+  clearCreationAttempts: (key: string, fingerprint?: string) => void;
+  discardCreationProject: (projectId: string) => void;
+
+  // Board sessions survive navigation; only their dirty project IDs belong in the exit guard.
+  boardDraftProjects: ReadonlySet<string>;
+  setBoardDraftDirty: (projectId: string, dirty: boolean) => void;
   storyboardFields: Record<string, StoryboardFieldDraft>;
   setStoryboardField: <K extends keyof StoryboardFieldDraft>(key: string, field: K, value: StoryboardFieldDraft[K]) => void;
   reviewComments: Record<string,string>;
@@ -51,14 +91,91 @@ interface StudioState {
   removeValue: (key: string) => void;
   setValidationErrors: (errors: Record<string, string>) => void;
   clearValidationErrors: () => void;
-  resetDraft: () => void;
+  resetDraft: (discardProjectId?: string) => void;
 }
 
-export function studioHasUnsavedDraft(state: Pick<StudioState, "draftDirty" | "storyboardPrompts" | "storyboardFields">): boolean {
-  return state.draftDirty || Object.keys(state.storyboardPrompts).length > 0 || Object.keys(state.storyboardFields).length > 0;
+export function studioHasUnsavedDraft(state: Pick<StudioState, "draftDirty" | "storyboardPrompts" | "storyboardFields"> & Partial<Pick<StudioState,"creationDrafts" | "boardDraftProjects">>): boolean {
+  return Boolean(state.boardDraftProjects?.size) || state.draftDirty || Object.values(state.creationDrafts ?? {}).some(draft => draft.dirty) || Object.keys(state.storyboardPrompts).length > 0 || Object.keys(state.storyboardFields).length > 0;
 }
 
-export const useStudioStore = create<StudioState>((set) => ({
+export function creationProjectHasUnsavedDraft(state: StudioState, projectId: string): boolean {
+  return Boolean(state.activeCreationKey && belongsToProject(state.activeCreationKey, projectId) && state.draftDirty)
+    || Object.entries(state.creationDrafts).some(([key, draft]) => draft.dirty && belongsToProject(key, projectId));
+}
+
+export const useStudioStore = create<StudioState>((set, get) => ({
+  creationVisit: 0,
+  creationRevision: 0,
+  creationSavedRevision: 0,
+  creationDrafts: {},
+  creationReceipts: {},
+  creationAttempts: {},
+  activateCreation: key => {
+    const visit = get().creationVisit + 1;
+    set({ activeCreationKey: key, creationVisit: visit });
+    return visit;
+  },
+  parkCreation: (key, visit, selection, inputRevision, formalVersion) => set(state => {
+    if (state.activeCreationKey !== key || state.creationVisit !== visit) return state;
+    const creationDrafts = { ...state.creationDrafts };
+    // A clean form is a view of the current shot, not a second authority.
+    // Attempts and receipts have independent lifetimes, even on a clean exit.
+    if (!state.draftDirty) delete creationDrafts[key];
+    else creationDrafts[key] = {
+      selection, values: state.values, dirty: true, provenance: state.creationPromptProvenance,
+      editRevision: state.creationRevision, savedRevision: state.creationSavedRevision, inputRevision, formalVersion,
+    };
+    return { activeCreationKey: undefined, creationDrafts };
+  }),
+  saveCreationRevision: (key, visit, revision) => {
+    const state = get();
+    if (state.activeCreationKey !== key || state.creationVisit !== visit || state.creationRevision !== revision) return false;
+    const creationDrafts = { ...state.creationDrafts };
+    delete creationDrafts[key];
+    set({ creationDrafts, creationSavedRevision: revision, draftDirty: false });
+    return true;
+  },
+  rememberCreationReceipt: (key, receipt) => set(state => ({
+    creationReceipts: { ...state.creationReceipts, [key]: receipt },
+  })),
+  creationAttempt: (key, fingerprint) => {
+    const state = get();
+    const attempts = state.creationAttempts[key] ?? {};
+    const existing = attempts[fingerprint];
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    set({creationAttempts: {...state.creationAttempts,[key]:{...attempts,[fingerprint]:created}}});
+    return created;
+  },
+  clearCreationAttempts: (key, fingerprint) => set(state => {
+    const creationAttempts = { ...state.creationAttempts };
+    if (fingerprint === undefined) delete creationAttempts[key];
+    else if (creationAttempts[key]) {
+      const bucket = {...creationAttempts[key]};
+      delete bucket[fingerprint];
+      if (Object.keys(bucket).length) creationAttempts[key]=bucket;
+      else delete creationAttempts[key];
+    }
+    return { creationAttempts };
+  }),
+  discardCreationProject: projectId => set(state => {
+    const remaining = Object.fromEntries(Object.entries(state.creationDrafts).filter(([key]) => !belongsToProject(key, projectId)));
+    if (!state.activeCreationKey || !belongsToProject(state.activeCreationKey, projectId)) return { creationDrafts: remaining };
+    return {
+      creationDrafts: remaining, activeCreationKey: undefined, creationVisit: state.creationVisit + 1,
+      creationRevision: state.creationRevision + 1, creationSavedRevision: state.creationRevision + 1,
+      values: {}, draftDirty: false, creationPromptProvenance: undefined,
+    };
+  }),
+
+  boardDraftProjects: new Set<string>(),
+  setBoardDraftDirty: (projectId, dirty) => set(state => {
+    if (state.boardDraftProjects.has(projectId) === dirty) return state;
+    const boardDraftProjects = new Set(state.boardDraftProjects);
+    if (dirty) boardDraftProjects.add(projectId);
+    else boardDraftProjects.delete(projectId);
+    return { boardDraftProjects };
+  }),
   storyboardFields: {},
   setStoryboardField: (key,field,value)=>set(state=>{
     const storyboardFields={...state.storyboardFields}, next={...storyboardFields[key]};
@@ -74,7 +191,7 @@ export const useStudioStore = create<StudioState>((set) => ({
     if (prompt === undefined) delete storyboardPrompts[key]; else storyboardPrompts[key] = prompt;
     return { storyboardPrompts };
   }),
-  applyCreationPrompt: ({promptId, promptVersionId, text}) => set(state => ({values: {...state.values, prompt: {type: "string", value: text}}, draftDirty: true, creationPromptProvenance: {promptId, promptVersionId}})),
+  applyCreationPrompt: ({promptId, promptVersionId, text}) => set(state => ({values: {...state.values, prompt: {type: "string", value: text}}, draftDirty: true, creationRevision: state.creationRevision + 1, creationPromptProvenance: {promptId, promptVersionId}})),
   setCreationLabReturn: (creationLabReturn) => set({ creationLabReturn }),
   setPendingLibraryIntent: (pendingLibraryIntent) => set({ pendingLibraryIntent }),
   setPendingRunIntent: (pendingRunIntent) => set({ pendingRunIntent }),
@@ -100,17 +217,26 @@ export const useStudioStore = create<StudioState>((set) => ({
   clearPendingAssetIntent: () => set({ pendingAssetIntent: undefined }),
   setReuseProvenance: (reuseProvenance) => set({ reuseProvenance }),
   setValue: (key, value) =>
-    set((state) => ({ values: { ...state.values, [key]: value }, draftDirty: true, ...(key === "prompt" ? {creationPromptProvenance: undefined} : {}) })),
+    set((state) => ({ values: { ...state.values, [key]: value }, draftDirty: true, creationRevision: state.creationRevision + 1, ...(key === "prompt" ? {creationPromptProvenance: undefined} : {}) })),
   removeValue: (key) =>
     set((state) => {
       const values = { ...state.values };
       delete values[key];
-      return { values, draftDirty: true, ...(key === "prompt" ? {creationPromptProvenance: undefined} : {}) };
+      return { values, draftDirty: true, creationRevision: state.creationRevision + 1, ...(key === "prompt" ? {creationPromptProvenance: undefined} : {}) };
     }),
   setValidationErrors: (validationErrors) => set({ validationErrors }),
   clearValidationErrors: () => set({ validationErrors: {} }),
-  resetDraft: () =>
-    set(() => ({
+  resetDraft: discardProjectId =>
+    set(state => ({
+      activeCreationKey: undefined,
+      creationVisit: state.creationVisit + 1,
+      creationRevision: state.creationRevision + 1,
+      creationSavedRevision: state.creationRevision + 1,
+      creationDrafts: discardProjectId ? Object.fromEntries(Object.entries(state.creationDrafts).filter(([key]) => !belongsToProject(key, discardProjectId))) : {},
+      // Confirmed or unresolved submissions are not an editable draft. A
+      // project switch must not make their operation IDs disappear.
+      creationReceipts: discardProjectId ? state.creationReceipts : {},
+      creationAttempts: discardProjectId ? state.creationAttempts : {},
       selectedWorkflow: undefined,
       selectedModelVersionId: undefined,
       selectedPromptVersionId: undefined,

@@ -591,18 +591,20 @@ impl ShotService {
                 ));
             }
         }
-        match stage {
-            ShotStage::Image => {
-                self.repository
-                    .select_image(project_id, shot_id, asset_id)
-                    .await?
-            }
-            ShotStage::Video => {
-                self.repository
-                    .select_video(project_id, shot_id, asset_id)
-                    .await?
-            }
-        }
+        self.repository
+            .select_result_checked(project_id, shot_id, stage, asset_id, from_linked_task)
+            .await
+            .map_err(|error| match &error {
+                RepositoryError::Integrity { message } if message == "RESULT_REJECTED" => {
+                    ShotServiceError::ResultRejected
+                }
+                RepositoryError::Integrity { message } if message == "RESULT_SOURCE_CHANGED" => {
+                    ShotServiceError::InvalidInput(
+                        "候选素材的镜头来源已变更，请刷新后再选用".into(),
+                    )
+                }
+                _ => error.into(),
+            })?;
         self.get(project_id, shot_id).await
     }
 
@@ -1521,6 +1523,7 @@ fn validate_project(project_id: &str) -> Result<(), ShotServiceError> {
 
 #[derive(Debug)]
 pub enum ShotServiceError {
+    ResultRejected,
     InvalidInput(String),
     NotFound(String),
     Repository(RepositoryError),
@@ -1530,6 +1533,7 @@ pub enum ShotServiceError {
 impl fmt::Display for ShotServiceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ResultRejected => write!(formatter, "RESULT_REJECTED: 此结果已退回，不能选用"),
             Self::InvalidInput(message) => write!(formatter, "INVALID_INPUT: {message}"),
             Self::NotFound(id) => write!(formatter, "SHOT_NOT_FOUND: {id}"),
             Self::Repository(error) => write!(formatter, "{error}"),

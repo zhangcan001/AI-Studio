@@ -2,13 +2,13 @@ import { expect, it } from 'vitest';
 import { classifyIpcRequest, createIpcObserver } from '../../scripts/testing/native-ipc-observer.mjs';
 
 it('phase11_ipc distinguishes preflight probes malformed payloads and real retry attempts', () => {
-  const event = (method: string, body: string | undefined, requestId: string, command = 'product_run_list') => ({ method: 'Network.requestWillBeSent', params: { requestId, request: { url: `http://ipc.localhost/${command}`, method, postData: body } } });
+  const event = (method: string, body: string | undefined, requestId: string, command = 'product_run_page') => ({ method: 'Network.requestWillBeSent', params: { requestId, request: { url: `http://ipc.localhost/${command}`, method, postData: body } } });
   const observer = createIpcObserver();
   expect(observer.observe(event('OPTIONS', undefined, 'pre'))).toBe('PREFLIGHT');
   expect(observer.observe(event('POST', undefined, 'probe'))).toBe('PROBE');
   expect(observer.observe(event('POST', '{broken', 'bad'))).toBe('MALFORMED');
   expect(classifyIpcRequest(event('POST', 'null', 'null')).kind).toBe('MALFORMED');
-  for (const command of ['product_creation_generate', 'task_list_recent', 'product_run_list', 'product_library_list', 'workflow_library_list']) {
+  for (const command of ['product_creation_generate', 'task_list_recent', 'product_run_page', 'product_library_list', 'workflow_library_list']) {
     const call = event('POST', JSON.stringify({ projectId: 'a' }), `${command}-1`, command);
     expect(observer.observe(call)).toBe('COMMAND');
     observer.observe(call); // Duplicate event delivery, not a new call.

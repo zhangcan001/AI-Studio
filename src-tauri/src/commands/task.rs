@@ -1,6 +1,7 @@
 use crate::{
     app_state::AppState,
     application::ports::{TaskHistoryFilter, TaskHistoryQuery, TaskHistoryTimeFilter},
+    application::production_queue_service::StartupTaskRecovery,
     application::task_cancellation_service::TaskCancellationError,
     application::task_history_service::{
         ReusableGenerationDraftView, TaskDetailView, TaskHistoryError, TaskHistoryPageView,
@@ -38,7 +39,7 @@ pub async fn task_list_recent(
     state
         .tasks
         .query
-        .list_recent(&project_id, limit.unwrap_or(10).min(50))
+        .list_recent_with_active(&project_id, limit.unwrap_or(10).min(50))
         .await
         .map_err(map_query_error)
 }
@@ -59,7 +60,7 @@ pub async fn task_cancel(
     // A task whose worker is gone (app restart, ComfyUI crash) is reconciled
     // now so it does not stay "cancelling" and keep the project's video lock.
     let task = if task.status == crate::domain::TaskStatus::CancelRequested {
-        let _ = state.tasks.recovery.reconcile_active().await;
+        let _ = state.tasks.recovery.reconcile_task(&task.id, true).await;
         match state
             .tasks
             .recovery
@@ -97,25 +98,26 @@ pub async fn task_delete_record(
 }
 
 #[tauri::command]
+pub fn task_startup_recovery_status(state: State<'_, AppState>) -> StartupTaskRecovery {
+    state.production.queue.startup_task_report()
+}
+
+#[tauri::command]
 pub async fn task_reconcile_active(state: State<'_, AppState>) -> Result<RecoveryReport, AppError> {
-    let report = state
-        .tasks
-        .recovery
-        .reconcile_active()
-        .await
-        .map_err(map_recovery_error)?;
-    if state
-        .production
-        .queue
+    if state.production.queue.startup_recovery_complete() {
+        return state
+            .tasks
+            .recovery
+            .reconcile_active()
+            .await
+            .map_err(map_recovery_error);
+    }
+    state.production.queue
         .ensure_startup_recovery(state.production.admission.clone())
         .await
-        .is_err()
-    {
-        return Err(AppError::production_queue_recovery_failed(
+        .map_err(|_| AppError::production_queue_recovery_failed(
             "生产队列启动恢复失败，排队中的生产不会自动继续。请点击「重新同步任务」，或到运行页手动启动。",
-        ));
-    }
-    Ok(report)
+        ))
 }
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]

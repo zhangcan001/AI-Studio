@@ -280,6 +280,14 @@ impl ShotBulkService {
         &self,
         request: &ShotBulkImportRequest,
     ) -> Result<ShotBulkImportResult, ShotBulkServiceError> {
+        self.commit_import_with_ids(request, None).await
+    }
+
+    pub(crate) async fn commit_import_with_ids(
+        &self,
+        request: &ShotBulkImportRequest,
+        reserved_ids: Option<&[String]>,
+    ) -> Result<ShotBulkImportResult, ShotBulkServiceError> {
         validate_project(&request.project_id)?;
         let parsed = parse_import(request.format, &request.contents)?;
         let (normalized, rows) = normalize_import(parsed);
@@ -316,6 +324,12 @@ impl ShotBulkService {
             )));
         }
 
+        if reserved_ids.is_some_and(|ids| ids.len() != normalized.len()) {
+            return Err(ShotBulkServiceError::InvalidInput(BulkIssue::new(
+                "BULK_IMPORT_ID_COUNT",
+                "预留的镜头编号与选集数量不一致",
+            )));
+        }
         let max_ordinal = existing
             .iter()
             .map(|data| data.shot.ordinal)
@@ -344,7 +358,9 @@ impl ShotBulkService {
                         "镜头序号超出范围",
                     ))
                 })?;
-            let shot_id = format!("sht_{}", Uuid::new_v4());
+            let shot_id = reserved_ids
+                .map(|ids| ids[index].clone())
+                .unwrap_or_else(|| format!("sht_{}", Uuid::new_v4()));
             let now = self.clock.now();
             shots.push(ShotRecord {
                 id: shot_id.clone(),
@@ -1389,17 +1405,25 @@ outputs:
         .await
         .expect("Krea2 recipe fixture should insert");
         for asset_id in ["ast_image", "ast_video", "ast_reference"] {
+            let (kind, category, mime) = if asset_id == "ast_video" {
+                ("video", "source_video", "video/mp4")
+            } else {
+                ("image", "source_image", "image/png")
+            };
             sqlx::query(
                 "INSERT INTO assets
                  (id, project_id, type, category, name, original_name, storage_path,
                   sha256, mime_type, width, height, file_size, metadata_json, created_at, updated_at)
-                 VALUES (?, 'prj_default', 'image', 'source_image', ?, ?, ?, 'sha', 'image/png',
+                 VALUES (?, 'prj_default', ?, ?, ?, ?, ?, 'sha', ?,
                          1, 1, 1, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
             )
             .bind(asset_id)
+            .bind(kind)
+            .bind(category)
             .bind(asset_id)
             .bind(asset_id)
-            .bind(format!("assets/{asset_id}.png"))
+            .bind(format!("assets/{asset_id}.{kind}"))
+            .bind(mime)
             .execute(&pool)
             .await
             .expect("asset fixture should insert");

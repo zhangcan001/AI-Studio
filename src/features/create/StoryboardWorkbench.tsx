@@ -25,7 +25,7 @@ const EVENT_REFRESH_MS = 500;
 
 interface Props extends CreateProps {
   renderBatch?: (props:{projectId:string;onClose:()=>void;onQueue:(id?:string)=>void;onShot:(id:string)=>void})=>ReactNode;
-  renderFolderImport?: (props:{projectId:string;initialTab?:"board"|"folder";onImported:()=>unknown;onCancel:()=>void;onOpenBatch?:()=>void;onOpenQueue:(batchId:string)=>void;onOpenShot:(shotId:string)=>unknown;onOpenLegacy:()=>void})=>ReactNode;
+  renderFolderImport?: (props:{projectId:string;initialTab?:"board"|"folder";onImported:(shotIds:readonly string[])=>unknown;onCancel:()=>void;onOpenBatch?:()=>void;onOpenQueue:(batchId:string)=>void;onOpenShot:(shotId:string)=>unknown;onOpenLegacy:()=>void})=>ReactNode;
   // Cross-feature composition belongs to the app, not the Create feature.
   renderRuns?: (route: Extract<AppRoute, { kind: "runs" }>, navigate: CreateProps["navigate"]) => ReactNode;
 }
@@ -95,7 +95,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
   const [queueActive, setQueueActive] = useState(false);
   const [statusUncertain, setStatusUncertain] = useState(false);
   const [hasRunReadErrors, setHasRunReadErrors] = useState(false);
-  const cachedWorkbench = useRef<{ scope: string; value: Awaited<ReturnType<typeof productClient.creation.workbench>>; signature: string; runs: Map<string, Awaited<ReturnType<typeof productClient.run.get>>> } | undefined>(undefined);
+  const cachedWorkbench = useRef<{ scope: string; value: Awaited<ReturnType<typeof productClient.creation.workbench>>; signature: string; rows: Map<string, import("../../product/types").ShotRunState> } | undefined>(undefined);
   const mounted = useRef(true);
   const projectId = route.projectId;
   const scope = useRef(projectId);
@@ -109,82 +109,57 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
     // the existing row/create mutation locks still prevent duplicate actions.
     if (!background) setBusy(true);
     try {
-      // Formal Queue/Run read model: a waiting item may have no Task yet, so
-      // shot.recentRun alone cannot tell us whether a refresh is still needed.
       const cache = cachedWorkbench.current?.scope === `${projectId}:${page}` ? cachedWorkbench.current : undefined;
-      const [active, workbench] = await Promise.all([
-        productClient.run.list(projectId, "active", null),
-        statusOnly && cache ? Promise.resolve(cache.value) : productClient.creation.workbench(projectId, "video", STORYBOARD_MAX_DETAIL_SHOTS, ...(page ? [page * STORYBOARD_MAX_DETAIL_SHOTS] as [number] : [])),
-      ]);
+      const workbench = statusOnly && cache ? cache.value
+        : await productClient.creation.workbench(projectId, "video", STORYBOARD_MAX_DETAIL_SHOTS, ...(page ? [page * STORYBOARD_MAX_DETAIL_SHOTS] as [number] : []));
       if (token !== epoch.current) return;
+      if (workbench.projectId !== projectId) throw { code: "PROJECT_SCOPE_VIOLATION" };
       const lastPage = Math.max(0, Math.ceil(workbench.shots.length / STORYBOARD_MAX_DETAIL_SHOTS) - 1);
-      if (page > lastPage) {
-        setPage(lastPage);
-        return;
-      }
-      const runKeys = new Map<string, NonNullable<(typeof workbench.items)[number]["shot"]["recentRun"]>>();
-      for (const item of workbench.items) {
-        const ref = item.shot.recentRun;
-        if (ref) runKeys.set(`${ref.source}:${ref.id}`, ref);
-      }
-      const activeRefs = active.items.filter(r => r.projectId === projectId && ["QUEUED", "RUNNING", "PAUSED"].includes(r.status));
-      for (const r of activeRefs) runKeys.set(`${r.ref.source}:${r.ref.id}`, r.ref);
-      const runs = new Map<string, Awaited<ReturnType<typeof productClient.run.get>>>();
-      const runErrors = new Map<string, ReturnType<typeof normalizeProductError>>();
-      await Promise.all([...runKeys.entries()].map(async ([key, ref]) => {
-        try {
-          const value = await productClient.run.get(projectId, ref);
-          if (value.projectId !== projectId) throw new Error("Run project mismatch");
-          runs.set(key, value);
-        } catch (cause) { runErrors.set(key, normalizeProductError(cause)); }
-      }));
-      // Last successful observations may explain a failed Run's owned Shot,
-      // but are never treated as fresh. Failure is marked on those Shots only.
-      const observedRuns = new Map([...runKeys.keys()].flatMap(key => {
-        const value = runs.get(key) ?? cache?.runs.get(key);
-        return value ? [[key, value] as const] : [];
-      }));
-      const activeDetails = activeRefs.map(r => ({ key:`${r.ref.source}:${r.ref.id}`, run:observedRuns.get(`${r.ref.source}:${r.ref.id}`) }));
-      // Do not guess ownership when an active no-Task Queue Run has never been
-      // read successfully. Scoped historical errors must not trip this fence.
-      const unscopedActiveError = activeDetails.some(({key,run}) => runErrors.has(key)
-        && !(workbench.overview??workbench.items).some(({shot}) => shot.recentRun && `${shot.recentRun.source}:${shot.recentRun.id}` === key)
-        && !run?.detail?.inputs.some(input => Boolean(input.shotId)));
-      // Progress alone refreshes status, not all thumbnails/candidate queries.
-      // New tasks, transitions or result identities require a fresh full projection.
-      const signature = JSON.stringify([...observedRuns].sort(([a],[b])=>a.localeCompare(b)).map(([key,r]) => [key,r.status,r.detail?.inputs,r.resultsSummary]));
+      if (page > lastPage) { setPage(lastPage); return; }
+      const ids = workbench.items.map(({ shot }) => shot.summary.id);
+      const response = ids.length ? await productClient.run.shotStates(projectId, ids)
+        : { projectId, items: [], unlocatedActiveCount: 0 };
       if (token !== epoch.current) return;
-      if (statusOnly && cache && cache.signature !== signature) pendingRefresh.current = true;
-      cachedWorkbench.current = {scope:`${projectId}:${page}`,value:workbench,signature:statusOnly && cache ? cache.signature : signature,runs:observedRuns};
-      const activeByShot = new Map<string, Awaited<ReturnType<typeof productClient.run.get>>>();
-      const errorsByShot = new Map<string,string>();
-      for (const {key,run} of activeDetails) {
-        if (!run || run.projectId !== projectId) continue;
-        for (const input of run.detail?.inputs ?? []) {
-          if (!input.shotId || input.taskId || !["PENDING", "DISPATCHING"].includes(input.executionStatus ?? "")) continue;
-          if (!activeByShot.has(input.shotId)) activeByShot.set(input.shotId, { ...run, status: run.status === "PAUSED" ? "PAUSED" : "QUEUED" });
-          if (runErrors.has(key)) errorsByShot.set(input.shotId,runErrors.get(key)!.message);
-        }
+      if (response.projectId !== projectId) throw { code: "PROJECT_SCOPE_VIOLATION" };
+      const rows = new Map(response.items.map(row => [row.shotId, row]));
+      if (rows.size !== ids.length || ids.some(id => !rows.has(id))) {
+        throw { code: "PROJECT_READ_FAILED", message: "无法确认本页分镜运行状态。" };
       }
+      const confirmed = new Map(response.items.flatMap(row => {
+        const previous = cache?.rows.get(row.shotId);
+        return row.state !== "UNKNOWN" ? [[row.shotId, row] as const] : previous ? [[row.shotId, previous] as const] : [];
+      }));
+      const signature = JSON.stringify([...confirmed.values()].map(row => [row.shotId, row.state, row.runRef, row.resultRevision, row.startBlocked]));
+      if (statusOnly && cache && cache.signature !== signature) pendingRefresh.current = true;
+      cachedWorkbench.current = {scope:projectId + ":" + page,value:workbench,signature:statusOnly && cache ? cache.signature : signature,rows:confirmed};
+      const unscopedActiveError = response.unlocatedActiveCount > 0;
+      const errors = response.items.filter(row => row.state === "UNKNOWN");
       const projectItem = ({shot,candidates,taskStatus}: NonNullable<typeof workbench.overview>[number]):StoryboardShot => {
         const video = candidates.filter(asset => asset.mediaKind === "video");
-        const key = shot.recentRun ? `${shot.recentRun.source}:${shot.recentRun.id}` : undefined;
-        const run = activeByShot.get(shot.summary.id) ?? (key ? observedRuns.get(key) ?? null : null);
-        const issue = errorsByShot.get(shot.summary.id) ?? (key ? runErrors.get(key)?.message : undefined);
-        const status = deriveStoryboardStatus(shot, video, run,taskStatus);
-        const error = issue ? `运行状态读取失败：${issue}${run ? `（上次状态：${storyboardStatusLabels[status]}）` : ""}` : undefined;
-        return { id: shot.summary.id, name: shot.summary.name, ordinal: shot.summary.ordinal, shot, candidates: video, run, status, error };
+        const row = rows.get(shot.summary.id);
+        const unknown = row?.state === "UNKNOWN";
+        const observed = unknown ? cache?.rows.get(shot.summary.id) : row;
+        const state = observed?.state ?? taskStatus ?? null;
+        const ref = observed?.runRef ?? (!row || row.state === null ? shot.recentRun : null);
+        const run = ref && state && state !== "UNKNOWN" && ["QUEUED","RUNNING","PAUSED","SUCCEEDED","FAILED","PARTIAL","CANCELLED"].includes(state)
+          ? { ref, status: state as import("../../product/types").ProductRun["status"], title: observed?.title ?? "最近运行",
+              progress: observed?.progress ?? { total: 0, succeeded: 0, failed: 0, cancelled: 0 } }
+          : ref && !unknown ? { ref, status: null, title: "运行记录",
+              progress: { total: 0, succeeded: 0, failed: 0, cancelled: 0 } } : null;
+        const status = deriveStoryboardStatus(shot, video, run, state);
+        const error = unknown ? `运行状态读取失败：关联需要核查${run ? `（上次状态：${storyboardStatusLabels[status]}）` : ""}` : undefined;
+        return { id: shot.summary.id, name: shot.summary.name, ordinal: shot.summary.ordinal, shot, candidates: video, run, status, startBlocked: observed?.startBlocked, error };
       };
       const result=workbench.items.map(projectItem);
       const globalItems=(workbench.overview??workbench.items).map(projectItem);
       if (token !== epoch.current) return;
       setOverview({projectId,items:globalItems});
-      setQueueActive(Boolean(active?.items?.length));
+      setQueueActive(response.items.some(row => ["QUEUED", "RUNNING", "PAUSED"].includes(row.state ?? "")));
       setIndex({projectId, shots: workbench.shots});
       setItems(result); setTruncated(workbench.truncated);
-      setHasRunReadErrors([...runErrors.values()].some(error => error.code !== "RUN_NOT_FOUND"));
+      setHasRunReadErrors(errors.length > 0);
       setError(unscopedActiveError ? "活动运行无法确认所属镜头，请刷新或查看队列；确认归属前暂不能重复生成。"
-        : runErrors.size ? `部分运行状态读取失败（${runErrors.size} 条），已关联镜头已标记，其余镜头可继续操作。请在运行记录中检查未能读取的运行。` : undefined);
+        : errors.length ? `部分运行状态读取失败（${errors.length} 条），已关联镜头已标记，其余镜头可继续操作。请在运行记录中检查未能读取的运行。` : undefined);
       setStatusUncertain(unscopedActiveError);
     } catch (cause) { if (token === epoch.current) { setError(normalizeProductError(cause).message); setStatusUncertain(true); } }
     finally { if (token === epoch.current) { inFlight.current = false; setBusy(false); if (pendingRefresh.current && mounted.current) { pendingRefresh.current = false; void latestLoad.current(true); } } }
@@ -206,7 +181,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
       else timer = setTimeout(flush, EVENT_REFRESH_MS);
     };
     const unsubscribe = subscribeRunInvalidation((changed, options) => {
-      if (changed !== projectId) return;
+      if (changed !== projectId || options?.kind === "progress") return;
       dirty = true; full ||= !options?.statusOnly;
       if (timer === undefined) timer = setTimeout(flush, EVENT_REFRESH_MS);
     });
@@ -214,8 +189,10 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
   }, [projectId, load]);
   useEffect(() => {
     if (!anyGenerating && !queueActive && !statusUncertain && !hasRunReadErrors) return;
-    const timer = window.setInterval(() => void load(true, true), POLL_MS);
-    return () => window.clearInterval(timer);
+    const quietRead = () => { if (document.visibilityState !== "hidden") void load(true, true); };
+    const timer = window.setInterval(quietRead, POLL_MS);
+    document.addEventListener("visibilitychange", quietRead);
+    return () => {window.clearInterval(timer); document.removeEventListener("visibilitychange", quietRead);};
   }, [anyGenerating, queueActive, statusUncertain, hasRunReadErrors, load]);
   useEffect(() => {
     return onStoryEntitiesChanged((detail) => {
@@ -336,19 +313,35 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
     finally{exportLock.current=false;if(mounted.current&&scope.current===projectId)setExporting(false);}
   };
   useEffect(()=>{
-    const id=pendingScroll.current;if(!id||!items?.some(i=>i.id===id))return;
+    const id=pendingScroll.current;if(folderImportOpen||editing||!id||!items?.some(i=>i.id===id))return;
     const element=document.getElementById(`storyboard-shot-${id}`);if(element){element.scrollIntoView?.({block:"nearest"});pendingScroll.current=undefined;}
-  },[items]);
+  },[items, editing, folderImportOpen, view]);
   const locateOrderedShot=(id:string,ids:string[],message:string)=>{
     locateShotAt(id, ids.indexOf(id), message);
   };
-  const locateShotAt=(id:string,position:number,message:string)=>{
+  const locateShotAt=(id:string,position:number,message:string,clearedFilters=false)=>{
     if(position<0)return;
     const nextPage=Math.floor(position/STORYBOARD_MAX_DETAIL_SHOTS);
-    const notice = `${message}：第 ${position+1} 镜，第 ${nextPage+1} 页。若被筛选隐藏，请清除筛选查看。`;
+    const notice = `${message}：第 ${position+1} 镜，第 ${nextPage+1} 页。${clearedFilters ? "" : "若被筛选隐藏，请清除筛选查看。"}`;
     pendingScroll.current=id;setFocusId(id);setSelectedId(id);setOrderNotice(notice);
     emitToast(`${message}（第 ${position + 1} 镜）`, "success");
-    if(nextPage!==page)setPage(nextPage);else void load();
+    if(nextPage!==page){setPage(nextPage);return;}
+    return load();
+  };
+  const showImportedShots = async (shotIds: readonly string[]) => {
+    if (!shotIds.length) return load();
+    // Import appends shots, so refreshing the old page cannot reveal them.
+    const imported = new Set(shotIds);
+    const shots = (await productClient.creation.shotsList(projectId))
+      .filter(shot => shot.projectId === projectId)
+      .sort((a,b) => a.ordinal - b.ordinal || a.id.localeCompare(b.id));
+    if (!mounted.current || scope.current !== projectId) return;
+    const position = shots.findIndex(shot => imported.has(shot.id));
+    if (position < 0) throw new Error("创作页尚未读到导入镜头");
+    setSharedQuery("");
+    setSharedFilter("ALL");
+    if (editing) setShotQuery("");
+    return locateShotAt(shots[position].id, position, "已定位本次导入的分镜", true);
   };
   const moveShot = async (id: string, delta: -1 | 1) => {
     if (orderLock.current) return;
@@ -565,7 +558,7 @@ export function StoryboardWorkbench({ route, navigate, runtime, onDirtyChange, r
       return truncated>0?"本页后面没有待审核候选；可关闭窗口，翻到下一页继续。":"已到本页末尾，后面没有待审核候选。不会循环跳回，也不会自动选用或审核。";
     }} />}
     {batchOpen && renderBatch?.({projectId,onClose:()=>setBatchOpen(false),onQueue:id=>{setBatchOpen(false);setRunRoute({kind:"runs",projectId,run:id?{source:"queue-batch",id}:undefined});},onShot:id=>{void Promise.resolve(openShot(id)).then(ok=>{if(ok!==false&&mounted.current&&scope.current===projectId)setBatchOpen(false);});}})}
-    {folderImportOpen && renderFolderImport?.({projectId,initialTab:"folder",onImported:()=>load(),onCancel:()=>setFolderImportOpen(false),onOpenBatch:()=>{setFolderImportOpen(false);setBatchOpen(true);},onOpenShot:async(id)=>{const owner=projectId;try{const accepted=await openShot(id);if(accepted!==false&&mounted.current&&scope.current===owner)setFolderImportOpen(false);}catch(cause){if(mounted.current&&scope.current===owner)setError(`无法打开镜头：${normalizeProductError(cause).message}`);}},onOpenQueue:(id)=>{setFolderImportOpen(false);setRunRoute({kind:"runs",projectId,run:{source:"queue-batch",id}});},onOpenLegacy:()=>{setFolderImportOpen(false);void navigate({kind:"runs",projectId,filter:"production"});}})}
+    {folderImportOpen && renderFolderImport?.({projectId,initialTab:"folder",onImported:showImportedShots,onCancel:()=>setFolderImportOpen(false),onOpenBatch:()=>{setFolderImportOpen(false);setBatchOpen(true);},onOpenShot:async(id)=>{const owner=projectId;try{const accepted=await openShot(id);if(accepted!==false&&mounted.current&&scope.current===owner)setFolderImportOpen(false);}catch(cause){if(mounted.current&&scope.current===owner)setError(`无法打开镜头：${normalizeProductError(cause).message}`);}},onOpenQueue:(id)=>{setFolderImportOpen(false);setRunRoute({kind:"runs",projectId,run:{source:"queue-batch",id}});},onOpenLegacy:()=>{setFolderImportOpen(false);void navigate({kind:"runs",projectId,filter:"production"});}})}
     {runRoute && <WorkbenchRuns route={runRoute} navigate={navigateInline} renderRuns={renderRuns} onClose={() => setRunRoute(undefined)} />}
   </div></ThumbnailProjectContext.Provider></MediaLightboxScope>;
 }

@@ -1,4 +1,10 @@
+mod execution;
+mod recovery;
+mod retry_policy;
 use crate::application::comfy_execution_failure::{execution_error_code, NODE_INCOMPATIBLE};
+use crate::application::comfy_memory_service::{
+    ComfyMemoryReleaseError, ComfyMemoryReleaseResult, ComfyMemoryService,
+};
 use crate::application::generation_input_preparer::{
     GenerationInputPreparer, GenerationInputValue,
 };
@@ -9,6 +15,7 @@ use crate::application::generation_service::{
 use crate::application::ordered_reference_binding::{
     ref2va_image_bounds, reference_manifest, validate_ordered_reference_ids,
 };
+use crate::application::ports::production_queue_repository::BatchDeletePolicy;
 use crate::application::ports::{
     ActiveProductionItem, Clock, DeferredProductionStart, GenerationDefinition,
     GenerationDefinitionRepository, ProductionQueueRepository, RepositoryError, ShotBatchBinding,
@@ -17,7 +24,7 @@ use crate::application::ports::{
 use crate::application::task_cancellation_service::{
     TaskCancellationError, TaskCancellationService,
 };
-use crate::application::task_recovery_service::TaskRecoveryService;
+use crate::application::task_recovery_service::{RecoveryReport, TaskRecoveryService};
 use crate::compiler::{RecipeParser, RecipeValidator, SeedResolver};
 use crate::domain::{
     AssetId, CompileRequest, InputDefinition, OutputType, ProductionBatch, ProductionBatchDetail,
@@ -25,6 +32,7 @@ use crate::domain::{
     ProductionBatchStatus, ProductionPackageBatchBinding, ProductionPackageProvenance, Recipe,
     SeedValue, ShotStage, TaskId, TaskStatus,
 };
+use retry_policy::{is_transient_queue_failure, retry_chain_depth};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -99,6 +107,7 @@ pub struct CreateDirectGenerationBatchRequest {
 
 pub(crate) const DIRECT_GENERATION_CONTEXT_KEY: &str = "__ai_studio_direct_generation_context";
 pub(crate) const RESTORED_EXECUTION_UNKNOWN: &str = "restoredExecutionUnknown";
+pub(crate) const RESTORED_PENDING_RETRY: &str = "restoredPendingRetry";
 
 /// Identifies the producer of a persisted queue item.  New rows carry this
 /// explicitly; legacy rows without the field are interpreted from their old
@@ -274,6 +283,19 @@ pub trait ProductionRetryAdmission: Send + Sync {
     async fn start_retry(&self, project_id: &str, batch_id: &str) -> Result<(), String>;
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum StartupTaskRecovery {
+    #[default]
+    Running,
+    Complete {
+        report: RecoveryReport,
+    },
+    Failed {
+        report: Option<RecoveryReport>,
+    },
+}
+
 pub struct ProductionQueueService {
     repository: Arc<dyn ProductionQueueRepository>,
     task_repository: Arc<dyn TaskRepository>,
@@ -284,77 +306,21 @@ pub struct ProductionQueueService {
     clock: Arc<dyn Clock>,
     running_batches: Arc<Mutex<HashSet<String>>>,
     admission_gate: Arc<AsyncMutex<()>>,
+    memory_release: Arc<AsyncMutex<()>>,
     idempotency_gate: Arc<AsyncMutex<()>>,
     recovery_tasks: Arc<Mutex<HashSet<String>>>,
-    startup_recovery: Arc<OnceCell<()>>,
+    startup_recovery: Arc<OnceCell<RecoveryReport>>,
+    startup_task_report: Arc<Mutex<StartupTaskRecovery>>,
     deferred_start_notify: Arc<Notify>,
     new_generation_admission: Option<Arc<dyn NewGenerationAdmission>>,
     task_cancellation: Option<Arc<TaskCancellationService>>,
     retry_admission: Arc<std::sync::OnceLock<std::sync::Weak<dyn ProductionRetryAdmission>>>,
     auto_free_vram: Arc<
         std::sync::OnceLock<(
-            Arc<dyn crate::application::ports::ComfyAdapter>,
+            Arc<ComfyMemoryService>,
             Arc<dyn Fn() -> crate::application::ports::DesktopPreferences + Send + Sync>,
         )>,
     >,
-}
-
-fn is_transient_queue_failure(code: Option<&str>, message: Option<&str>) -> bool {
-    if matches!(
-        code,
-        Some(
-            "SUBMISSION_STATE_UNCERTAIN" | "QUEUE_DISPATCH_UNCERTAIN" | "COMFY_STREAM_DISCONNECTED"
-        )
-    ) {
-        return false;
-    }
-    if let Some(code) = code {
-        if matches!(
-            code,
-            "COMFY_OFFLINE" | "COMFY_TIMEOUT" | "COMFY_EXECUTION_TIMEOUT" | "COMFY_OOM"
-        ) {
-            return true;
-        }
-    }
-    if code.is_some_and(|code| code != "EXECUTION_ERROR") {
-        return false;
-    }
-    if let Some(message) = message {
-        let lower = message.to_ascii_lowercase();
-        if lower.contains("out of memory")
-            || lower.contains("cuda error")
-            || lower
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| word == "oom")
-            || lower.contains("timed out")
-            || lower.contains("timeout")
-            || lower.contains("connection reset")
-            || lower.contains("broken pipe")
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn retry_chain_depth(items: &[ProductionBatchItem], item_id: &str) -> usize {
-    let mut depth = 0usize;
-    let mut current = item_id;
-    let mut visited = HashSet::new();
-    while visited.insert(current) {
-        let Some(item) = items
-            .iter()
-            .find(|candidate| candidate.id.as_str() == current)
-        else {
-            break;
-        };
-        let Some(parent) = item.retry_of_item_id.as_deref() else {
-            break;
-        };
-        depth += 1;
-        current = parent;
-    }
-    depth
 }
 
 impl ProductionQueueService {
@@ -377,9 +343,11 @@ impl ProductionQueueService {
             clock,
             running_batches: Arc::new(Mutex::new(HashSet::new())),
             admission_gate: Arc::new(AsyncMutex::new(())),
+            memory_release: Arc::new(AsyncMutex::new(())),
             idempotency_gate: Arc::new(AsyncMutex::new(())),
             recovery_tasks: Arc::new(Mutex::new(HashSet::new())),
             startup_recovery: Arc::new(OnceCell::new()),
+            startup_task_report: Arc::new(Mutex::new(StartupTaskRecovery::Running)),
             deferred_start_notify: Arc::new(Notify::new()),
             new_generation_admission: None,
             task_cancellation: None,
@@ -394,10 +362,10 @@ impl ProductionQueueService {
 
     pub fn set_desktop_preferences_hook(
         &self,
-        adapter: Arc<dyn crate::application::ports::ComfyAdapter>,
+        memory: Arc<ComfyMemoryService>,
         prefs: Arc<dyn Fn() -> crate::application::ports::DesktopPreferences + Send + Sync>,
     ) {
-        let _ = self.auto_free_vram.set((adapter, prefs));
+        let _ = self.auto_free_vram.set((memory, prefs));
     }
 
     pub fn with_task_cancellation(mut self, cancellation: Arc<TaskCancellationService>) -> Self {
@@ -496,76 +464,6 @@ impl ProductionQueueService {
     /// start an already-persisted batch; it never creates Tasks or executes a
     /// workflow. The DB request survives process restart, and unexpected
     /// runtime errors block that request rather than bypassing preflight.
-    async fn run_deferred_starts(
-        self: Arc<Self>,
-        admission: Arc<
-            crate::application::production_start_admission_service::ProductionStartAdmissionService,
-        >,
-    ) {
-        use crate::application::production_start_admission_service::ProductionStartAdmissionError;
-        loop {
-            let requests = match self.repository.list_deferred_starts().await {
-                Ok(requests) => requests,
-                Err(error) => {
-                    tracing::error!(%error, "deferred start read failed");
-                    sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-            };
-            let Some(next) = requests.first() else {
-                self.deferred_start_notify.notified().await;
-                continue;
-            };
-            let batch_id = match ProductionBatchId::parse(next.batch_id.clone()) {
-                Ok(id) => id,
-                Err(error) => {
-                    tracing::error!(%error, batch_id = %next.batch_id, "invalid deferred batch id");
-                    sleep(Duration::from_secs(2)).await;
-                    continue;
-                }
-            };
-            match admission.start_deferred(next).await {
-                Ok(()) => {
-                    // Start either committed or the owner's request is no longer runnable.
-                }
-                Err(ProductionStartAdmissionError::Queue(ProductionQueueError::Busy(_))) => {
-                    // Do not spin while another task occupies the queue.
-                }
-                Err(error) => {
-                    // A stale preflight failure must not block a paused or replaced intent.
-                    let _admission = self.acquire_runtime_configuration_admission().await;
-                    match self.deferred_start_is_next(next).await {
-                        Ok(true) => {}
-                        Ok(false) => continue,
-                        Err(store_error) => {
-                            tracing::error!(%store_error, "deferred start could not be rechecked");
-                            continue;
-                        }
-                    }
-                    tracing::warn!(%error, batch_id = %next.batch_id, "deferred start blocked by actual admission failure");
-                    if let Err(store_error) = self
-                        .repository
-                        .block_deferred_start(
-                            &next.project_id,
-                            &batch_id,
-                            &error.to_string(),
-                            self.clock.now(),
-                        )
-                        .await
-                    {
-                        tracing::error!(%store_error, "deferred start failure recording failed");
-                    }
-                }
-            }
-            // Poll only while there are outstanding requests. The worker also
-            // receives a prompt wakeup on completion of an active runner.
-            tokio::select! {
-                _ = self.deferred_start_notify.notified() => {},
-                _ = sleep(Duration::from_millis(500)) => {},
-            }
-        }
-    }
-
     pub async fn create(
         &self,
         request: CreateProductionBatchRequest,
@@ -1279,6 +1177,35 @@ impl ProductionQueueService {
         Ok(self.repository.list(project_id).await?)
     }
 
+    pub(crate) async fn list_run_details(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ProductionBatchDetail>, ProductionQueueError> {
+        Ok(self.repository.list_run_details(project_id).await?)
+    }
+
+    pub(crate) async fn run_deferred_states(
+        &self,
+        project_id: &str,
+        batches: &[ProductionBatchDetail],
+    ) -> Result<Vec<(String, String, Option<String>)>, ProductionQueueError> {
+        Ok(self
+            .repository
+            .run_deferred_states(project_id, batches)
+            .await?)
+    }
+
+    pub(crate) async fn run_task_parents(
+        &self,
+        project_id: &str,
+        ids: &[String],
+    ) -> Result<
+        Vec<crate::application::ports::production_queue_repository::ProjectTaskParent>,
+        ProductionQueueError,
+    > {
+        Ok(self.repository.run_task_parents(project_id, ids).await?)
+    }
+
     pub async fn execution_summary_for_task(
         &self,
         project_id: &str,
@@ -1373,7 +1300,90 @@ impl ProductionQueueService {
     /// and production dispatch. Callers must perform their final activity
     /// check while holding the returned guard.
     pub async fn acquire_runtime_configuration_admission(&self) -> OwnedMutexGuard<()> {
-        Arc::clone(&self.admission_gate).lock_owned().await
+        loop {
+            let admission = Arc::clone(&self.admission_gate).lock_owned().await;
+            if let Ok(idle) = self.memory_release.try_lock() {
+                drop(idle);
+                return admission;
+            }
+            // Pause/cancel can still take the base admission lock while the
+            // remote read is pending. New starts and endpoint changes wait
+            // for the short reservation, without locking out cancellation.
+            drop(admission);
+            drop(self.memory_release.lock().await);
+        }
+    }
+
+    pub async fn release_comfy_memory(
+        &self,
+        memory: &ComfyMemoryService,
+    ) -> Result<ComfyMemoryReleaseResult, ComfyMemoryReleaseError> {
+        self.release_comfy_memory_checked(memory, None).await
+    }
+
+    async fn release_comfy_memory_checked(
+        &self,
+        memory: &ComfyMemoryService,
+        checkpoint: Option<(
+            &str,
+            &ProductionBatchId,
+            &ProductionBatchItemId,
+            ProductionBatchStatus,
+        )>,
+    ) -> Result<ComfyMemoryReleaseResult, ComfyMemoryReleaseError> {
+        let (_reservation, expected) = {
+            let _admission = Arc::clone(&self.admission_gate).lock_owned().await;
+            let token = Arc::clone(&self.memory_release)
+                .try_lock_owned()
+                .map_err(|_| {
+                    ComfyMemoryReleaseError::Unconfirmed("another release is checking activity")
+                })?;
+            let expected = match checkpoint {
+                Some((project, batch, item, phase)) => {
+                    let row = self
+                        .repository
+                        .memory_release_checkpoint(project, batch, item)
+                        .await
+                        .map_err(ComfyMemoryReleaseError::ProductionRepository)?;
+                    let row = row.filter(|r| r.batch_status == phase.as_str()).ok_or(
+                        ComfyMemoryReleaseError::Unconfirmed("item or batch no longer matches"),
+                    )?;
+                    Some(row)
+                }
+                None => None,
+            };
+            (token, expected)
+        };
+        memory
+            .release_checked(
+                checkpoint.map(|(_, batch, _, _)| batch.as_str()),
+                || async {
+                    let lock = Arc::clone(&self.admission_gate).lock_owned().await;
+                    if let Some((project, batch, item, _)) = checkpoint {
+                        let prefs_enabled = self
+                            .auto_free_vram
+                            .get()
+                            .is_some_and(|(_, read)| read().auto_free_vram_between_items);
+                        let owns_batch = self
+                            .running_batches
+                            .lock()
+                            .expect("production runner registry mutex poisoned")
+                            .contains(batch.as_str());
+                        let observed = self
+                            .repository
+                            .memory_release_checkpoint(project, batch, item)
+                            .await
+                            .map_err(ComfyMemoryReleaseError::ProductionRepository)?;
+                        if !prefs_enabled || !owns_batch || observed != expected {
+                            return Err(ComfyMemoryReleaseError::Unconfirmed(
+                                "operation changed before release",
+                            ));
+                        }
+                    }
+                    Ok(lock)
+                },
+            )
+            .await
     }
 
     async fn admission_status_excluding(
@@ -1714,19 +1724,36 @@ impl ProductionQueueService {
         project_id: &str,
         batch_id: &str,
     ) -> Result<(), ProductionQueueError> {
-        let parsed = parse_batch_id(batch_id)?;
-        let detail = self.require_detail(project_id, &parsed).await?;
-        if detail.batch.status == ProductionBatchStatus::Running
-            || detail.items.iter().any(|item| !item.status.is_terminal())
-        {
+        let id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
+        let detail = self.require_detail(project_id, &id).await?;
+        ensure_batch_not_active(&detail, "delete")?;
+        if detail.items.iter().any(|item| !item.status.is_terminal()) {
             return Err(ProductionQueueError::InvalidState(
                 "队列里还有未结束的任务，请先取消整个队列再删除。".to_owned(),
             ));
         }
-        if detail.batch.archived_at.is_none() {
-            self.archive(project_id, batch_id).await?;
+        self.delete_checked(&detail, BatchDeletePolicy::TerminalHistory)
+            .await
+    }
+
+    /// Remove a finished batch from Runs without deleting any evidence or child record.
+    pub(crate) async fn hide_terminal_history(
+        &self,
+        project_id: &str,
+        batch_id: &str,
+    ) -> Result<(), ProductionQueueError> {
+        let id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
+        let detail = self.require_detail(project_id, &id).await?;
+        ensure_batch_not_active(&detail, "hide")?;
+        if detail.items.iter().any(|item| !item.status.is_terminal()) {
+            return Err(ProductionQueueError::InvalidState(
+                "仍有未结束的任务。".to_owned(),
+            ));
         }
-        self.delete(project_id, batch_id).await
+        self.delete_checked(&detail, BatchDeletePolicy::HideTerminalHistory)
+            .await
     }
 
     async fn require_detail(
@@ -1850,7 +1877,11 @@ impl ProductionQueueService {
         item: &ProductionBatchItem,
         task_id: &TaskId,
     ) -> Result<(), ProductionQueueError> {
-        if let Err(error) = self.task_recovery_service.reconcile_active().await {
+        if let Err(error) = self
+            .task_recovery_service
+            .reconcile_task(task_id, true)
+            .await
+        {
             tracing::warn!(%error, "reconcile after production cancel failed");
         }
         if let Err(error) = self
@@ -1876,9 +1907,11 @@ impl ProductionQueueService {
             clock: Arc::clone(&self.clock),
             running_batches: Arc::clone(&self.running_batches),
             admission_gate: Arc::clone(&self.admission_gate),
+            memory_release: Arc::clone(&self.memory_release),
             idempotency_gate: Arc::clone(&self.idempotency_gate),
             recovery_tasks: Arc::clone(&self.recovery_tasks),
             startup_recovery: Arc::clone(&self.startup_recovery),
+            startup_task_report: Arc::clone(&self.startup_task_report),
             deferred_start_notify: Arc::clone(&self.deferred_start_notify),
             new_generation_admission: self.new_generation_admission.clone(),
             task_cancellation: self.task_cancellation.clone(),
@@ -2007,13 +2040,12 @@ impl ProductionQueueService {
         let detail = self.require_detail(project_id, &batch_id).await?;
         ensure_batch_not_active(&detail, "archive")?;
         if detail.batch.archived_at.is_none() {
+            let at = self
+                .clock
+                .now()
+                .max(detail.batch.updated_at + chrono::Duration::nanoseconds(1));
             self.repository
-                .set_archived_at(
-                    project_id,
-                    &batch_id,
-                    Some(self.clock.now()),
-                    self.clock.now(),
-                )
+                .set_archived_at(project_id, &batch_id, Some(at), at)
                 .await?;
             self.deferred_start_notify.notify_one();
         }
@@ -2034,7 +2066,14 @@ impl ProductionQueueService {
             .ok_or_else(|| ProductionQueueError::NotFound(batch_id.as_str().to_owned()))?;
         if detail.batch.archived_at.is_some() {
             self.repository
-                .set_archived_at(project_id, &batch_id, None, self.clock.now())
+                .set_archived_at(
+                    project_id,
+                    &batch_id,
+                    None,
+                    self.clock
+                        .now()
+                        .max(detail.batch.updated_at + chrono::Duration::nanoseconds(1)),
+                )
                 .await?;
             self.deferred_start_notify.notify_one();
         }
@@ -2046,21 +2085,37 @@ impl ProductionQueueService {
         project_id: &str,
         batch_id: &str,
     ) -> Result<(), ProductionQueueError> {
-        let batch_id = parse_batch_id(batch_id)?;
-        let detail = self
-            .repository
-            .find_detail(project_id, &batch_id)
-            .await?
-            .ok_or_else(|| ProductionQueueError::NotFound(batch_id.as_str().to_owned()))?;
+        let id = parse_batch_id(batch_id)?;
+        let _admission = self.acquire_runtime_configuration_admission().await;
+        let detail = self.require_detail(project_id, &id).await?;
         ensure_batch_not_active(&detail, "delete")?;
         if detail.batch.archived_at.is_none() {
             return Err(ProductionQueueError::InvalidState(
                 "production batch must be archived before deletion".to_owned(),
             ));
         }
-        if !self.repository.delete_batch(project_id, &batch_id).await? {
-            return Err(ProductionQueueError::NotFound(batch_id.as_str().to_owned()));
+        self.delete_checked(&detail, BatchDeletePolicy::Archived)
+            .await
+    }
+
+    pub(crate) async fn discard_unstarted_import(
+        &self,
+        expected: &ProductionBatchDetail,
+    ) -> Result<(), ProductionQueueError> {
+        let _admission = self.acquire_runtime_configuration_admission().await;
+        self.delete_checked(expected, BatchDeletePolicy::UnstartedImport)
+            .await
+    }
+
+    async fn delete_checked(
+        &self,
+        expected: &ProductionBatchDetail,
+        policy: BatchDeletePolicy,
+    ) -> Result<(), ProductionQueueError> {
+        if !self.repository.delete_batch(expected, policy).await? {
+            return Err(ProductionQueueError::DeleteConflict);
         }
+        self.deferred_start_notify.notify_one();
         Ok(())
     }
 
@@ -2125,6 +2180,29 @@ impl ProductionQueueService {
     ) -> Result<ProductionBatchDetail, ProductionQueueError> {
         self.requeue_item_internal(project_id, batch_id, item_id, false)
             .await
+    }
+
+    /// Only an explicit user selection may prepare an undispatched archive leaf.
+    /// This read checks the current generator and remapped inputs locally. The
+    /// mutation rechecks them under the normal queue admission lock.
+    pub(crate) async fn can_prepare_restored_item(
+        &self,
+        detail: &ProductionBatchDetail,
+        logical_total: usize,
+        item: &ProductionBatchItem,
+    ) -> bool {
+        is_restored_pending_retry(item)
+            && logical_total <= MAX_PRODUCTION_BATCH_ITEMS
+            && projection::batch_allows_retry(detail)
+            && self
+                .prepare_queue_values(
+                    &detail.batch.project_id,
+                    &item.workflow_version_id,
+                    &item.recipe_id,
+                    &item.values_json,
+                )
+                .await
+                .is_ok()
     }
 
     pub async fn partial_resume_plan(
@@ -2210,7 +2288,9 @@ impl ProductionQueueService {
                         "selected item {selected_id} is not a current retry leaf"
                     ))
                 })?;
-            if entry.eligibility != PARTIAL_ELIGIBILITY_AUTO_RESUMABLE {
+            if entry.eligibility != PARTIAL_ELIGIBILITY_AUTO_RESUMABLE
+                && !is_restored_pending_retry(source)
+            {
                 return Err(ProductionQueueError::InvalidState(format!(
                     "selected item {selected_id} is review-required and cannot be auto-resumed"
                 )));
@@ -2221,10 +2301,7 @@ impl ProductionQueueService {
         // A paused batch may retain untouched pending siblings after a
         // disconnect. Preparing retries must preserve those siblings and the
         // explicit-start boundary; active/running batches remain forbidden.
-        if (plan.pending > 0 && detail.batch.status != ProductionBatchStatus::Paused)
-            || plan.active > 0
-            || detail.batch.status == ProductionBatchStatus::Running
-        {
+        if !projection::batch_allows_retry(&detail) {
             if sources.is_empty() {
                 return Ok(ProductionPartialResumeResult {
                     detail,
@@ -2332,7 +2409,16 @@ impl ProductionQueueService {
         if find_retry_item(&detail.items, source.id.as_str()).is_some() {
             return Ok(detail);
         }
-        if submission_is_uncertain(source)
+        if !projection::batch_allows_retry(&detail)
+            || !matches!(
+                source.status,
+                ProductionBatchItemStatus::Failed
+                    | ProductionBatchItemStatus::Cancelled
+                    | ProductionBatchItemStatus::Skipped
+            )
+            || submission_is_uncertain(source)
+            || (source.error_code.as_deref() == Some("RESTORED_INCOMPLETE_TASK")
+                && !is_restored_pending_retry(source))
             || (require_safe_source && !is_safe_requeue_source(source))
         {
             return Err(ProductionQueueError::InvalidState(
@@ -2399,699 +2485,6 @@ impl ProductionQueueService {
         Err(ProductionQueueError::NotFound(item_id.to_owned()))
     }
 
-    pub async fn ensure_startup_recovery(
-        self: &Arc<Self>,
-        admission: Arc<
-            crate::application::production_start_admission_service::ProductionStartAdmissionService,
-        >,
-    ) -> Result<(), ProductionQueueError> {
-        self.startup_recovery
-            .get_or_try_init(|| async {
-                if !self.recover_startup_queue().await? {
-                    return Err(ProductionQueueError::InvalidState(
-                        "startup recovery requires all live queue runners to finish".to_owned(),
-                    ));
-                }
-                tokio::spawn(Arc::clone(self).run_deferred_starts(admission));
-                Ok(())
-            })
-            .await
-            .copied()
-    }
-
-    pub async fn recover_and_resume(self: &Arc<Self>) -> Result<(), ProductionQueueError> {
-        if !self.recover_startup_queue().await? {
-            // The live runner owns its queue item; sync the Task and let the
-            // runner observe the outcome through its normal polling path.
-            self.task_recovery_service
-                .reconcile_active()
-                .await
-                .map_err(|error| ProductionQueueError::InvalidState(error.to_string()))?;
-        }
-        Ok(())
-    }
-
-    /// Returns false if a live runner owns the queue and startup repair is deferred.
-    async fn recover_startup_queue(self: &Arc<Self>) -> Result<bool, ProductionQueueError> {
-        let _admission = Arc::clone(&self.admission_gate).lock_owned().await;
-        // A failed startup recovery may be retried after the user has started a
-        // queue manually. A live runner can own a dispatch without a Task yet.
-        if !self
-            .running_batches
-            .lock()
-            .expect("production queue runner registry mutex poisoned")
-            .is_empty()
-        {
-            return Ok(false);
-        }
-        let uncertain = self
-            .repository
-            .recover_uncertain_dispatches(self.clock.now())
-            .await?;
-        for batch_id in uncertain {
-            tracing::warn!(batch_id = %batch_id.as_str(), "production batch paused after uncertain dispatch recovery");
-        }
-        let mut active = self.repository.list_active_items().await?;
-        for record in &active {
-            if record.item.status != ProductionBatchItemStatus::Dispatched {
-                continue;
-            }
-            let Some(task_id) = record.item.task_id.as_deref() else {
-                continue;
-            };
-            let task_id = TaskId::parse(task_id.to_owned())
-                .map_err(|error| ProductionQueueError::InvalidState(error.to_string()))?;
-            let Some(task) = self.task_repository.find_by_id(&task_id).await? else {
-                continue;
-            };
-            let terminal = match task.status {
-                TaskStatus::Succeeded => Some((ProductionBatchItemStatus::Succeeded, None, None)),
-                TaskStatus::Failed => Some((
-                    ProductionBatchItemStatus::Failed,
-                    normalize_queue_failure_code(
-                        task.error.as_ref().map(|error| error.code.as_str()),
-                        task.error.as_ref().map(|error| error.message.as_str()),
-                    ),
-                    task.error.as_ref().map(|error| error.message.as_str()),
-                )),
-                TaskStatus::Cancelled => Some((ProductionBatchItemStatus::Cancelled, None, None)),
-                _ => None,
-            };
-            if let Some((status, code, message)) = terminal {
-                // A batch that is already paused only drains its in-flight
-                // item; the item outcome must not re-pause it, so it can
-                // complete once every item is terminal.
-                let pause_batch = record.batch.status != ProductionBatchStatus::Paused
-                    && should_pause_after_terminal(status, code, record.batch.continue_on_failure);
-                self.repository
-                    .finish_item_and_settle_batch(
-                        &record.batch.project_id,
-                        &record.batch.id,
-                        TerminalItemTransition {
-                            item_id: &record.item.id,
-                            status,
-                            error_code: code,
-                            error_message: message,
-                        },
-                        pause_batch,
-                        self.clock.now(),
-                    )
-                    .await?;
-            }
-        }
-        active = self.repository.list_active_items().await?;
-        {
-            let mut recovery_tasks = self
-                .recovery_tasks
-                .lock()
-                .expect("production recovery task registry mutex poisoned");
-            for record in &active {
-                if let Some(task_id) = &record.item.task_id {
-                    recovery_tasks.insert(task_id.clone());
-                }
-            }
-        }
-        let running = self.repository.list_running().await?;
-        let selection = select_recovery(&running, &active);
-
-        for batch in &running {
-            if selection.primary_batch_id.as_deref() != Some(batch.id.as_str()) {
-                self.repository
-                    .set_batch_status(
-                        &batch.project_id,
-                        &batch.id,
-                        ProductionBatchStatus::Paused,
-                        self.clock.now(),
-                    )
-                    .await?;
-            }
-        }
-
-        if selection.conflict {
-            tracing::warn!(
-                code = "PRODUCTION_ADMISSION_RECOVERY_CONFLICT",
-                active_items = active.len(),
-                "multiple active production tasks found; all queue dispatch is paused"
-            );
-            let mut observed = HashSet::new();
-            for record in active {
-                if observed.insert(record.batch.id.as_str().to_owned()) {
-                    self.spawn_if_needed(record.batch.project_id, record.batch.id);
-                }
-            }
-        } else if let Some(primary_id) = selection.primary_batch_id {
-            let primary = active
-                .iter()
-                .map(|record| &record.batch)
-                .chain(running.iter())
-                .find(|batch| batch.id.as_str() == primary_id);
-            if let Some(primary) = primary {
-                self.spawn_if_needed(primary.project_id.clone(), primary.id.clone());
-            }
-        }
-        Ok(true)
-    }
-
-    fn spawn_if_needed(self: &Arc<Self>, project_id: String, batch_id: ProductionBatchId) {
-        let key = batch_id.as_str().to_owned();
-        {
-            let mut running = self
-                .running_batches
-                .lock()
-                .expect("production queue runner registry mutex poisoned");
-            if !running.insert(key.clone()) {
-                return;
-            }
-        }
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                let outcome = service.run_loop(&project_id, &batch_id).await;
-                // Start/resume commits and worker retirement share this short
-                // gate. Either the current worker observes a committed resume,
-                // or it unregisters before Start can decide to spawn a successor.
-                let _admission = Arc::clone(&service.admission_gate).lock_owned().await;
-                let retirement_error = match outcome {
-                    Err(error) => Some(error),
-                    Ok(()) => match service.repository.find_detail(&project_id, &batch_id).await {
-                        Ok(Some(latest))
-                            if latest.batch.status == ProductionBatchStatus::Running
-                                && latest.items.iter().any(|item| !item.status.is_terminal()) =>
-                        {
-                            continue;
-                        }
-                        Ok(_) => None,
-                        Err(error) => Some(ProductionQueueError::Repository(error)),
-                    },
-                };
-                if let Some(error) = retirement_error {
-                    tracing::error!(batch_id = %batch_id.as_str(), error_type = std::any::type_name_of_val(&error), "production queue runner failed");
-                    let _ = service
-                        .repository
-                        .set_batch_status(
-                            &project_id,
-                            &batch_id,
-                            ProductionBatchStatus::Paused,
-                            service.clock.now(),
-                        )
-                        .await;
-                }
-                service
-                    .running_batches
-                    .lock()
-                    .expect("production queue runner registry mutex poisoned")
-                    .remove(&key);
-                service.deferred_start_notify.notify_one();
-                return;
-            }
-        });
-    }
-
-    async fn run_loop(
-        &self,
-        project_id: &str,
-        batch_id: &ProductionBatchId,
-    ) -> Result<(), ProductionQueueError> {
-        loop {
-            let detail = self
-                .repository
-                .find_detail(project_id, batch_id)
-                .await?
-                .ok_or_else(|| ProductionQueueError::NotFound(batch_id.as_str().to_owned()))?;
-            if !matches!(
-                detail.batch.status,
-                ProductionBatchStatus::Running | ProductionBatchStatus::Paused
-            ) {
-                return Ok(());
-            }
-
-            if let Some(active) = detail
-                .items
-                .iter()
-                .find(|item| item.status == ProductionBatchItemStatus::Dispatched)
-            {
-                let Some(task_id) = active.task_id.as_deref() else {
-                    self.repository
-                        .set_batch_status(
-                            project_id,
-                            batch_id,
-                            ProductionBatchStatus::Paused,
-                            self.clock.now(),
-                        )
-                        .await?;
-                    return Err(ProductionQueueError::InvalidState(
-                        "dispatched production item has no task id".to_owned(),
-                    ));
-                };
-                let task_id = TaskId::parse(task_id.to_owned())
-                    .map_err(|error| ProductionQueueError::InvalidState(error.to_string()))?;
-                let task = self.task_repository.find_by_id(&task_id).await?;
-                let Some(task) = task else {
-                    self.repository
-                        .set_batch_status(
-                            project_id,
-                            batch_id,
-                            ProductionBatchStatus::Paused,
-                            self.clock.now(),
-                        )
-                        .await?;
-                    return Err(ProductionQueueError::InvalidState(
-                        "production item references a missing task".to_owned(),
-                    ));
-                };
-                let terminal = match task.status {
-                    TaskStatus::Succeeded => {
-                        Some((ProductionBatchItemStatus::Succeeded, None, None))
-                    }
-                    TaskStatus::Failed => Some((
-                        ProductionBatchItemStatus::Failed,
-                        normalize_queue_failure_code(
-                            task.error.as_ref().map(|error| error.code.as_str()),
-                            task.error.as_ref().map(|error| error.message.as_str()),
-                        ),
-                        task.error.as_ref().map(|error| error.message.as_str()),
-                    )),
-                    TaskStatus::Cancelled => {
-                        Some((ProductionBatchItemStatus::Cancelled, None, None))
-                    }
-                    _ => None,
-                };
-                if let Some((status, code, message)) = terminal {
-                    let already_paused = detail.batch.status == ProductionBatchStatus::Paused;
-                    let prefs = self
-                        .auto_free_vram
-                        .get()
-                        .map(|(_, get)| get())
-                        .unwrap_or_default();
-                    let retry_depth = retry_chain_depth(&detail.items, active.id.as_str());
-                    let retry_candidate = status == ProductionBatchItemStatus::Failed
-                        && !already_paused
-                        && retry_depth < usize::from(prefs.transient_retry_limit)
-                        && is_transient_queue_failure(
-                            task.error.as_ref().map(|e| e.code.as_str()),
-                            message,
-                        )
-                        && self
-                            .retry_admission
-                            .get()
-                            .and_then(|a| a.upgrade())
-                            .is_some();
-                    let pause_batch = !already_paused
-                        && (retry_candidate
-                            || should_pause_after_terminal(
-                                status,
-                                code,
-                                detail.batch.continue_on_failure,
-                            ));
-                    self.finish_item_and_settle_batch(
-                        &detail,
-                        TerminalItemTransition {
-                            item_id: &active.id,
-                            status,
-                            error_code: code,
-                            error_message: message,
-                        },
-                        pause_batch,
-                    )
-                    .await?;
-                    self.recovery_tasks
-                        .lock()
-                        .expect("production recovery task registry mutex poisoned")
-                        .remove(task_id.as_str());
-                    let mut auto_retried = false;
-                    if retry_candidate {
-                        let expected = self.get(project_id, batch_id.as_str()).await?;
-                        if expected.batch.status == ProductionBatchStatus::Paused
-                            && expected.batch.archived_at.is_none()
-                        {
-                            if let Some((adapter, _)) = self.auto_free_vram.get() {
-                                let _ = adapter.free_memory(true, true).await;
-                            }
-                            sleep(Duration::from_secs(3)).await;
-                            let prepared = {
-                                let _admission =
-                                    Arc::clone(&self.admission_gate).lock_owned().await;
-                                let current = self.get(project_id, batch_id.as_str()).await?;
-                                if current != expected
-                                    || retry_depth
-                                        >= usize::from(
-                                            self.auto_free_vram
-                                                .get()
-                                                .map(|(_, get)| get().transient_retry_limit)
-                                                .unwrap_or(0),
-                                        )
-                                {
-                                    false
-                                } else {
-                                    self.requeue_item_admitted(
-                                        project_id,
-                                        batch_id.as_str(),
-                                        active.id.as_str(),
-                                        false,
-                                    )
-                                    .await
-                                    .is_ok()
-                                }
-                            };
-                            if prepared {
-                                if let Some(admission) =
-                                    self.retry_admission.get().and_then(|a| a.upgrade())
-                                {
-                                    match admission.start_retry(project_id, batch_id.as_str()).await
-                                    {
-                                        Ok(()) => auto_retried = true,
-                                        Err(reason) => {
-                                            tracing::warn!(%reason, "automatic retry blocked by runtime admission")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if already_paused || (pause_batch && !auto_retried) {
-                        return Ok(());
-                    }
-                    let has_more = auto_retried
-                        || detail
-                            .items
-                            .iter()
-                            .any(|i| i.status == ProductionBatchItemStatus::Pending);
-                    if has_more && prefs.auto_free_vram_between_items {
-                        if let Some((adapter, _)) = self.auto_free_vram.get() {
-                            let _ = adapter.free_memory(true, true).await;
-                        }
-                    }
-                    continue;
-                }
-                let needs_recovery_observation = self
-                    .recovery_tasks
-                    .lock()
-                    .expect("production recovery task registry mutex poisoned")
-                    .contains(task_id.as_str());
-                // A same-process stream failure drops the generation guard.
-                // Observe its existing prompt just like a restarted execution;
-                // never dispatch another item until this one is terminal.
-                if needs_recovery_observation
-                    || !self.generation_service.has_live_execution(&task_id)
-                {
-                    sleep(Duration::from_secs(2)).await;
-                    if let Err(error) = self.task_recovery_service.reconcile_active().await {
-                        tracing::warn!(
-                            task_id = %task_id.as_str(),
-                            error_type = std::any::type_name_of_val(&error),
-                            "production restart task observation was deferred"
-                        );
-                    }
-                    continue;
-                }
-                sleep(Duration::from_millis(750)).await;
-                continue;
-            }
-
-            if detail.batch.status == ProductionBatchStatus::Paused {
-                return Ok(());
-            }
-
-            if detail
-                .items
-                .iter()
-                .any(|item| item.status == ProductionBatchItemStatus::Dispatching)
-            {
-                self.repository
-                    .set_batch_status(
-                        project_id,
-                        batch_id,
-                        ProductionBatchStatus::Paused,
-                        self.clock.now(),
-                    )
-                    .await?;
-                return Err(ProductionQueueError::InvalidState(
-                    "production batch contains an unresolved dispatching item".to_owned(),
-                ));
-            }
-
-            if let Some(next) = detail
-                .items
-                .iter()
-                .find(|item| item.status == ProductionBatchItemStatus::Pending)
-            {
-                // Do not rewrite the historical pending item or create a Task.
-                // Existing runner retirement pauses the batch on a denial; any
-                // already-dispatched task was drained above without cancellation.
-                self.ensure_new_generation_allowed(&next.workflow_version_id, &next.recipe_id)
-                    .await?;
-                if !self
-                    .repository
-                    .set_item_dispatching(&next.id, self.clock.now())
-                    .await?
-                {
-                    continue;
-                }
-                let prepared = match direct_generation_context_from_json(&next.values_json) {
-                    Ok(direct_context) => match self
-                        .prepare_queue_values(
-                            &detail.batch.project_id,
-                            &next.workflow_version_id,
-                            &next.recipe_id,
-                            &next.values_json,
-                        )
-                        .await
-                    {
-                        Ok(values) => Ok((direct_context, values)),
-                        Err(error) => Err(error),
-                    },
-                    Err(error) => Err(ProductionQueueError::InvalidInput(error)),
-                };
-                let (direct_context, values) = match prepared {
-                    Ok(prepared) => prepared,
-                    Err(error) => {
-                        let message = error.to_string();
-                        let pause_batch = should_pause_after_terminal(
-                            ProductionBatchItemStatus::Failed,
-                            Some("QUEUE_VALUES_INVALID"),
-                            detail.batch.continue_on_failure,
-                        );
-                        self.finish_item_and_settle_batch(
-                            &detail,
-                            TerminalItemTransition {
-                                item_id: &next.id,
-                                status: ProductionBatchItemStatus::Failed,
-                                error_code: Some("QUEUE_VALUES_INVALID"),
-                                error_message: Some(&message),
-                            },
-                            pause_batch,
-                        )
-                        .await?;
-                        if pause_batch {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                };
-                let reference_manifest = match self
-                    .prepare_reference_manifest(&next.workflow_version_id, &next.recipe_id, &values)
-                    .await
-                {
-                    Ok(manifest) => manifest,
-                    Err(error) => {
-                        let message = error.to_string();
-                        let pause_batch = should_pause_after_terminal(
-                            ProductionBatchItemStatus::Failed,
-                            Some("QUEUE_VALUES_INVALID"),
-                            detail.batch.continue_on_failure,
-                        );
-                        self.finish_item_and_settle_batch(
-                            &detail,
-                            TerminalItemTransition {
-                                item_id: &next.id,
-                                status: ProductionBatchItemStatus::Failed,
-                                error_code: Some("QUEUE_VALUES_INVALID"),
-                                error_message: Some(&message),
-                            },
-                            pause_batch,
-                        )
-                        .await?;
-                        if pause_batch {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                };
-                // Identity resolution is still pre-submit work. A bad lineage
-                // must settle the claimed item, never strand DISPATCHING and
-                // retain global admission after the worker exits.
-                let identities = async {
-                    let queue = self.retry_identity(&detail, next).await?;
-                    let direct = self
-                        .direct_retry_identity(project_id, direct_context.as_ref())
-                        .await?;
-                    Ok::<_, ProductionQueueError>((queue, direct))
-                }
-                .await;
-                let (
-                    (queue_attempt, queue_parent_task_id),
-                    (direct_attempt, direct_parent_task_id),
-                ) = match identities {
-                    Ok(identities) => identities,
-                    Err(error) => {
-                        self.finish_item_and_settle_batch(
-                            &detail,
-                            TerminalItemTransition {
-                                item_id: &next.id,
-                                status: ProductionBatchItemStatus::Failed,
-                                error_code: Some("QUEUE_RETRY_IDENTITY_INVALID"),
-                                error_message: Some(&error.to_string()),
-                            },
-                            true,
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                };
-                let (submission_attempt, parent_task_id) = if queue_parent_task_id.is_some() {
-                    (queue_attempt, queue_parent_task_id)
-                } else {
-                    (direct_attempt, direct_parent_task_id)
-                };
-                let submission_idempotency_key = if next.retry_of_item_id.is_none() {
-                    direct_context
-                        .as_ref()
-                        .and_then(|context| context.submission_idempotency_key.clone())
-                        .unwrap_or_else(|| format!("production-item:{}", next.id.as_str()))
-                } else {
-                    format!("production-item:{}", next.id.as_str())
-                };
-                let item_id = next.id.as_str().to_owned();
-                let shot_batch_repository = Arc::clone(&self.shot_batch_repository);
-                let queue_repository = Arc::clone(&self.repository);
-                let clock = Arc::clone(&self.clock);
-                let task = match self
-                    .generation_service
-                    .start_generation_with_task_hook(
-                        CreateGenerationRequest {
-                            project_id: project_id.to_owned(),
-                            workflow_version_id: next.workflow_version_id.clone(),
-                            recipe_id: next.recipe_id.clone(),
-                            model_version_id: direct_context
-                                .as_ref()
-                                .and_then(|context| context.model_version_id.clone()),
-                            prompt_version_id: direct_context
-                                .as_ref()
-                                .and_then(|context| context.prompt_version_id.clone()),
-                            tool_instance_id: direct_context
-                                .as_ref()
-                                .and_then(|context| context.tool_instance_id.clone()),
-                            tool_version_id: direct_context
-                                .as_ref()
-                                .and_then(|context| context.tool_version_id.clone()),
-                            values,
-                            reference_manifest,
-                            submission_idempotency_key: Some(submission_idempotency_key),
-                            submission_attempt,
-                            parent_task_id,
-                        },
-                        move |task| {
-                            let item_id = item_id.clone();
-                            let shot_batch_repository = Arc::clone(&shot_batch_repository);
-                            let queue_repository = Arc::clone(&queue_repository);
-                            let clock = Arc::clone(&clock);
-                            let task_id = task.id.as_str().to_owned();
-                            async move {
-                                if shot_batch_repository
-                                    .bind_shot_item_task(&item_id, &task_id, clock.now())
-                                    .await?
-                                {
-                                    return Ok(());
-                                }
-                                if queue_repository
-                                    .link_item_task(
-                                        &ProductionBatchItemId::parse(item_id.clone()).map_err(
-                                            |error| RepositoryError::integrity(error.to_string()),
-                                        )?,
-                                        &task_id,
-                                        clock.now(),
-                                    )
-                                    .await?
-                                {
-                                    Ok(())
-                                } else {
-                                    Err(RepositoryError::integrity(
-                                        "production item task linkage was not persisted",
-                                    ))
-                                }
-                            }
-                        },
-                    )
-                    .await
-                {
-                    Ok(task) => task,
-                    Err(error) => {
-                        let code = generation_start_error_code(&error);
-                        let message = error.to_string();
-                        let pause_batch = should_pause_after_terminal(
-                            ProductionBatchItemStatus::Failed,
-                            Some(code),
-                            detail.batch.continue_on_failure,
-                        );
-                        self.finish_item_and_settle_batch(
-                            &detail,
-                            TerminalItemTransition {
-                                item_id: &next.id,
-                                status: ProductionBatchItemStatus::Failed,
-                                error_code: Some(code),
-                                error_message: Some(&message),
-                            },
-                            pause_batch,
-                        )
-                        .await?;
-                        if pause_batch {
-                            return Ok(());
-                        }
-                        continue;
-                    }
-                };
-                debug_assert!(!task.id.as_str().is_empty());
-                continue;
-            }
-
-            if detail.items.iter().all(|item| item.status.is_terminal()) {
-                self.repository
-                    .set_batch_status(
-                        project_id,
-                        batch_id,
-                        ProductionBatchStatus::Completed,
-                        self.clock.now(),
-                    )
-                    .await?;
-                return Ok(());
-            }
-
-            sleep(Duration::from_millis(750)).await;
-        }
-    }
-
-    /// Single write path for terminal item transitions driven by the queue
-    /// worker. The repository settles the parent batch (PAUSED on a pausing
-    /// failure, otherwise COMPLETED once every item is terminal) in the same
-    /// transaction as the item update.
-    async fn finish_item_and_settle_batch(
-        &self,
-        detail: &ProductionBatchDetail,
-        transition: TerminalItemTransition<'_>,
-        pause_batch: bool,
-    ) -> Result<bool, ProductionQueueError> {
-        Ok(self
-            .repository
-            .finish_item_and_settle_batch(
-                &detail.batch.project_id,
-                &detail.batch.id,
-                transition,
-                pause_batch,
-                self.clock.now(),
-            )
-            .await?)
-    }
-
     async fn retry_identity(
         &self,
         detail: &ProductionBatchDetail,
@@ -3114,11 +2507,11 @@ impl ProductionQueueService {
                 UNCERTAIN_RETRY_MESSAGE.to_owned(),
             ));
         }
-        // Cancelling a pending item creates no Task. Its explicit retry is
-        // the first submission, not a retry of a nonexistent Task. Keep the
-        // queue lineage and the child's own idempotency key nonetheless.
-        if source_item.status == ProductionBatchItemStatus::Cancelled
-            && source_item.task_id.is_none()
+        // An explicitly retried, never-dispatched leaf has no parent Task.
+        // Preserve the queue lineage and use the new attempt's own key.
+        if (source_item.status == ProductionBatchItemStatus::Cancelled
+            && source_item.task_id.is_none())
+            || is_restored_pending_retry(source_item)
         {
             return Ok((None, None));
         }
@@ -3284,6 +2677,24 @@ pub(crate) fn submission_is_uncertain(item: &ProductionBatchItem) -> bool {
     submission_failure_is_uncertain(item.error_code.as_deref(), item.error_message.as_deref())
 }
 
+// Deliberately separate from transient/automatic retry. Only the explicit
+// selection path can append an attempt, and that attempt still needs START.
+fn is_restored_pending_retry(item: &ProductionBatchItem) -> bool {
+    item.status == ProductionBatchItemStatus::Failed
+        && item.error_code.as_deref() == Some("RESTORED_INCOMPLETE_TASK")
+        && item.task_id.is_none()
+        && item.values_json[DIRECT_GENERATION_CONTEXT_KEY][RESTORED_PENDING_RETRY] == true
+        && ensure_restored_execution_known(&item.values_json).is_ok()
+        && direct_generation_context_from_json(&item.values_json)
+            .ok()
+            .flatten()
+            .is_some_and(|c| {
+                c.execution_type.is_some()
+                    && c.submission_idempotency_key.is_some()
+                    && c.parent_task_id.is_none()
+            })
+}
+
 fn is_safe_requeue_source(item: &ProductionBatchItem) -> bool {
     if submission_is_uncertain(item) || ensure_restored_execution_known(&item.values_json).is_err()
     {
@@ -3400,104 +2811,14 @@ pub(crate) fn build_retry_lineages_from_edges(
     Ok(lineages)
 }
 
-pub(crate) fn build_partial_resume_plan(
-    detail: &ProductionBatchDetail,
-) -> Result<ProductionPartialResumePlan, String> {
-    let lineages = build_retry_lineages(&detail.items)?;
-    let items_by_id = detail
-        .items
-        .iter()
-        .map(|item| (item.id.as_str(), item))
-        .collect::<HashMap<_, _>>();
-    let mut resolved = 0;
-    let mut auto_resumable = 0;
-    let mut review_required = 0;
-    let mut pending = 0;
-    let mut active = 0;
-    let mut entries = Vec::with_capacity(lineages.len());
+#[path = "production_queue_projection.rs"]
+pub(crate) mod projection;
+pub(crate) use projection::build_partial_resume_plan;
 
-    for lineage in lineages {
-        let root = items_by_id
-            .get(lineage.root_item_id.as_str())
-            .ok_or_else(|| retry_lineage_error("root item disappeared while building plan"))?;
-        let leaf = items_by_id
-            .get(lineage.leaf_item_id.as_str())
-            .ok_or_else(|| retry_lineage_error("leaf item disappeared while building plan"))?;
-        let (status, eligibility) = partial_resume_state(leaf);
-        match status {
-            PARTIAL_STATUS_RESOLVED => resolved += 1,
-            PARTIAL_STATUS_AUTO_RESUMABLE => auto_resumable += 1,
-            PARTIAL_STATUS_REVIEW_REQUIRED => review_required += 1,
-            PARTIAL_STATUS_PENDING => pending += 1,
-            PARTIAL_STATUS_ACTIVE => active += 1,
-            _ => unreachable!("partial resume state is closed over"),
-        }
-        entries.push(ProductionPartialResumeEntry {
-            root_item_id: lineage.root_item_id,
-            leaf_item_id: lineage.leaf_item_id,
-            ordinal: root.ordinal,
-            attempt_count: lineage.attempt_count,
-            status: status.to_owned(),
-            task_id: leaf.task_id.clone(),
-            error_code: leaf.error_code.clone(),
-            error_message: leaf.error_message.clone(),
-            eligibility: eligibility.to_owned(),
-        });
-    }
-
-    Ok(ProductionPartialResumePlan {
-        batch_id: detail.batch.id.as_str().to_owned(),
-        logical_total: entries.len(),
-        attempt_total: detail.items.len(),
-        resolved,
-        auto_resumable,
-        review_required,
-        pending,
-        active,
-        can_resume: detail.batch.archived_at.is_none()
-            && detail.batch.status != ProductionBatchStatus::Running
-            && pending == 0
-            && active == 0
-            && auto_resumable > 0,
-        entries,
-    })
-}
-
-fn partial_resume_state(item: &ProductionBatchItem) -> (&'static str, &'static str) {
-    match item.status {
-        ProductionBatchItemStatus::Succeeded => (PARTIAL_STATUS_RESOLVED, PARTIAL_ELIGIBILITY_NONE),
-        ProductionBatchItemStatus::Pending => (PARTIAL_STATUS_PENDING, PARTIAL_ELIGIBILITY_BLOCKED),
-        ProductionBatchItemStatus::Dispatching | ProductionBatchItemStatus::Dispatched => {
-            (PARTIAL_STATUS_ACTIVE, PARTIAL_ELIGIBILITY_BLOCKED)
-        }
-        ProductionBatchItemStatus::Failed
-        | ProductionBatchItemStatus::Cancelled
-        | ProductionBatchItemStatus::Skipped
-            if is_safe_requeue_source(item) =>
-        {
-            (
-                PARTIAL_STATUS_AUTO_RESUMABLE,
-                PARTIAL_ELIGIBILITY_AUTO_RESUMABLE,
-            )
-        }
-        ProductionBatchItemStatus::Failed
-        | ProductionBatchItemStatus::Cancelled
-        | ProductionBatchItemStatus::Skipped => (
-            PARTIAL_STATUS_REVIEW_REQUIRED,
-            PARTIAL_ELIGIBILITY_REVIEW_REQUIRED,
-        ),
-    }
-}
-
-fn build_retry_item(
-    source: &ProductionBatchItem,
-    batch_id: &ProductionBatchId,
-    ordinal: u32,
-    now: chrono::DateTime<chrono::Utc>,
-) -> ProductionBatchItem {
-    let id = ProductionBatchItemId::new();
-    let mut values_json = source.values_json.clone();
-    let workflow_batch = direct_generation_context_from_json(&source.values_json)
+/// A retry reuses frozen inputs, but its submission identity belongs to the new
+/// attempt. Apply this after any transactional reload of the source values.
+pub(crate) fn set_retry_identity(values_json: &mut Value, id: &ProductionBatchItemId) {
+    let workflow_batch = direct_generation_context_from_json(values_json)
         .ok()
         .flatten()
         .is_some_and(|context| is_workflow_execution_batch(&context));
@@ -3505,6 +2826,7 @@ fn build_retry_item(
         .get_mut(DIRECT_GENERATION_CONTEXT_KEY)
         .and_then(Value::as_object_mut)
     {
+        context.remove(RESTORED_PENDING_RETRY);
         if workflow_batch {
             context.insert(
                 "executionType".to_owned(),
@@ -3516,6 +2838,17 @@ fn build_retry_item(
             json!(format!("production-item:{}", id.as_str())),
         );
     }
+}
+
+fn build_retry_item(
+    source: &ProductionBatchItem,
+    batch_id: &ProductionBatchId,
+    ordinal: u32,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ProductionBatchItem {
+    let id = ProductionBatchItemId::new();
+    let mut values_json = source.values_json.clone();
+    set_retry_identity(&mut values_json, &id);
     ProductionBatchItem {
         id,
         batch_id: batch_id.clone(),
@@ -4176,6 +3509,7 @@ pub enum ProductionQueueError {
     InvalidInput(String),
     InvalidState(String),
     Busy(ProductionAdmissionView),
+    DeleteConflict,
     NotFound(String),
     Repository(RepositoryError),
 }
@@ -4191,6 +3525,7 @@ impl fmt::Display for ProductionQueueError {
                 formatter,
                 "PRODUCTION_QUEUE_BUSY: A production queue is already running. Pause or finish it before starting another queue."
             ),
+            Self::DeleteConflict => write!(formatter, "批次状态已变化，已保留。请刷新后再试。"),
             Self::NotFound(id) => write!(formatter, "PRODUCTION_BATCH_NOT_FOUND: {id}"),
             Self::Repository(error) => write!(formatter, "{error}"),
         }
@@ -4864,6 +4199,33 @@ mod tests {
         assert_eq!(plan.pending, 1);
         assert_eq!(plan.active, 1);
         assert!(!plan.can_resume);
+    }
+
+    #[test]
+    fn retry_projection_allows_paused_pending_siblings_but_not_running_or_archived() {
+        let batch_id = ProductionBatchId::new();
+        let mut detail = ProductionBatchDetail {
+            batch: batch("project-a", "retry audit", ProductionBatchStatus::Paused),
+            items: vec![
+                test_item_with_error(
+                    &batch_id,
+                    0,
+                    ProductionBatchItemStatus::Failed,
+                    None,
+                    "COMFY_TIMEOUT",
+                ),
+                test_item(&batch_id, 1, ProductionBatchItemStatus::Pending, None),
+            ],
+        };
+        assert!(super::projection::batch_allows_retry(&detail));
+        assert!(build_partial_resume_plan(&detail).unwrap().can_resume);
+        detail.batch.status = ProductionBatchStatus::Running;
+        assert!(!build_partial_resume_plan(&detail).unwrap().can_resume);
+        detail.batch.status = ProductionBatchStatus::Ready;
+        assert!(!build_partial_resume_plan(&detail).unwrap().can_resume);
+        detail.batch.status = ProductionBatchStatus::Paused;
+        detail.batch.archived_at = Some(Utc::now());
+        assert!(!build_partial_resume_plan(&detail).unwrap().can_resume);
     }
 
     #[test]

@@ -57,6 +57,31 @@ impl AssetRepository for SqliteAssetRepository {
         tx.commit().await.map_err(map_sqlx_error)
     }
 
+    async fn list_external_source_hash_matches(
+        &self,
+        project_id: &str,
+        hashes: &[String],
+    ) -> Result<Vec<Asset>, RepositoryError> {
+        if hashes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let values = serde_json::to_string(hashes).map_err(|error| {
+            RepositoryError::serialization("source digest lookup", error.to_string())
+        })?;
+        let rows = sqlx::query_as::<_, AssetRow>(&format!(
+            "{ASSET_SELECT} WHERE project_id=? AND source_task_id IS NULL
+             AND category IN ('source_image','source_video','source_audio')
+             AND sha256 IN (SELECT value FROM json_each(?))
+             ORDER BY sha256,id"
+        ))
+        .bind(project_id)
+        .bind(values)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        rows.into_iter().map(AssetRow::try_into_domain).collect()
+    }
+
     async fn find_external_import(
         &self,
         project_id: &str,
@@ -198,6 +223,36 @@ impl AssetRepository for SqliteAssetRepository {
             }
         }
         Ok(out)
+    }
+
+    async fn run_owns_output(
+        &self,
+        project_id: &str,
+        task_ids: &[TaskId],
+        asset_id: &AssetId,
+    ) -> Result<bool, RepositoryError> {
+        if task_ids.is_empty() {
+            return Ok(false);
+        }
+        let ids = serde_json::json!(task_ids.iter().map(TaskId::as_str).collect::<Vec<_>>());
+        let found: i64 = sqlx::query_scalar(
+            "WITH owned_tasks AS (
+                SELECT id FROM tasks WHERE project_id=?1 AND id IN (SELECT value FROM json_each(?3))
+             )
+             SELECT EXISTS (
+                 SELECT 1 FROM assets a WHERE a.id=?2 AND a.project_id=?1 AND (
+                     EXISTS (SELECT 1 FROM task_output_assets m WHERE m.asset_id=a.id
+                             AND m.task_id IN (SELECT id FROM owned_tasks))
+                     OR (a.source_task_id IN (SELECT id FROM owned_tasks) AND NOT EXISTS (
+                         SELECT 1 FROM task_output_assets m JOIN assets mapped ON mapped.id=m.asset_id
+                         WHERE m.task_id=a.source_task_id
+                     ))
+                 )
+             )",
+        )
+        .bind(project_id).bind(asset_id.as_str()).bind(ids.to_string())
+        .fetch_one(&self.pool).await.map_err(map_sqlx_error)?;
+        Ok(found != 0)
     }
 
     async fn find_by_id(&self, asset_id: &AssetId) -> Result<Option<Asset>, RepositoryError> {
@@ -463,6 +518,22 @@ impl AssetRepository for SqliteAssetRepository {
                     )));
                 }
                 Some(_) => {}
+            }
+        }
+
+        if let Some(operation) = crate::application::folder_import_journal::import_write_owner() {
+            for asset_id in asset_ids {
+                let pristine: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM folder_import_owned_resources g
+                        JOIN folder_batch_import_operations op ON op.id=g.operation_id
+                        WHERE g.operation_id=? AND op.project_id=? AND op.status='writing'
+                          AND g.resource_kind='asset' AND g.resource_id=? AND g.external_revision=0)",
+                )
+                .bind(&operation).bind(project_id).bind(asset_id.as_str())
+                .fetch_one(&mut *transaction).await.map_err(map_sqlx_error)?;
+                if pristine == 0 {
+                    return Err(RepositoryError::integrity("导入素材已有后续编辑，已保留。"));
+                }
             }
         }
 
@@ -1031,6 +1102,48 @@ mod tests {
             repository.find_by_id(&source_audio.id).await.unwrap(),
             Some(source_audio)
         );
+    }
+
+    #[tokio::test]
+    async fn targeted_review_scope_prefers_mapped_results_and_preserves_legacy_outputs() {
+        let (_directory, _pool, task, repo) = setup().await;
+        let target = asset(&task.id, "ast_scope_target");
+        let other = asset(&task.id, "ast_scope_other");
+        let ids = std::slice::from_ref(&task.id);
+        repo.insert_many(std::slice::from_ref(&target))
+            .await
+            .unwrap();
+        assert!(repo
+            .run_owns_output("project-1", ids, &target.id)
+            .await
+            .unwrap());
+        let mapping = TaskOutputAssetMapping {
+            task_id: task.id.clone(),
+            output_id: "mapped".into(),
+            ordinal: 0,
+            asset_id: other.id.clone(),
+            created_at: other.created_at,
+        };
+        repo.insert_generated_outputs(&[other.clone()], &[mapping])
+            .await
+            .unwrap();
+        // Legacy fallback is only used when the source task has no existing mappings.
+        assert!(!repo
+            .run_owns_output("project-1", ids, &target.id)
+            .await
+            .unwrap());
+        assert!(repo
+            .run_owns_output("project-1", ids, &other.id)
+            .await
+            .unwrap());
+        assert!(!repo
+            .run_owns_output("another-project", ids, &other.id)
+            .await
+            .unwrap());
+        assert!(!repo
+            .run_owns_output("project-1", &[TaskId::new()], &other.id)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

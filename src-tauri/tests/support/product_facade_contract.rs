@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 #[path = "creation_context_contract.rs"]
 mod creation_context_contract;
 
+#[path = "restore_batch_contract.rs"]
+mod restore_batch_contract;
+
 fn command_center(pool: &SqlitePool) -> Arc<ProjectCommandCenterService> {
     Arc::new(ProjectCommandCenterService::new(
         Arc::new(SqliteProjectCommandCenterRepository::new(pool.clone())),

@@ -7,9 +7,15 @@ use crate::application::ports::{
 };
 use crate::application::task_execution_registry::TaskExecutionRegistry;
 use crate::compiler::RecipeParser;
-use crate::domain::{Task, TaskDomainError, TaskError, TaskEventType, TaskStatus};
+use crate::domain::{Task, TaskDomainError, TaskError, TaskEventType, TaskId, TaskStatus};
+use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
-use std::{collections::HashSet, error::Error, fmt, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    sync::{Arc, Mutex as StateMutex},
+};
 use tokio::sync::Mutex;
 
 pub struct TaskRecoveryService {
@@ -25,6 +31,7 @@ pub struct TaskRecoveryService {
     task_update_sink: Arc<dyn TaskUpdateSink>,
     execution_registry: TaskExecutionRegistry,
     gate: Mutex<()>,
+    observations: StateMutex<RecoveryObservations>,
 }
 
 impl TaskRecoveryService {
@@ -57,6 +64,7 @@ impl TaskRecoveryService {
             task_update_sink,
             execution_registry: TaskExecutionRegistry::default(),
             gate: Mutex::new(()),
+            observations: StateMutex::new(RecoveryObservations::default()),
         }
     }
 
@@ -74,34 +82,88 @@ impl TaskRecoveryService {
     }
 
     pub async fn reconcile_active(&self) -> Result<RecoveryReport, TaskRecoveryError> {
-        let _gate = self.gate.lock().await;
-        let tasks = self.task_repository.list_active().await?;
-        if tasks.is_empty() {
-            return Ok(RecoveryReport::default());
+        self.reconcile(None, true).await
+    }
+
+    /// A production observer checks only the task it owns. User cancellation
+    /// bypasses offline backoff but does not create another execution.
+    pub async fn reconcile_task(
+        &self,
+        task_id: &TaskId,
+        user_requested: bool,
+    ) -> Result<RecoveryReport, TaskRecoveryError> {
+        self.reconcile(Some(task_id), user_requested).await
+    }
+
+    pub fn observe_connectivity(&self, connected: bool) {
+        let mut observations = self.observations.lock().expect("recovery observations");
+        if connected && observations.connected != Some(true) {
+            for seen in observations.tasks.values_mut() {
+                seen.next_probe = None;
+            }
         }
+        observations.connected = Some(connected);
+    }
 
-        let mut report = RecoveryReport {
-            examined: tasks.len() as u32,
-            ..RecoveryReport::default()
+    async fn reconcile(
+        &self,
+        only: Option<&TaskId>,
+        bypass_backoff: bool,
+    ) -> Result<RecoveryReport, TaskRecoveryError> {
+        let _gate = self.gate.lock().await;
+        let task_ids = if let Some(id) = only {
+            vec![id.clone()]
+        } else {
+            let ids: HashSet<_> = self
+                .task_repository
+                .list_active()
+                .await?
+                .into_iter()
+                .map(|task| task.id)
+                .collect();
+            self.observations
+                .lock()
+                .expect("recovery observations")
+                .tasks
+                .retain(|id, _| ids.contains(id));
+            ids.into_iter().collect()
         };
-
+        let mut report = RecoveryReport::default();
         let mut local_tasks = Vec::new();
         let mut external_tasks = Vec::new();
-        for task in tasks {
-            // Sync and startup recovery must not compete with a live uploader,
-            // submitter or collector. Ownership is registered before DB creation.
-            if self.execution_registry.contains(&task.id) {
+        for id in task_ids {
+            // Do not compete with a live worker. It registers ownership before
+            // creating the Task. Re-read once as it may just have finished.
+            if self.execution_registry.contains(&id) {
+                report.examined += 1;
                 report.deferred += 1;
                 continue;
             }
-            // A worker may finish between list_active and the ownership check.
-            let Some(task) = self.task_repository.find_by_id(&task.id).await? else {
+            let task = self.task_repository.find_by_id(&id).await?;
+            let Some(task) = task.filter(|task| !task.status.is_terminal()) else {
+                self.forget_observation(&id);
                 continue;
             };
-            if task.status.is_terminal() {
+            report.examined += 1;
+            let (unseen, waiting) = {
+                let state = self.observations.lock().expect("recovery observations");
+                let seen = state.tasks.get(&task.id);
+                (
+                    seen.is_none(),
+                    seen.is_some_and(|seen| {
+                        seen.status == task.status
+                            && seen.prompt_id == task.prompt_id
+                            && seen.next_probe.is_some_and(|at| self.clock.now() < at)
+                    }),
+                )
+            };
+            if waiting && !bypass_backoff {
+                report.deferred += 1;
                 continue;
             }
-            self.record_recovery_started(&task).await?;
+            if unseen {
+                self.record_recovery_started(&task).await?;
+            }
             if task.prompt_id.is_some() {
                 external_tasks.push(task);
             } else {
@@ -118,15 +180,17 @@ impl TaskRecoveryService {
             return Ok(report);
         }
 
+        // One health request per pass, regardless of the number of Tasks.
         let availability = self.comfy_adapter.health_check().await;
         for task in external_tasks {
             let outcome = match &availability {
                 Err(error) if is_offline_error(error) => {
-                    self.record_deferred(&task, "COMFY_OFFLINE").await?;
+                    self.record_deferred(&task, recovery_connection_reason(error))
+                        .await?;
                     RecoveryOutcome::Deferred
                 }
                 Err(error) => {
-                    self.record_unresolved(&task, &format!("COMFY_UNAVAILABLE: {error}"))
+                    self.record_unresolved(&task, &format!("COMFY_UNAVAILABLE: {}", error.kind()))
                         .await?;
                     RecoveryOutcome::Unresolved
                 }
@@ -136,6 +200,14 @@ impl TaskRecoveryService {
         }
 
         Ok(report)
+    }
+
+    fn forget_observation(&self, task_id: &TaskId) {
+        self.observations
+            .lock()
+            .expect("recovery observations")
+            .tasks
+            .remove(task_id);
     }
 
     async fn reconcile_local_task(
@@ -185,12 +257,16 @@ impl TaskRecoveryService {
             Ok(history) => Some(history),
             Err(ComfyAdapterError::HistoryNotFound(_)) => None,
             Err(error) if is_offline_error(&error) => {
-                self.record_deferred(&task, "COMFY_OFFLINE").await?;
+                self.record_deferred(&task, recovery_connection_reason(&error))
+                    .await?;
                 return Ok(RecoveryOutcome::Deferred);
             }
             Err(error) => {
-                self.record_submission_uncertain(&task, &format!("HISTORY_CHECK_FAILED: {error}"))
-                    .await?;
+                self.record_submission_uncertain(
+                    &task,
+                    &format!("HISTORY_CHECK_FAILED: {}", error.kind()),
+                )
+                .await?;
                 return Ok(RecoveryOutcome::Unresolved);
             }
         };
@@ -251,12 +327,16 @@ impl TaskRecoveryService {
         let queue = match self.comfy_adapter.get_queue_state().await {
             Ok(queue) => queue,
             Err(error) if is_offline_error(&error) => {
-                self.record_deferred(&task, "COMFY_OFFLINE").await?;
+                self.record_deferred(&task, recovery_connection_reason(&error))
+                    .await?;
                 return Ok(RecoveryOutcome::Deferred);
             }
             Err(error) => {
-                self.record_submission_uncertain(&task, &format!("QUEUE_CHECK_FAILED: {error}"))
-                    .await?;
+                self.record_submission_uncertain(
+                    &task,
+                    &format!("QUEUE_CHECK_FAILED: {}", error.kind()),
+                )
+                .await?;
                 return Ok(RecoveryOutcome::Unresolved);
             }
         };
@@ -291,10 +371,11 @@ impl TaskRecoveryService {
     ) -> Result<RecoveryOutcome, TaskRecoveryError> {
         if let Err(error) = self.comfy_adapter.cancel_prompt(prompt_id).await {
             if is_offline_error(&error) {
-                self.record_deferred(task, "COMFY_OFFLINE").await?;
+                self.record_deferred(task, recovery_connection_reason(&error))
+                    .await?;
                 return Ok(RecoveryOutcome::Deferred);
             }
-            self.record_unresolved(task, &format!("CANCEL_CHECK_FAILED: {error}"))
+            self.record_unresolved(task, &format!("CANCEL_CHECK_FAILED: {}", error.kind()))
                 .await?;
             return Ok(RecoveryOutcome::Unresolved);
         }
@@ -303,11 +384,12 @@ impl TaskRecoveryService {
             Ok(history) => Some(history),
             Err(ComfyAdapterError::HistoryNotFound(_)) => None,
             Err(error) if is_offline_error(&error) => {
-                self.record_deferred(task, "COMFY_OFFLINE").await?;
+                self.record_deferred(task, recovery_connection_reason(&error))
+                    .await?;
                 return Ok(RecoveryOutcome::Deferred);
             }
             Err(error) => {
-                self.record_unresolved(task, &format!("HISTORY_CHECK_FAILED: {error}"))
+                self.record_unresolved(task, &format!("HISTORY_CHECK_FAILED: {}", error.kind()))
                     .await?;
                 return Ok(RecoveryOutcome::Unresolved);
             }
@@ -340,11 +422,12 @@ impl TaskRecoveryService {
         let queue = match self.comfy_adapter.get_queue_state().await {
             Ok(queue) => queue,
             Err(error) if is_offline_error(&error) => {
-                self.record_deferred(task, "COMFY_OFFLINE").await?;
+                self.record_deferred(task, recovery_connection_reason(&error))
+                    .await?;
                 return Ok(RecoveryOutcome::Deferred);
             }
             Err(error) => {
-                self.record_unresolved(task, &format!("QUEUE_CHECK_FAILED: {error}"))
+                self.record_unresolved(task, &format!("QUEUE_CHECK_FAILED: {}", error.kind()))
                     .await?;
                 return Ok(RecoveryOutcome::Unresolved);
             }
@@ -578,32 +661,38 @@ impl TaskRecoveryService {
 
     async fn record_recovery_started(&self, task: &Task) -> Result<(), TaskRecoveryError> {
         self.record_recovery_event(task, TaskEventType::TaskRecoveryStarted, None)
-            .await
+            .await?;
+        self.observations
+            .lock()
+            .expect("recovery observations")
+            .tasks
+            .insert(task.id.clone(), RecoveryObservation::new(task));
+        Ok(())
     }
 
     async fn record_succeeded(&self, task: &Task, reason: &str) -> Result<(), TaskRecoveryError> {
-        self.record_recovery_event(
+        self.record_observation(
             task,
             TaskEventType::TaskRecoverySucceeded,
-            Some(serde_json::json!({ "reason": reason })),
+            serde_json::json!({ "reason": reason }),
         )
         .await
     }
 
     async fn record_deferred(&self, task: &Task, reason: &str) -> Result<(), TaskRecoveryError> {
-        self.record_recovery_event(
+        self.record_observation(
             task,
             TaskEventType::TaskRecoveryDeferred,
-            Some(serde_json::json!({ "reason": reason })),
+            serde_json::json!({ "reason": reason }),
         )
         .await
     }
 
     async fn record_unresolved(&self, task: &Task, reason: &str) -> Result<(), TaskRecoveryError> {
-        self.record_recovery_event(
+        self.record_observation(
             task,
             TaskEventType::TaskRecoveryUnresolved,
-            Some(serde_json::json!({ "reason": reason })),
+            serde_json::json!({ "reason": reason }),
         )
         .await
     }
@@ -613,16 +702,73 @@ impl TaskRecoveryService {
         task: &Task,
         reason: &str,
     ) -> Result<(), TaskRecoveryError> {
-        self.record_recovery_event(
+        self.record_observation(
             task,
             TaskEventType::TaskRecoveryUnresolved,
-            Some(serde_json::json!({
+            serde_json::json!({
                 "code": "SUBMISSION_STATE_UNCERTAIN",
                 "reason": reason,
                 "promptId": task.prompt_id,
-            })),
+            }),
         )
         .await
+    }
+
+    async fn record_observation(
+        &self,
+        task: &Task,
+        event_type: TaskEventType,
+        mut payload: serde_json::Value,
+    ) -> Result<(), TaskRecoveryError> {
+        let now = self.clock.now();
+        let evidence = (event_type.clone(), payload.clone());
+        let deferred = event_type == TaskEventType::TaskRecoveryDeferred;
+        let repeats = {
+            let mut state = self.observations.lock().expect("recovery observations");
+            let seen = state
+                .tasks
+                .entry(task.id.clone())
+                .or_insert_with(|| RecoveryObservation::new(task));
+            if !task.status.is_terminal()
+                && seen.status == task.status
+                && seen.prompt_id == task.prompt_id
+                && seen.evidence.as_ref() == Some(&evidence)
+            {
+                seen.suppressed = seen.suppressed.saturating_add(1);
+                if deferred {
+                    seen.next_probe = Some(now + recovery_backoff(seen.suppressed));
+                }
+                if seen.suppressed % 16 == 0 {
+                    tracing::info!(
+                        suppressed = seen.suppressed,
+                        reason = payload["reason"].as_str(),
+                        "repeated recovery observations suppressed"
+                    );
+                }
+                return Ok(());
+            }
+            seen.suppressed
+        };
+        if repeats > 0 {
+            payload["suppressedObservations"] = serde_json::json!(repeats);
+        }
+        self.record_recovery_event(task, event_type, Some(payload))
+            .await?;
+        if task.status.is_terminal() {
+            self.forget_observation(&task.id);
+        } else {
+            let mut next = RecoveryObservation::new(task);
+            next.evidence = Some(evidence);
+            if deferred {
+                next.next_probe = Some(now + recovery_backoff(0));
+            }
+            self.observations
+                .lock()
+                .expect("recovery observations")
+                .tasks
+                .insert(task.id.clone(), next);
+        }
+        Ok(())
     }
 
     async fn record_recovery_event(
@@ -637,6 +783,44 @@ impl TaskRecoveryService {
             .await?;
         self.task_update_sink.publish(task);
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecoveryObservations {
+    tasks: HashMap<TaskId, RecoveryObservation>,
+    connected: Option<bool>,
+}
+
+struct RecoveryObservation {
+    status: TaskStatus,
+    prompt_id: Option<String>,
+    evidence: Option<(TaskEventType, serde_json::Value)>,
+    next_probe: Option<DateTime<Utc>>,
+    suppressed: u32,
+}
+
+impl RecoveryObservation {
+    fn new(task: &Task) -> Self {
+        Self {
+            status: task.status,
+            prompt_id: task.prompt_id.clone(),
+            evidence: None,
+            next_probe: None,
+            suppressed: 0,
+        }
+    }
+}
+
+fn recovery_backoff(repeats: u32) -> Duration {
+    Duration::seconds((2_i64 << repeats.min(4)).min(30))
+}
+
+fn recovery_connection_reason(error: &ComfyAdapterError) -> &'static str {
+    match error {
+        ComfyAdapterError::Offline(_) => "COMFY_OFFLINE",
+        ComfyAdapterError::StreamDisconnected(_) => "COMFY_STREAM_DISCONNECTED",
+        _ => "COMFY_TIMEOUT",
     }
 }
 
@@ -712,7 +896,9 @@ impl From<TaskDomainError> for TaskRecoveryError {
 fn is_offline_error(error: &ComfyAdapterError) -> bool {
     matches!(
         error,
-        ComfyAdapterError::Offline(_) | ComfyAdapterError::Timeout(_)
+        ComfyAdapterError::Offline(_)
+            | ComfyAdapterError::Timeout(_)
+            | ComfyAdapterError::StreamDisconnected(_)
     )
 }
 
@@ -820,7 +1006,7 @@ outputs:
     #[derive(Clone)]
     struct RecoveryAdapter {
         fail_first_download: bool,
-        online: bool,
+        online: Arc<std::sync::atomic::AtomicBool>,
         history: Option<ComfyHistory>,
         queue: ComfyQueueState,
         counters: Arc<Mutex<AdapterCounters>>,
@@ -830,7 +1016,7 @@ outputs:
     impl ComfyAdapter for RecoveryAdapter {
         async fn health_check(&self) -> Result<ComfyHealth, ComfyAdapterError> {
             self.counters.lock().unwrap().health += 1;
-            if !self.online {
+            if !self.online.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(ComfyAdapterError::Offline("test offline".to_owned()));
             }
             Ok(ComfyHealth {
@@ -1065,7 +1251,7 @@ outputs:
     ) -> RecoveryAdapter {
         RecoveryAdapter {
             fail_first_download: false,
-            online,
+            online: Arc::new(std::sync::atomic::AtomicBool::new(online)),
             history,
             queue,
             counters: Arc::new(Mutex::new(AdapterCounters::default())),
@@ -1477,6 +1663,104 @@ outputs:
         assert_eq!(counters.cancel, 0);
         assert_eq!(counters.submit, 0);
         assert_eq!(counters.upload, 0);
+    }
+
+    #[tokio::test]
+    async fn scoped_offline_observation_is_bounded_and_recovers_existing_prompt() {
+        struct TestClock(std::sync::atomic::AtomicI64);
+        impl Clock for TestClock {
+            fn now(&self) -> DateTime<Utc> {
+                FixedClock.now()
+                    + Duration::milliseconds(self.0.load(std::sync::atomic::Ordering::SeqCst))
+            }
+        }
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let mut harness = setup(adapter(
+            false,
+            Some(success_history()),
+            ComfyQueueState {
+                running_prompt_ids: vec![],
+                pending_prompt_ids: vec![],
+            },
+        ))
+        .await;
+        let clock = Arc::new(TestClock(std::sync::atomic::AtomicI64::new(0)));
+        harness.service.clock = clock.clone();
+        let task = submitted_task(&harness.task_repository, TaskStatus::Running).await;
+        snapshot_for(&harness.snapshot_repository, &task).await;
+        let unrelated = submitted_task(&harness.task_repository, TaskStatus::Running).await;
+
+        // Probe at 0, 2 and 6 seconds. Intervening cycles should be suppressed
+        // and the audit should still contain exactly the first start/deferral.
+        for (ms, probes) in [
+            (0, 1),
+            (1500, 1),
+            (2000, 2),
+            (5250, 2),
+            (6000, 3),
+            (6550, 3),
+        ] {
+            clock.0.store(ms, SeqCst);
+            let report = harness
+                .service
+                .reconcile_task(&task.id, false)
+                .await
+                .unwrap();
+            assert_eq!((report.examined, report.deferred), (1, 1));
+            assert_eq!(harness.adapter.counters.lock().unwrap().health, probes);
+        }
+        let events = harness.task_repository.list_events(&task.id).await.unwrap();
+        for ty in [
+            TaskEventType::TaskRecoveryStarted,
+            TaskEventType::TaskRecoveryDeferred,
+        ] {
+            assert_eq!(
+                events.iter().filter(|event| event.event_type == ty).count(),
+                1
+            );
+        }
+        assert!(!harness
+            .task_repository
+            .list_events(&unrelated.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|event| event.event_type == TaskEventType::TaskRecoveryStarted));
+
+        harness.adapter.online.store(true, SeqCst);
+        harness.service.observe_connectivity(true);
+        assert_eq!(
+            harness
+                .service
+                .reconcile_task(&task.id, false)
+                .await
+                .unwrap()
+                .succeeded,
+            1
+        );
+        let recovered = harness
+            .task_repository
+            .find_by_id(&task.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.prompt_id, task.prompt_id);
+        assert_eq!(recovered.status, TaskStatus::Succeeded);
+        let events = harness.task_repository.list_events(&task.id).await.unwrap();
+        assert!(events.iter().any(|event| event.event_type
+            == TaskEventType::TaskRecoverySucceeded
+            && event
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("suppressedObservations"))
+                == Some(&json!(2))));
+        let counters = harness.adapter.counters.lock().unwrap().clone();
+        assert_eq!(
+            (counters.health, counters.submit, counters.download),
+            (4, 0, 1)
+        );
+        assert_eq!(super::recovery_backoff(99), Duration::seconds(30));
     }
 
     #[tokio::test]

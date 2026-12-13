@@ -425,6 +425,10 @@
                   "type": "string",
                   "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
                 },
+                "subject_source_only": {
+                  "type": "boolean",
+                  "description": "Use this image only inside the linked Subject definitions, not as a standalone shot reference."
+                },
                 "definition": {
                   "type": "string",
                   "minLength": 1
@@ -683,6 +687,14 @@
           "continuity": {
             "type": "object",
             "properties": {
+              "event_driven": {
+                "type": "boolean",
+                "description": "Compile authored event actions in timeline order into each shot."
+              },
+              "render_handoffs": {
+                "type": "boolean",
+                "description": "Render verified opening state after a cut or at the start of a linked clip."
+              },
               "from_previous": {
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"

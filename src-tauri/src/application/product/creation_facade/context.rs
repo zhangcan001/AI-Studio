@@ -126,6 +126,11 @@ fn stage(value: &str) -> Result<ShotStage, ProductError> {
 
 fn shot_error(error: ShotServiceError) -> ProductError {
     match error {
+        ShotServiceError::ResultRejected => ProductError::new(
+            "RESULT_REJECTED",
+            "此结果已退回，请先重新审核后再选用。",
+            None,
+        ),
         ShotServiceError::NotFound(_) => ProductError::new(
             "PROJECT_SCOPE_VIOLATION",
             "镜头不存在或不属于当前项目。",

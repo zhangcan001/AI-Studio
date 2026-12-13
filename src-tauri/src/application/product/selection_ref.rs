@@ -11,7 +11,42 @@ pub struct ExactGeneratorSelection {
     pub recipe_id: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GeneratorSelectionSource {
+    Explicit,
+    Shot,
+    ProjectDefault,
+    ProjectMode,
+    #[default]
+    Catalog,
+}
+
+pub(crate) async fn active_exact_pair(
+    definitions: &dyn crate::application::ports::GenerationDefinitionRepository,
+    admission: &dyn crate::application::generation_service::NewGenerationAdmission,
+    pair: &ExactGeneratorSelection,
+) -> Result<
+    Option<crate::application::ports::GenerationDefinition>,
+    crate::application::ports::RepositoryError,
+> {
+    if !admission
+        .is_available_for_new_generation(&pair.workflow_version_id, &pair.recipe_id)
+        .await?
+    {
+        return Ok(None);
+    }
+    Ok(definitions
+        .find_active(&pair.workflow_version_id, &pair.recipe_id)
+        .await?
+        .filter(|definition| pair.matches(&definition.workflow_version_id, &definition.recipe_id)))
+}
+
 impl ExactGeneratorSelection {
+    pub fn matches(&self, workflow_version_id: &str, recipe_id: &str) -> bool {
+        self.workflow_version_id == workflow_version_id && self.recipe_id == recipe_id
+    }
+
     pub fn encode(&self) -> Result<String, ProductError> {
         if self.workflow_version_id.trim().is_empty() || self.recipe_id.trim().is_empty() {
             return Err(ProductError::invalid_selection());

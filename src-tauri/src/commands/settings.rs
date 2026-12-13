@@ -211,6 +211,7 @@ pub struct ProjectStorageUsageView {
 pub struct StorageSummaryView {
     pub current_data_root: String,
     pub default_data_root: String,
+    pub default_database_project_count: Option<i64>,
     pub persisted_custom_root: Option<String>,
     pub pending_migration_target: Option<String>,
     pub env_override_active: bool,
@@ -234,6 +235,15 @@ pub async fn storage_summary_get(
         .map_err(|error| AppError::internal(error.to_string()))?;
     let data_dirs = state.system.data_dirs.clone();
     let default_data_root = state.system.default_data_root.clone();
+    let default_database_project_count = if default_data_root.as_path() != data_dirs.root.as_path()
+    {
+        crate::infrastructure::database::pool::startup_database_project_count(
+            &default_data_root.join("app.db"),
+        )
+        .await
+    } else {
+        Some(projects.len() as i64)
+    };
     let project_pairs: Vec<(String, String, std::path::PathBuf)> = projects
         .into_iter()
         .map(|project| {
@@ -266,7 +276,9 @@ pub async fn storage_summary_get(
         StorageSummaryView {
             current_data_root: data_dirs.root.to_string_lossy().into_owned(),
             default_data_root: default_data_root.to_string_lossy().into_owned(),
+            default_database_project_count,
             persisted_custom_root: read_persisted_data_root()
+                .filter(|path| path.as_path() != default_data_root.as_path())
                 .map(|path| path.to_string_lossy().into_owned()),
             pending_migration_target: crate::infrastructure::filesystem::pending_data_root()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -342,13 +354,30 @@ pub async fn storage_data_root_pick_and_set(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn storage_data_root_cancel_migration() -> Result<(), AppError> {
-    crate::infrastructure::filesystem::cancel_pending_data_root_migration()
+pub async fn storage_data_root_cancel_migration(
+    state: tauri::State<'_, AppState>,
+) -> Result<(), AppError> {
+    crate::infrastructure::filesystem::cancel_pending_data_root_migration(
+        &state.system.data_dirs.root,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn storage_data_root_reset() -> Result<(), AppError> {
-    crate::infrastructure::filesystem::clear_persisted_data_root()
+pub async fn storage_data_root_reset(state: tauri::State<'_, AppState>) -> Result<(), AppError> {
+    let _admission = state
+        .production
+        .queue
+        .acquire_runtime_configuration_admission()
+        .await;
+    let activity = state.system.diagnostics.runtime_activity_status().await?;
+    if activity.active_task_count > 0 || activity.production_busy {
+        return Err(AppError::invalid_input(
+            "请等待生成任务和生产队列结束后再切换数据库。",
+        ));
+    }
+    crate::infrastructure::filesystem::clear_persisted_data_root(&state.system.default_data_root)
+        .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -381,6 +410,7 @@ pub struct RejectedCleanupResultView {
     pub inspected: usize,
     pub deleted_count: usize,
     pub skipped_in_use: usize,
+    pub blocked_reasons: Vec<String>,
     pub freed_bytes: u64,
 }
 
@@ -418,47 +448,32 @@ pub async fn storage_cleanup_rejected_videos(
         Ok((count, ids))
     })
     .await?;
-    if candidate_ids.is_empty() {
-        return Ok(RejectedCleanupResultView {
-            inspected: 0,
-            deleted_count: 0,
-            skipped_in_use: 0,
-            freed_bytes: 0,
-        });
-    }
     let mut report = RejectedCleanupResultView {
         inspected: 0,
         deleted_count: 0,
         skipped_in_use: 0,
+        blocked_reasons: Vec::new(),
         freed_bytes: 0,
     };
+    // This command no longer attempts generic deletion. File-only reclamation
+    // needs a separate transaction and recovery contract; removal here would
+    // erase evidence or race a reviewer changing the decision.
     for ids in candidate_ids.chunks(100) {
-        let inspection = state
+        let references = state
             .assets
             .deletion
-            .inspect(&project_id, ids)
+            .references(&project_id, ids)
             .await
-            .map_err(|e| AppError::internal(e.to_string()))?;
-        report.inspected += inspection.items.len();
-        report.skipped_in_use += inspection.blocked.len();
-        if inspection.deletable.is_empty() {
-            continue;
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        report.inspected += ids.len();
+        report.skipped_in_use += ids.len();
+        for asset in references {
+            for reason in asset.blocking_reasons() {
+                if !report.blocked_reasons.contains(&reason) && report.blocked_reasons.len() < 8 {
+                    report.blocked_reasons.push(reason);
+                }
+            }
         }
-        let deleted = state
-            .assets
-            .deletion
-            .delete(&project_id, &inspection.deletable)
-            .await
-            .map_err(|e| AppError::internal(e.to_string()))?;
-        report.deleted_count += deleted.deleted_count;
-        report.freed_bytes = report.freed_bytes.saturating_add(
-            inspection
-                .items
-                .iter()
-                .filter(|i| i.can_delete)
-                .map(|i| i.file_size)
-                .sum::<u64>(),
-        );
     }
     Ok(report)
 }

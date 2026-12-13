@@ -123,7 +123,7 @@ describe("product facade client", () => {
     expect(error.details.technicalDetails).toBeDefined();
   });
   it("exposes product types without raw generator identity", () => {
-    expectTypeOf<keyof GeneratorOption>().exclude<"selectionRef" | "name" | "version" | "mode" | "mediaKind" | "availability" | "availabilityReason" | "recommended" | "fields" | "resolutionPresets" | "persistentInputs">().toEqualTypeOf<never>();
+    expectTypeOf<keyof GeneratorOption>().exclude<"selectionRef" | "name" | "version" | "mode" | "mediaKind" | "availability" | "availabilityReason" | "recommended" | "fields" | "resolutionPresets" | "persistentInputs" | "selectionSource" | "needsConfirmation" | "capabilities">().toEqualTypeOf<never>();
     expectTypeOf(productClient.project.getOverview).returns.resolves.toEqualTypeOf<ProjectOverview>();
     expectTypeOf(productClient.run.get).returns.resolves.toEqualTypeOf<ProductRun>();
   });

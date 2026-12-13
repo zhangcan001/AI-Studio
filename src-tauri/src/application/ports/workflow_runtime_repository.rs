@@ -56,6 +56,19 @@ pub struct WorkflowDeletionCounts {
 pub trait WorkflowRuntimeRepository: Send + Sync {
     async fn list_versions(&self) -> Result<Vec<RuntimeWorkflowVersionRecord>, RepositoryError>;
 
+    /// Match exact API bytes only. Implementations should avoid loading unrelated graphs.
+    async fn list_versions_for_sha(
+        &self,
+        workflow_sha256: &str,
+    ) -> Result<Vec<RuntimeWorkflowVersionRecord>, RepositoryError> {
+        Ok(self
+            .list_versions()
+            .await?
+            .into_iter()
+            .filter(|version| version.workflow_sha256 == workflow_sha256)
+            .collect())
+    }
+
     async fn list_versions_for_workflow(
         &self,
         workflow_id: &str,

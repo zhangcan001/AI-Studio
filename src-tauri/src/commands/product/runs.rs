@@ -3,8 +3,9 @@ use crate::{
     application::product::{
         error::ProductError,
         run_facade::{
-            ProductRun, ProductRunFacade, RunDetailServices, RunList, RunListFilter, RunRef,
-            RunResult, RunResultReviewRequest, RunRetryRequest,
+            ProductRun, ProductRunFacade, RunActivitySummary, RunDetailServices, RunPageRequest,
+            RunRef, RunResult, RunResultReviewRequest, RunRetryRequest, RunSummaryPage,
+            ShotRunStateRequest, ShotRunStates,
         },
     },
 };
@@ -16,6 +17,36 @@ fn runs(state: &AppState) -> ProductRunFacade {
         state.production.orchestrator.clone(),
         state.tasks.query.clone(),
     )
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_run_page(
+    state: State<'_, AppState>,
+    request: RunPageRequest,
+) -> Result<RunSummaryPage, ProductError> {
+    runs(&state)
+        .page(state.production.run_summaries.as_ref(), request)
+        .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_run_activity_summary(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<RunActivitySummary, ProductError> {
+    runs(&state)
+        .activity(state.production.run_summaries.as_ref(), project_id)
+        .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_run_shot_states(
+    state: State<'_, AppState>,
+    request: ShotRunStateRequest,
+) -> Result<ShotRunStates, ProductError> {
+    runs(&state)
+        .shot_run_states(state.production.run_summaries.as_ref(), request)
+        .await
 }
 
 fn run_details(state: &AppState) -> RunDetailServices<'_> {
@@ -110,18 +141,6 @@ pub async fn product_run_retry(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub async fn product_run_list(
-    state: State<'_, AppState>,
-    project_id: String,
-    filter: RunListFilter,
-    cursor: Option<String>,
-) -> Result<RunList, ProductError> {
-    runs(&state)
-        .list(&project_id, filter, cursor.as_deref())
-        .await
-}
-
-#[tauri::command(rename_all = "camelCase")]
 pub async fn product_run_start(
     state: State<'_, AppState>,
     project_id: String,
@@ -130,15 +149,19 @@ pub async fn product_run_start(
     let admission = state.production.admission.clone();
     runs(&state)
         .start(&project_id, run_ref, move |project, batch| async move {
-            admission.start(&project, &batch).await.map_err(|error| {
-                let mut result = ProductError::new(
-                    "RUN_START_BLOCKED",
-                    "当前无法启动，请检查运行环境和输入。",
-                    Some("REVIEW_RUN"),
-                );
-                result.details.technical_details = Some(error.to_string());
-                result
-            })
+            admission
+                .request_start(&project, &batch)
+                .await
+                .map(|_| ())
+                .map_err(|error| {
+                    let mut result = ProductError::new(
+                        "RUN_START_BLOCKED",
+                        "当前无法启动，请检查运行环境和输入。",
+                        Some("REVIEW_RUN"),
+                    );
+                    result.details.technical_details = Some(error.to_string());
+                    result
+                })
         })
         .await
 }
@@ -170,8 +193,8 @@ pub async fn product_run_cancel(
         return Ok(run);
     }
     // Stale tasks (no live worker after a crash) are reconciled right away.
-    let _ = state.tasks.recovery.reconcile_active().await;
     if let Ok(id) = crate::domain::TaskId::parse(task_id) {
+        let _ = state.tasks.recovery.reconcile_task(&id, true).await;
         let _ = state
             .tasks
             .recovery
@@ -181,8 +204,7 @@ pub async fn product_run_cancel(
     runs(&state).get(&project_id, run_ref).await
 }
 
-/// Deletes a finished run record: a task record is hidden, a queue batch
-/// record is removed. Generated videos and library assets are always kept.
+/// Hides finished runs from the list without deleting tasks, batches or assets.
 #[tauri::command]
 pub async fn product_run_delete(
     state: State<'_, AppState>,
@@ -205,9 +227,12 @@ pub async fn product_run_delete(
         RunSource::QueueBatch => state
             .production
             .queue
-            .discard(&project_id, &run_ref.id)
+            .hide_terminal_history(&project_id, &run_ref.id)
             .await
             .map_err(|error| match error {
+                crate::application::production_queue_service::ProductionQueueError::DeleteConflict => {
+                    ProductError::new("RUN_DELETE_CONFLICT", "批次状态已变化，未删除记录。", None)
+                }
                 crate::application::production_queue_service::ProductionQueueError::InvalidState(_) => {
                     ProductError::new("RUN_DELETE_ACTIVE", "队列里还有未结束的任务，请先取消再删除。", None)
                 }

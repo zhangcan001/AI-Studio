@@ -759,3 +759,7 @@ dialog.storyboard-review:not([open]) { display: none; }
 .storyboard-export-receipt-head p { margin: 0; font-weight: 500; color: var(--studio-text); }
 .storyboard-export-receipt-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .storyboard-export-receipt small { color: var(--studio-text-muted); font-size: 11.5px; }
+
+.creation-draft-conflict { flex: none; max-height: 10rem; overflow: auto; overflow-wrap: anywhere; }
+.creation-draft-conflict summary { cursor: pointer; color: var(--studio-warning); }
+.creation-draft-conflict p { white-space: pre-wrap; margin: .4rem 0; }

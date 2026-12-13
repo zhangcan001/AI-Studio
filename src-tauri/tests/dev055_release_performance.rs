@@ -1504,7 +1504,7 @@ async fn performance_harness() -> PerformanceHarness {
         comfy_service.clone(),
         lifecycle.clone(),
         queue_service.clone(),
-        directory.path().join("logs"),
+        Arc::new(Vec::new),
         LoggingStatus {
             available: false,
             retention_days: 7,

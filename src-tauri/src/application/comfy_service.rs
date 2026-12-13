@@ -136,6 +136,10 @@ impl ComfyRuntime {
         self.handle.clone()
     }
 
+    pub(crate) fn memory_adapter_snapshot(&self) -> (Arc<dyn ComfyAdapter>, u64) {
+        (self.handle.current(), self.handle.object_info_generation())
+    }
+
     pub fn config(&self) -> ComfyConnectionConfig {
         self.config
             .read()

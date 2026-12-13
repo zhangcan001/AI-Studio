@@ -272,179 +272,13 @@ async fn legacy_counts(pool: &sqlx::SqlitePool) -> Vec<i64> {
     counts
 }
 
-async fn remove_022_for_upgrade_fixture(pool: &sqlx::SqlitePool) {
-    for table in [
-        "shot_reference_set_bindings",
-        "shot_profile_bindings",
-        "reference_set_items",
-        "costume_variants",
-        "character_profiles",
-        "scene_profiles",
-        "prop_profiles",
-        "style_profiles",
-        "reference_sets",
-        "profile_revisions",
-    ] {
-        sqlx::query(&format!("DROP TABLE {table}"))
-            .execute(pool)
-            .await
-            .expect("022 table should be removable in isolated upgrade fixture");
-    }
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 22")
-        .execute(pool)
-        .await
-        .expect("022 migration marker should be removable in isolated fixture");
-}
-
-async fn remove_024_for_upgrade_fixture(pool: &sqlx::SqlitePool) {
-    // The current schema is applied by initialize(). Replaying 024..046 in
-    // this isolated fixture must first drop the later objects and indexes.
-    for statement in [
-        "DROP TABLE IF EXISTS shot_story_entity_bindings",
-        "DROP TABLE IF EXISTS story_entity_images",
-        "DROP TABLE IF EXISTS story_entities",
-        "DROP TABLE IF EXISTS production_deferred_starts",
-        "DROP TABLE IF EXISTS shot_video_input_assets",
-        "DROP TABLE IF EXISTS shot_video_input_sets",
-        "DROP TABLE IF EXISTS external_asset_imports",
-        "DROP INDEX IF EXISTS idx_shot_video_input_assets_asset",
-        "DROP INDEX IF EXISTS idx_shots_project_identity",
-        "DROP INDEX IF EXISTS idx_assets_project_identity",
-    ] {
-        sqlx::query(statement)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|error| {
-                panic!("043 object should be removable before replay ({statement}): {error}")
-            });
-    }
-    for statement in [
-        "DROP INDEX IF EXISTS uq_production_batch_items_project_submission_key",
-        "DROP INDEX IF EXISTS idx_production_batch_items_project_submission_key",
-        "ALTER TABLE production_batch_items DROP COLUMN execution_type",
-        "ALTER TABLE production_batch_items DROP COLUMN submission_idempotency_key",
-        "ALTER TABLE production_batch_items DROP COLUMN project_id",
-        "DROP TABLE IF EXISTS app_repair_jobs",
-        "DROP TRIGGER IF EXISTS task_output_assets_create_artifact_review",
-        "DROP INDEX IF EXISTS idx_artifact_reviews_project_decision",
-        "DROP TABLE IF EXISTS artifact_reviews",
-        "DROP INDEX IF EXISTS idx_generation_snapshots_prompt_version",
-        "ALTER TABLE generation_snapshots DROP COLUMN prompt_version_id",
-        "DROP INDEX IF EXISTS idx_generation_asset_versions_asset_version",
-        "DROP INDEX IF EXISTS idx_generation_asset_versions_generation_created",
-        "DROP TABLE IF EXISTS generation_asset_versions",
-        "DROP INDEX IF EXISTS idx_generation_tool_usages_tool_instance_created",
-        "DROP INDEX IF EXISTS idx_generation_tool_usages_generation_created",
-        "DROP TABLE IF EXISTS generation_tool_usages",
-        "DROP INDEX IF EXISTS idx_tool_instances_last_checked",
-        "DROP INDEX IF EXISTS idx_tool_instances_tool_status",
-        "DROP TABLE IF EXISTS tool_instances",
-        "DROP INDEX IF EXISTS idx_tool_capabilities_name",
-        "DROP TABLE IF EXISTS tool_capabilities",
-        "DROP INDEX IF EXISTS idx_tool_versions_tool_observed",
-        "DROP TABLE IF EXISTS tool_versions",
-        "DROP INDEX IF EXISTS idx_tools_name",
-        "DROP TABLE IF EXISTS tools",
-        "DROP INDEX IF EXISTS idx_prompt_versions_model_version",
-        "ALTER TABLE prompt_versions DROP COLUMN model_version_id",
-        "DROP INDEX IF EXISTS idx_generation_snapshots_model_version",
-        "ALTER TABLE generation_snapshots DROP COLUMN model_version_id",
-        "DROP INDEX IF EXISTS idx_model_versions_model_created",
-        "DROP TABLE IF EXISTS model_versions",
-        "DROP INDEX IF EXISTS idx_models_provider_name",
-        "DROP TABLE IF EXISTS models",
-    ] {
-        sqlx::query(statement)
-            .execute(pool)
-            .await
-            .expect("034 model foundation should be removable in isolated upgrade fixture");
-    }
-    sqlx::query("DROP TABLE IF EXISTS asset_relations")
-        .execute(pool)
-        .await
-        .expect("033 asset relation table should be removable in isolated fixture");
-    sqlx::query("DROP TABLE IF EXISTS asset_versions")
-        .execute(pool)
-        .await
-        .expect("033 asset version table should be removable in isolated fixture");
-    sqlx::query("DROP TABLE IF EXISTS external_production_handoff_entities")
-        .execute(pool)
-        .await
-        .expect("032 handoff entity table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE IF EXISTS external_production_handoffs")
-        .execute(pool)
-        .await
-        .expect("032 handoff table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE IF EXISTS workflow_recipe_runtime_states")
-        .execute(pool)
-        .await
-        .expect("031 recipe archive table should be removable in isolated fixture");
-    sqlx::query("DROP TABLE IF EXISTS workflow_recipe_promotions")
-        .execute(pool)
-        .await
-        .expect("030 recipe promotion table should be removable in isolated fixture");
-    sqlx::query("DROP INDEX IF EXISTS idx_recipes_workflow_version_id_id")
-        .execute(pool)
-        .await
-        .expect("030 recipe promotion index should be removable in isolated fixture");
-    sqlx::query("DROP TABLE IF EXISTS workflow_runtime_artifacts")
-        .execute(pool)
-        .await
-        .expect("028 runtime artifact table should be removable in isolated fixture");
-    for column in ["removed_at", "library_state", "source_kind"] {
-        sqlx::query(&format!("ALTER TABLE workflows DROP COLUMN {column}"))
-            .execute(pool)
-            .await
-            .expect("028 workflow registry columns should be removable in isolated fixture");
-    }
-    sqlx::query("DROP TABLE IF EXISTS project_workflow_bindings")
-        .execute(pool)
-        .await
-        .expect("027 project workflow table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE IF EXISTS production_package_batch_bindings")
-        .execute(pool)
-        .await
-        .expect("026 provenance table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE IF EXISTS script_import_drafts")
-        .execute(pool)
-        .await
-        .expect("025 draft table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE IF EXISTS script_sources")
-        .execute(pool)
-        .await
-        .expect("025 source table should be removable in isolated upgrade fixture");
-    sqlx::query("DROP TABLE production_preparation_snapshots")
-        .execute(pool)
-        .await
-        .expect("024 table should be removable in isolated fixture");
-    sqlx::query("ALTER TABLE workflow_versions DROP COLUMN recognition_metadata_json")
-        .execute(pool)
-        .await
-        .expect("039 recognition metadata column should be removable in isolated fixture");
-    sqlx::query("ALTER TABLE workflow_versions DROP COLUMN source_workflow_json")
-        .execute(pool)
-        .await
-        .expect("039 source workflow column should be removable in isolated fixture");
-    // Migration 049 adds columns to the pre-existing shots table; drop them so the
-    // isolated fixture can replay it (ignored when already absent).
-    for column in [
-        "prompt_style",
-        "prompt_summary",
-        "prompt_soundscape",
-        "prompt_music",
-    ] {
-        let _ = sqlx::query(&format!("ALTER TABLE shots DROP COLUMN {column}"))
-            .execute(pool)
-            .await;
-    }
-    // Migration 050 adds tasks.hidden_at; drop it so the fixture can replay it.
-    let _ = sqlx::query("ALTER TABLE tasks DROP COLUMN hidden_at")
-        .execute(pool)
-        .await;
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 24")
-        .execute(pool)
-        .await
-        .expect("024 migration marker should be removable in isolated fixture");
+async fn setup_historical(through: i64) -> (TempDir, sqlx::SqlitePool) {
+    let directory = tempdir().expect("temporary historical directory");
+    let pool =
+        super::pool::historical_pool_for_tests(&directory.path().join("dev048.db"), through).await;
+    test_support::seed_task_dependencies(&pool).await;
+    insert_project(&pool, PROJECT_TWO).await;
+    (directory, pool)
 }
 
 fn profile_repository(pool: &sqlx::SqlitePool) -> Arc<dyn ConsistencyProfileRepository> {
@@ -707,10 +541,9 @@ async fn dev048_fresh_migration_001_to_044_keeps_frozen_tables() {
 
 #[tokio::test]
 async fn dev048_021_to_043_preserves_all_legacy_sentinels_and_leaves_new_tables_empty() {
-    let (directory, pool) = setup().await;
+    let (directory, pool) = setup_historical(21).await;
     insert_legacy_sentinels(&pool).await;
     let before = legacy_counts(&pool).await;
-    remove_022_for_upgrade_fixture(&pool).await;
     pool.close().await;
 
     let upgraded = initialize(&directory.path().join("dev048.db"))
@@ -777,8 +610,7 @@ async fn dev048_021_to_043_preserves_all_legacy_sentinels_and_leaves_new_tables_
 
 #[tokio::test]
 async fn dev052_existing_023_to_043_creates_preparation_snapshot_table() {
-    let (directory, pool) = setup().await;
-    remove_024_for_upgrade_fixture(&pool).await;
+    let (directory, pool) = setup_historical(23).await;
     pool.close().await;
 
     let upgraded = initialize(&directory.path().join("dev048.db"))
@@ -1623,7 +1455,15 @@ fn dev048_version_migration_and_scope_gate_is_explicit() {
     assert!(migrations.iter().all(|name| {
         name.get(..3)
             .and_then(|prefix| prefix.parse::<u32>().ok())
-            .is_some_and(|version| version <= 50)
+            .is_some_and(|version| version <= 52)
+            || matches!(
+                name.as_str(),
+                "053_production_batch_history_visibility.sql"
+                    | "054_release_finished_folder_import_ownership.sql"
+                    | "055_import_operation_source.sql"
+                    | "056_project_scoped_associations.sql"
+                    | "057_immutable_batch_item_parent.sql"
+            )
     }));
     let package = fs::read_to_string(root.parent().unwrap().join("package.json")).unwrap();
     assert!(package.contains("\"version\": \"2.1.0-personal\""));

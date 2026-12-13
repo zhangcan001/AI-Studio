@@ -151,6 +151,62 @@ pub fn run() {
     }
 }
 
+fn show_startup_migration_recovery(
+    app: &tauri::AppHandle,
+    source: std::path::PathBuf,
+    error: AppError,
+) {
+    use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    tracing::error!(
+        error_code = error.code(),
+        "AI Studio storage migration paused at startup"
+    );
+    let can_cancel = tauri::async_runtime::block_on(
+        infrastructure::filesystem::can_cancel_pending_data_root_migration(&source),
+    );
+    let retry = "重新启动并重试";
+    let cancel = "取消迁移并重启";
+    let close = "退出";
+    let advice = if can_cancel {
+        "请修复目标磁盘后重试；也可取消，继续使用已核实的原库。"
+    } else {
+        "请重新连接目标磁盘或修复配置后重试。无法确认迁移未发布时，不会切回原库。"
+    };
+    let app_handle = app.clone();
+    app.dialog()
+        .message(format!("{}\n\n{advice}", error.message))
+        .title("AI Studio 数据迁移恢复")
+        .kind(MessageDialogKind::Warning)
+        .buttons(if can_cancel {
+            MessageDialogButtons::YesNoCancelCustom(retry.into(), cancel.into(), close.into())
+        } else {
+            MessageDialogButtons::OkCancelCustom(retry.into(), close.into())
+        })
+        .show_with_result(move |result| match result {
+            MessageDialogResult::Custom(label) if label == retry => app_handle.request_restart(),
+            MessageDialogResult::Custom(label) if can_cancel && label == cancel => {
+                tauri::async_runtime::spawn(async move {
+                    match infrastructure::filesystem::cancel_pending_data_root_migration(&source)
+                        .await
+                    {
+                        Ok(()) => app_handle.request_restart(),
+                        Err(error) => app_handle
+                            .dialog()
+                            .message(error.message)
+                            .title("AI Studio 无法取消迁移")
+                            .kind(MessageDialogKind::Error)
+                            .show(move |_| app_handle.exit(1)),
+                    }
+                });
+            }
+            _ => app_handle.exit(1),
+        });
+}
+
 fn run_application() -> Result<(), AppError> {
     let media_protocol_slot: Arc<Mutex<Option<Arc<MediaProtocolService>>>> =
         Arc::new(Mutex::new(None));
@@ -159,6 +215,9 @@ fn run_application() -> Result<(), AppError> {
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if app.try_state::<crate::app_state::AppState>().is_none() {
+            return;
+        }
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
             let _ = window.unminimize();
@@ -180,108 +239,116 @@ fn run_application() -> Result<(), AppError> {
         )
         .setup(move |app| {
             let result = (|| -> Result<(), AppError> {
-            let default_data_root = app
-                .path()
-                .local_data_dir()
-                .map_err(|_| AppError::initialization("failed to resolve local data directory"))?
-                .join("AIStudio")
-                .join("AIStudioData");
-            let data_root = resolve_data_root(default_data_root.clone());
-            // The single-instance plugin owns the process before setup is entered.
-            // Never copy or publish a data root while another instance can still write.
-            let (data_root, migration_error) = match tauri::async_runtime::block_on(
-                infrastructure::filesystem::complete_pending_data_root_migration(&data_root),
-            ) {
-                Ok(root) => (root, None),
-                Err(error) => (data_root, Some(error)),
-            };
-            let logs_dir = data_root.join("logs");
-            let logging_status = infrastructure::logging::initialize(Some(&logs_dir));
-            desktop_shell::install_panic_hook(Some(logs_dir));
-            tracing::info!("application starting");
-            if let Some(error) = migration_error {
-                tracing::warn!(error_code = error.code(), "data migration did not complete; original data retained");
-                app.dialog().message("数据迁移未完成，已继续使用原数据目录。请检查目标目录和磁盘空间后，可在「设置 → 存储与数据管理」中取消待迁移或重新安排迁移。").title("数据迁移未完成").blocking_show();
-            }
+                let default_data_root = app
+                    .path()
+                    .local_data_dir()
+                    .map_err(|_| {
+                        AppError::initialization("failed to resolve local data directory")
+                    })?
+                    .join("AIStudio")
+                    .join("AIStudioData");
+                let startup_root = resolve_data_root(default_data_root.clone())?;
+                // An interrupted publication must be resolved before either database can be written.
+                let data_root = match tauri::async_runtime::block_on(
+                    infrastructure::filesystem::complete_pending_data_root_migration(
+                        &startup_root.path,
+                    ),
+                ) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        show_startup_migration_recovery(app.handle(), startup_root.path, error);
+                        return Ok(());
+                    }
+                };
+                let allow_creation =
+                    startup_root.allow_database_creation && data_root == startup_root.path;
+                let logs_dir = data_root.join("logs");
+                let logging_status = infrastructure::logging::initialize(Some(&logs_dir));
+                desktop_shell::install_panic_hook(Some(logs_dir));
+                tracing::info!("application starting");
+                let data_dirs = AppDataDirs::initialize(data_root)?;
+                tracing::info!("application data directory initialized");
 
-            let data_dirs = AppDataDirs::initialize(data_root)?;
-            tracing::info!("application data directory initialized");
+                let database_pool = tauri::async_runtime::block_on(
+                    database::pool::initialize_with_creation_policy(
+                        &data_dirs.database,
+                        allow_creation,
+                    ),
+                )?;
+                app.manage(database_pool.clone());
 
-            let database_pool =
-                tauri::async_runtime::block_on(database::initialize(&data_dirs.database))?;
-            app.manage(database_pool.clone());
-
-            let runtime = composition::wiring::build_runtime(
-                app.handle().clone(),
-                database_pool,
-                data_dirs,
-                default_data_root,
-                logging_status,
-            )?;
-            if let Ok(mut slot) = setup_media_protocol_slot.lock() {
-                *slot = Some(runtime.media_protocol);
-            }
-            let settings_service = runtime.settings;
-            let startup_repair_jobs = runtime.repair_jobs;
-            let startup_recovery = runtime.recovery;
-            let startup_production_queue = runtime.production_queue;
-            let startup_start_admission = runtime.start_admission;
-            app.manage(runtime.state);
-
-            if let (Some(main_window), Some(saved_geometry)) = (
-                app.get_webview_window("main"),
-                settings_service.window_state(),
-            ) {
-                desktop_shell::restore_window_geometry(&main_window, &saved_geometry);
-            }
-
-            tauri::async_runtime::spawn(async move {
-                // Recipe repairs publish new immutable recipe versions; they run
-                // in the background and never block application startup.
-                let outcomes = startup_repair_jobs.run_pending().await;
-                if !outcomes.is_empty() {
-                    tracing::info!(jobs = outcomes.len(), "startup repair jobs finished");
+                let runtime = composition::wiring::build_runtime(
+                    app.handle().clone(),
+                    database_pool,
+                    data_dirs,
+                    default_data_root,
+                    logging_status,
+                )?;
+                if let Ok(mut slot) = setup_media_protocol_slot.lock() {
+                    *slot = Some(runtime.media_protocol);
                 }
-            });
+                let settings_service = runtime.settings;
+                let startup_repair_jobs = runtime.repair_jobs;
+                let startup_production_queue = runtime.production_queue;
+                let startup_start_admission = runtime.start_admission;
+                app.manage(runtime.state);
 
-            tauri::async_runtime::spawn(async move {
-                match startup_recovery.reconcile_active().await {
-                    Ok(report) => {
-                        tracing::info!(
+                if let (Some(main_window), Some(saved_geometry)) = (
+                    app.get_webview_window("main"),
+                    settings_service.window_state(),
+                ) {
+                    desktop_shell::restore_window_geometry(&main_window, &saved_geometry);
+                }
+
+                tauri::async_runtime::spawn(async move {
+                    // Recipe repairs publish new immutable recipe versions; they run
+                    // in the background and never block application startup.
+                    let outcomes = startup_repair_jobs.run_pending().await;
+                    if !outcomes.is_empty() {
+                        tracing::info!(jobs = outcomes.len(), "startup repair jobs finished");
+                    }
+                });
+
+                tauri::async_runtime::spawn(async move {
+                    match startup_production_queue
+                        .ensure_startup_recovery(startup_start_admission)
+                        .await
+                    {
+                        Ok(report) => tracing::info!(
                             examined = report.examined,
                             succeeded = report.succeeded,
                             failed = report.failed,
                             deferred = report.deferred,
                             unresolved = report.unresolved,
-                            "startup task recovery completed"
-                        );
-                        if let Err(error) = startup_production_queue.ensure_startup_recovery(startup_start_admission).await {
-                            tracing::warn!(
-                                error_type = std::any::type_name_of_val(&error),
-                                "startup production queue recovery failed; deferred starts not resumed"
-                            );
-                        }
+                            "startup task and queue recovery completed"
+                        ),
+                        Err(error) => tracing::warn!(
+                            error_type = std::any::type_name_of_val(&error),
+                            "startup recovery failed; deferred starts not resumed"
+                        ),
                     }
-                    Err(error) => tracing::warn!(
-                        error_type = std::any::type_name_of_val(&error),
-                        "startup task recovery failed; production queue auto-resume skipped"
-                    ),
-                }
-            });
+                });
 
-            Ok(())
+                Ok(())
             })();
-            if let Err(error) = &result {
-                let _ = app
-                    .dialog()
+            if let Err(error) = result {
+                tracing::error!(error_code = error.code(), "AI Studio startup blocked");
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+                let app_handle = app.handle().clone();
+                // Let the event loop pump the dialog; blocking here can hang setup.
+                app.dialog()
                     .message(format!(
-                        "AI Studio 启动失败\n\n无法初始化本地创作环境。\n\n错误代码：{}\n\n请重试或查看诊断日志。",
+                        "AI Studio 启动失败\n\n{}\n\n错误代码：{}",
+                        error.message,
                         error.code()
                     ))
                     .title("AI Studio")
-                    .blocking_show();
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                    .show(move |_| app_handle.exit(1));
             }
-            Ok(result?)
+            Ok(())
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -294,6 +361,7 @@ fn run_application() -> Result<(), AppError> {
         })
         .invoke_handler(tauri::generate_handler![
             commands::product::product_project_overview,
+            commands::product::product_project_integrity_page,
             commands::product::product_creation_get,
             commands::product::product_creation_workbench_get,
             commands::product::product_selected_videos_export,
@@ -306,6 +374,10 @@ fn run_application() -> Result<(), AppError> {
             commands::product::product_creation_readiness_get,
             commands::product::product_creation_generate,
             commands::product::product_creation_shot_create,
+            commands::product::product_creation_board_commit,
+            commands::product::product_creation_board_receipt,
+            commands::product::product_creation_board_close_uncommitted,
+            commands::product::product_creation_board_receipts,
             commands::product::product_creation_shot_update,
             commands::product::product_creation_shot_row_save,
             commands::product::product_creation_shot_delete,
@@ -314,7 +386,9 @@ fn run_application() -> Result<(), AppError> {
             commands::product::product_creation_shots_configure,
             commands::product::product_generators_list,
             commands::product::product_generator_binding_set,
-            commands::product::product_run_list,
+            commands::product::product_run_page,
+            commands::product::product_run_activity_summary,
+            commands::product::product_run_shot_states,
             commands::product::product_library_tags_list,
             commands::product::product_library_list,
             commands::product::product_library_get,
@@ -380,6 +454,7 @@ fn run_application() -> Result<(), AppError> {
             commands::settings::storage_cleanup_rejected_videos,
             commands::workflow_onboarding::workflow_onboarding_pick_api_workflow,
             commands::workflow_onboarding::workflow_onboarding_import_path,
+            commands::workflow_onboarding::workflow_reuse_import,
             commands::workflow_onboarding::workflow_onboarding_auto_import_api_workflow,
             commands::workflow_onboarding::workflow_onboarding_auto_confirm,
             commands::workflow_onboarding::workflow_onboarding_regenerate_recipe,
@@ -422,6 +497,9 @@ fn run_application() -> Result<(), AppError> {
             commands::workflow_lifecycle::workflow_duplicate_recipe,
             commands::workflow_lifecycle::workflow_compare_versions,
             commands::workflow_lifecycle::workflow_export_package,
+            commands::workflow_lifecycle::workflow_export_recipe_package,
+            commands::workflow_lifecycle::workflow_install_package,
+            commands::workflow_lifecycle::workflow_recheck_installed_package,
             commands::workflow_lifecycle::workflow_import_package_backup,
             commands::workflow_lifecycle::workflow_clean_staging,
             commands::workflow_lifecycle::workflow_inspect_deletion,
@@ -440,6 +518,8 @@ fn run_application() -> Result<(), AppError> {
             commands::folder_batch_import::folder_batch_import_rescan,
             commands::folder_batch_import::folder_batch_import_discard,
             commands::folder_batch_import::folder_batch_import_commit,
+            commands::folder_batch_import::folder_batch_import_acknowledge,
+            commands::folder_batch_import::folder_batch_import_unfinished,
             commands::production_queue::production_queue_create,
             commands::production_queue::production_queue_list,
             commands::production_queue::production_queue_overview,
@@ -509,6 +589,7 @@ fn run_application() -> Result<(), AppError> {
             commands::shot::shot_update,
             commands::shot::shot_delete,
             commands::shot::shot_reorder,
+            commands::product::bulk_assign_shot_prompt,
             commands::shot::shot_stage_config_set,
             commands::shot::shot_references_replace,
             commands::shot::shot_video_inputs_get,
@@ -540,6 +621,7 @@ fn run_application() -> Result<(), AppError> {
             commands::task::task_cancel,
             commands::task::task_delete_record,
             commands::task::task_reconcile_active,
+            commands::task::task_startup_recovery_status,
             commands::task::task_history_page,
             commands::task::task_get_detail,
             commands::task::task_get_reusable_draft,

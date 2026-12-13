@@ -1,10 +1,12 @@
 use super::error::ProductError;
 use crate::application::{
-    production_orchestrator_service::{ProductionOrchestratorError, ProductionOrchestratorService},
+    production_orchestrator_service::{
+        ProductionOrchestratorError, ProductionOrchestratorService, ProductionRunView,
+    },
     production_queue_service::{ProductionQueueError, ProductionQueueService},
-    task_query_service::TaskQueryService,
+    task_query_service::{TaskQueryService, TaskView},
 };
-use crate::domain::{ProductionBatchItemStatus, ProductionBatchStatus};
+use crate::domain::{ProductionBatchDetail, ProductionBatchItemStatus, ProductionBatchStatus};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -13,13 +15,21 @@ use std::{
 
 /// One list call owns these reads. Live detail/action requests never reuse them.
 #[derive(Default)]
-struct TaskParentReads {
-    batch_ids: Option<Vec<String>>,
-    items: HashMap<String, Vec<(String, String)>>,
+struct RunReads {
+    deferred: Option<HashMap<String, (String, Option<String>)>>,
+    task_parents: Option<
+        HashMap<String, crate::application::ports::production_queue_repository::ProjectTaskParent>,
+    >,
+    outputs_by_task: Option<HashMap<String, Vec<String>>>,
+    batches: HashMap<String, Arc<ProductionBatchDetail>>,
+    runs: HashMap<String, Arc<ProductionRunView>>,
+    parents: Option<HashMap<String, String>>,
 }
 
 mod workspace;
 pub use workspace::{RunList, RunListFilter};
+mod summary;
+pub use summary::*;
 mod detail;
 pub use detail::*;
 
@@ -130,6 +140,14 @@ fn production_error(error: ProductionOrchestratorError) -> ProductError {
     }
 }
 
+fn read_retry_plan(
+    detail: &ProductionBatchDetail,
+) -> Result<crate::application::production_queue_service::ProductionPartialResumePlan, ProductError>
+{
+    crate::application::production_queue_service::build_partial_resume_plan(detail)
+        .map_err(|error| queue_error(ProductionQueueError::InvalidState(error)))
+}
+
 fn terminal_status(progress: &RunProgress) -> &'static str {
     if progress.failed > 0 {
         if progress.succeeded > 0 {
@@ -163,87 +181,96 @@ impl ProductRunFacade {
         }
     }
 
+    pub async fn get(&self, project_id: &str, run_ref: RunRef) -> Result<ProductRun, ProductError> {
+        self.project_run(project_id, run_ref, &mut RunReads::default(), None)
+            .await
+    }
+
+    async fn read_batch(
+        &self,
+        project_id: &str,
+        id: &str,
+        reads: &mut RunReads,
+    ) -> Result<Arc<ProductionBatchDetail>, ProductError> {
+        if let Some(batch) = reads.batches.get(id) {
+            return Ok(batch.clone());
+        }
+        let batch = Arc::new(self.queue.get(project_id, id).await.map_err(queue_error)?);
+        reads.batches.insert(id.to_owned(), batch.clone());
+        Ok(batch)
+    }
+
+    async fn read_production(
+        &self,
+        project_id: &str,
+        id: &str,
+        reads: &mut RunReads,
+    ) -> Result<Arc<ProductionRunView>, ProductError> {
+        if let Some(run) = reads.runs.get(id) {
+            return Ok(run.clone());
+        }
+        let run = Arc::new(
+            self.production
+                .get_projection(project_id, id)
+                .await
+                .map_err(production_error)?,
+        );
+        reads.runs.insert(id.to_owned(), run.clone());
+        Ok(run)
+    }
+
     async fn task_parent(
         &self,
         project_id: &str,
         task_id: &str,
+        reads: &mut RunReads,
     ) -> Result<Option<(String, String)>, ProductError> {
-        for batch in self.queue.list(project_id).await.map_err(queue_error)? {
-            let detail = self
-                .queue
-                .get(project_id, batch.id.as_str())
-                .await
-                .map_err(queue_error)?;
-            if let Some(item) = detail
-                .items
-                .iter()
-                .find(|item| item.task_id.as_deref() == Some(task_id))
-            {
-                return Ok(Some((
-                    batch.id.as_str().to_owned(),
-                    item.id.as_str().to_owned(),
-                )));
-            }
+        if let Some(parents) = &reads.task_parents {
+            return Ok(parents
+                .get(task_id)
+                .map(|p| (p.batch_id.clone(), p.item_id.clone())));
         }
-        Ok(None)
+        Ok(self
+            .queue
+            .run_task_parents(project_id, &[task_id.to_owned()])
+            .await
+            .map_err(queue_error)?
+            .into_iter()
+            .next()
+            .map(|p| (p.batch_id, p.item_id)))
     }
 
-    pub async fn get(&self, project_id: &str, run_ref: RunRef) -> Result<ProductRun, ProductError> {
-        self.get_with_parent_reads(project_id, run_ref, None).await
-    }
-
-    async fn task_parent_with_reads(
+    async fn batch_parent(
         &self,
         project_id: &str,
-        task_id: &str,
-        reads: &mut TaskParentReads,
-    ) -> Result<Option<(String, String)>, ProductError> {
-        if reads.batch_ids.is_none() {
-            reads.batch_ids = Some(
-                self.queue
-                    .list(project_id)
-                    .await
-                    .map_err(queue_error)?
-                    .into_iter()
-                    .map(|batch| batch.id.as_str().to_owned())
-                    .collect(),
-            );
-        }
-        // Preserve queue order, archived parents and first matching item. Load lazily:
-        // a later unread batch must not introduce an error after an earlier match.
-        for batch_id in reads.batch_ids.as_ref().unwrap() {
-            if !reads.items.contains_key(batch_id) {
-                let detail = self
-                    .queue
-                    .get(project_id, batch_id)
-                    .await
-                    .map_err(queue_error)?;
-                reads.items.insert(
-                    batch_id.clone(),
-                    detail
-                        .items
-                        .into_iter()
-                        .filter_map(|item| {
-                            item.task_id.map(|task| (task, item.id.as_str().to_owned()))
-                        })
-                        .collect(),
-                );
-            }
-            if let Some((_, item_id)) = reads.items[batch_id]
-                .iter()
-                .find(|(task, _)| task == task_id)
+        batch_id: &str,
+        reads: &mut RunReads,
+    ) -> Result<Option<String>, ProductError> {
+        if reads.parents.is_none() {
+            let mut parents = HashMap::new();
+            for (batch, run) in self
+                .production
+                .list_batch_parents(project_id)
+                .await
+                .map_err(production_error)?
             {
-                return Ok(Some((batch_id.clone(), item_id.clone())));
+                parents.entry(batch).or_insert(run);
             }
+            reads.parents = Some(parents);
         }
-        Ok(None)
+        Ok(reads
+            .parents
+            .as_ref()
+            .and_then(|parents| parents.get(batch_id))
+            .cloned())
     }
 
-    async fn get_with_parent_reads(
+    async fn project_run(
         &self,
         project_id: &str,
         run_ref: RunRef,
-        parent_reads: Option<&mut TaskParentReads>,
+        reads: &mut RunReads,
+        known_task: Option<TaskView>,
     ) -> Result<ProductRun, ProductError> {
         crate::domain::validate_project_id(project_id)
             .map_err(|_| ProductError::new("INVALID_INPUT", "项目标识无效。", None))?;
@@ -259,25 +286,22 @@ impl ProductRunFacade {
         let mut uncertain_queue_items = 0;
         let (title, status, phase, created_at, updated_at) = match run_ref.source {
             RunSource::QueueBatch => {
-                let detail = self
-                    .queue
-                    .get(project_id, &run_ref.id)
-                    .await
-                    .map_err(queue_error)?;
-                let deferred_start = self
-                    .queue
-                    .deferred_start_state(project_id, &run_ref.id)
-                    .await
-                    .map_err(queue_error)?;
+                let detail = self.read_batch(project_id, &run_ref.id, reads).await?;
+                let deferred_start = if let Some(deferred) = &reads.deferred {
+                    deferred.get(&run_ref.id).cloned()
+                } else {
+                    self.queue
+                        .deferred_start_state(project_id, &run_ref.id)
+                        .await
+                        .map_err(queue_error)?
+                };
                 if let Some((state, reason)) = &deferred_start {
                     if state == "BLOCKED" && detail.batch.status == ProductionBatchStatus::Ready {
                         deferred_error = Some(
                             reason
                                 .as_deref()
-                                .map(|reason| format!("排队任务无法自动启动：{reason}"))
-                                .unwrap_or_else(|| {
-                                    "排队任务无法自动启动，请查看运行详情。".to_owned()
-                                }),
+                                .map(|reason| format!("批次暂时无法启动：{reason}"))
+                                .unwrap_or_else(|| "批次暂时无法启动，请查看运行详情。".to_owned()),
                         );
                     }
                 }
@@ -326,11 +350,7 @@ impl ProductRunFacade {
                         available_actions.push("CANCEL".to_owned());
                     }
                 }
-                let plan = self
-                    .queue
-                    .partial_resume_plan(project_id, &run_ref.id)
-                    .await
-                    .map_err(queue_error)?;
+                let plan = read_retry_plan(&detail)?;
                 progress.total = plan.logical_total;
                 progress.succeeded = plan.resolved;
                 review_required = plan.review_required;
@@ -354,6 +374,15 @@ impl ProductRunFacade {
                         uncertain_submission |= uncertain;
                         uncertain_queue_items +=
                             usize::from(uncertain && entry.eligibility == "REVIEW_REQUIRED");
+                        if entry.eligibility == "REVIEW_REQUIRED"
+                            && self
+                                .queue
+                                .can_prepare_restored_item(&detail, plan.logical_total, item)
+                                .await
+                        {
+                            retry_item_ids.push(entry.leaf_item_id.clone());
+                            review_required -= 1;
+                        }
                         if item.status == ProductionBatchItemStatus::Failed
                             && !uncertain
                             && matches!(
@@ -364,38 +393,40 @@ impl ProductRunFacade {
                             disconnect_pause = true;
                         }
                     }
-                    if entry.eligibility == "AUTO_RESUMABLE" {
+                    if plan.can_resume && entry.eligibility == "AUTO_RESUMABLE" {
                         retry_item_ids.push(entry.leaf_item_id.clone());
                     }
-                    if let Some(task_id) = &entry.task_id {
-                        if let Some(task) = self
-                            .tasks
-                            .get(project_id, task_id)
+                }
+                let task_ids = plan
+                    .entries
+                    .iter()
+                    .filter_map(|entry| entry.task_id.as_ref());
+                if let Some(outputs) = &reads.outputs_by_task {
+                    results.extend(task_ids.filter_map(|id| outputs.get(id)).flatten().cloned());
+                } else {
+                    results.extend(
+                        self.tasks
+                            .run_output_ids(project_id, task_ids)
                             .await
-                            .map_err(ProductError::internal)?
-                        {
-                            results.extend(task.output_asset_ids);
-                        }
-                    }
+                            .map_err(ProductError::internal)?,
+                    );
                 }
                 preferred_parent = self
-                    .production
-                    .parent_run_for_batch(project_id, &run_ref.id)
-                    .await
-                    .map_err(production_error)?
+                    .batch_parent(project_id, &run_ref.id, reads)
+                    .await?
                     .map(|id| RunRef {
                         source: RunSource::ProductionRun,
                         id,
                     });
-                let status = match detail.batch.status {
-                    ProductionBatchStatus::Ready if deferred_error.is_some() => "PAUSED",
-                    ProductionBatchStatus::Ready => "QUEUED",
-                    ProductionBatchStatus::Running => "RUNNING",
-                    ProductionBatchStatus::Paused => "PAUSED",
-                    ProductionBatchStatus::Completed => terminal_status(&progress),
-                };
+                let status = batch_display_status(
+                    detail.batch.status.as_str(),
+                    deferred_error.is_some(),
+                    false,
+                    &progress,
+                )
+                .expect("known production batch status");
                 (
-                    detail.batch.name,
+                    detail.batch.name.clone(),
                     status.to_owned(),
                     "GENERATION".to_owned(),
                     detail.batch.created_at.to_rfc3339(),
@@ -403,14 +434,17 @@ impl ProductRunFacade {
                 )
             }
             RunSource::Task => {
-                let task = self
-                    .tasks
-                    .get(project_id, &run_ref.id)
-                    .await
-                    .map_err(ProductError::internal)?
-                    .ok_or_else(|| {
-                        ProductError::new("RUN_NOT_FOUND", "运行不存在或不属于当前项目。", None)
-                    })?;
+                let task = if let Some(task) = known_task {
+                    Some(task)
+                } else {
+                    self.tasks
+                        .get(project_id, &run_ref.id)
+                        .await
+                        .map_err(ProductError::internal)?
+                }
+                .ok_or_else(|| {
+                    ProductError::new("RUN_NOT_FOUND", "运行不存在或不属于当前项目。", None)
+                })?;
                 if task.project_id != project_id {
                     return Err(ProductError::new(
                         "PROJECT_SCOPE_VIOLATION",
@@ -428,26 +462,19 @@ impl ProductRunFacade {
                 progress.succeeded = usize::from(task.status == "SUCCEEDED");
                 progress.failed = usize::from(task.status == "FAILED");
                 progress.cancelled = usize::from(task.status == "CANCELLED");
-                let parent = match parent_reads {
-                    Some(reads) => {
-                        self.task_parent_with_reads(project_id, &run_ref.id, reads)
-                            .await?
-                    }
-                    None => self.task_parent(project_id, &run_ref.id).await?,
-                };
+                let parent = self.task_parent(project_id, &run_ref.id, reads).await?;
                 if let Some((batch_id, item_id)) = parent {
                     preferred_parent = Some(RunRef {
                         source: RunSource::QueueBatch,
                         id: batch_id.clone(),
                     });
-                    let plan = self
-                        .queue
-                        .partial_resume_plan(project_id, &batch_id)
-                        .await
-                        .map_err(queue_error)?;
-                    if plan.entries.iter().any(|entry| {
-                        entry.leaf_item_id == item_id && entry.eligibility == "AUTO_RESUMABLE"
-                    }) {
+                    let batch = self.read_batch(project_id, &batch_id, reads).await?;
+                    let plan = read_retry_plan(&batch)?;
+                    if plan.can_resume
+                        && plan.entries.iter().any(|entry| {
+                            entry.leaf_item_id == item_id && entry.eligibility == "AUTO_RESUMABLE"
+                        })
+                    {
                         retry_item_ids.push(item_id);
                     }
                 }
@@ -460,13 +487,7 @@ impl ProductRunFacade {
                 review_required =
                     usize::from(task.error.as_ref().is_some_and(|e| is_input_error(&e.code)));
                 results.extend(task.output_asset_ids);
-                let status = match task.status.as_str() {
-                    "SUCCEEDED" => "SUCCEEDED",
-                    "FAILED" => "FAILED",
-                    "CANCELLED" => "CANCELLED",
-                    "QUEUED" | "CREATED" => "QUEUED",
-                    _ => "RUNNING",
-                };
+                let status = task_display_status(&task.status).unwrap_or("RUNNING");
                 (
                     "历史生成任务".to_owned(),
                     status.to_owned(),
@@ -480,11 +501,7 @@ impl ProductRunFacade {
                 )
             }
             RunSource::ProductionRun => {
-                let run = self
-                    .production
-                    .get_projection(project_id, &run_ref.id)
-                    .await
-                    .map_err(production_error)?;
+                let run = self.read_production(project_id, &run_ref.id, reads).await?;
                 if run.project_id != project_id {
                     return Err(ProductError::new(
                         "PROJECT_SCOPE_VIOLATION",
@@ -524,15 +541,8 @@ impl ProductRunFacade {
                         }
                     }
                 }
-                let mut status = match run.status.as_str() {
-                    "PARTIAL_FAILED" => "PARTIAL",
-                    "SUCCEEDED" => terminal_status(&progress),
-                    "FAILED" => "FAILED",
-                    "CANCELLED" => "CANCELLED",
-                    "RUNNING" => "RUNNING",
-                    "WAITING_FOR_SELECTION" => "PAUSED",
-                    _ => "QUEUED",
-                };
+                let mut status =
+                    production_display_status(&run.status, &progress).unwrap_or("QUEUED");
                 let mut can_retry_video = run
                     .stages
                     .iter()
@@ -545,16 +555,8 @@ impl ProductRunFacade {
                             .then_some(stage.production_batch_id.as_deref().map(|id| (stage, id)))
                             .flatten()
                     }) {
-                        let batch = self
-                            .queue
-                            .get(project_id, batch_id)
-                            .await
-                            .map_err(queue_error)?;
-                        let plan = self
-                            .queue
-                            .partial_resume_plan(project_id, batch_id)
-                            .await
-                            .map_err(queue_error)?;
+                        let batch = self.read_batch(project_id, batch_id, reads).await?;
+                        let plan = read_retry_plan(&batch)?;
                         progress = RunProgress {
                             total: plan.logical_total,
                             succeeded: plan.resolved,
@@ -575,18 +577,15 @@ impl ProductRunFacade {
                                 ));
                             }
                         }
-                        status = match batch.batch.status {
-                            ProductionBatchStatus::Ready => "QUEUED",
-                            ProductionBatchStatus::Running => "RUNNING",
-                            ProductionBatchStatus::Paused => "PAUSED",
-                            ProductionBatchStatus::Completed
-                                if stage.ordinal == 0 && progress.succeeded > 0 =>
-                            {
-                                "PAUSED"
-                            }
-                            ProductionBatchStatus::Completed => terminal_status(&progress),
-                        };
+                        status = batch_display_status(
+                            batch.batch.status.as_str(),
+                            false,
+                            stage.ordinal == 0,
+                            &progress,
+                        )
+                        .expect("known production batch status");
                         can_retry_video = stage.ordinal == 2
+                            && plan.can_resume
                             && progress.failed > 0
                             && !plan
                                 .entries
@@ -598,11 +597,11 @@ impl ProductRunFacade {
                     retry_item_ids.push(run.id.clone());
                 }
                 (
-                    run.name,
+                    run.name.clone(),
                     status.to_owned(),
                     format!("STAGE_{}", run.current_stage_ordinal),
-                    run.created_at,
-                    run.updated_at,
+                    run.created_at.clone(),
+                    run.updated_at.clone(),
                 )
             }
         };
@@ -622,13 +621,12 @@ impl ProductRunFacade {
             available_actions.push("VERIFY_REMOTE_SUBMISSION".to_owned());
         }
         let error_summary = if uncertain_submission {
-            Some("ComfyUI 可能已收到任务。请先核对原任务的队列或历史记录。".to_owned())
+            Some(UNCERTAIN.to_owned())
         } else if disconnect_pause && status == "PAUSED" {
-            Some("与 ComfyUI 的连接已断开，批次已暂停。失败的镜头不会被「继续运行」覆盖，请先重试失败项，再启动运行。".to_owned())
+            Some(DISCONNECTED.to_owned())
         } else {
             deferred_error.or_else(|| {
-                (progress.failed > 0 || review_required > 0)
-                    .then(|| "部分生成未完成，请检查失败项与输入。".to_owned())
+                (progress.failed > 0 || review_required > 0).then(|| FAILED_INPUT.to_owned())
             })
         };
         let mut results_summary: Vec<String> = results.into_iter().collect();
@@ -676,8 +674,9 @@ impl ProductRunFacade {
                 stage: None,
             };
             if request.run_ref.source == RunSource::Task {
-                if let Some((batch, item)) =
-                    self.task_parent(project_id, &request.run_ref.id).await?
+                if let Some((batch, item)) = self
+                    .task_parent(project_id, &request.run_ref.id, &mut RunReads::default())
+                    .await?
                 {
                     let detail = self
                         .queue
@@ -725,7 +724,9 @@ impl ProductRunFacade {
                     .map_err(production_error)?;
             }
             RunSource::Task => {
-                let Some((batch, item)) = self.task_parent(project_id, &request.run_ref.id).await?
+                let Some((batch, item)) = self
+                    .task_parent(project_id, &request.run_ref.id, &mut RunReads::default())
+                    .await?
                 else {
                     return Err(ProductError::new(
                         "RUN_NOT_RETRYABLE",
@@ -754,7 +755,7 @@ impl ProductRunFacade {
     }
 }
 
-fn is_input_error(code: &str) -> bool {
+pub(crate) fn is_input_error(code: &str) -> bool {
     matches!(
         code,
         "INPUT_REQUIRED"

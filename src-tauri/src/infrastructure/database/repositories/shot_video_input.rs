@@ -69,6 +69,48 @@ fn validate_inputs(inputs: &[ShotVideoInputAsset]) -> Result<(), RepositoryError
     Ok(())
 }
 
+pub(super) async fn insert_board_input_set(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    scope: &ShotVideoInputScope,
+    inputs: &[ShotVideoInputAsset],
+    updated_at: DateTime<Utc>,
+) -> Result<(), RepositoryError> {
+    validate_inputs(inputs)?;
+    let instance_id = format!("vin_{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO shot_video_input_sets
+        (project_id,shot_id,workflow_version_id,recipe_id,instance_id,revision,updated_at)
+        VALUES (?,?,?,?,?,1,?)",
+    )
+    .bind(&scope.project_id)
+    .bind(&scope.shot_id)
+    .bind(&scope.workflow_version_id)
+    .bind(&scope.recipe_id)
+    .bind(instance_id)
+    .bind(format_datetime(updated_at))
+    .execute(&mut **tx)
+    .await
+    .map_err(map_sqlx_error)?;
+    for item in inputs {
+        sqlx::query(
+            "INSERT INTO shot_video_input_assets
+            (project_id,shot_id,workflow_version_id,recipe_id,input_key,ordinal,asset_id)
+            VALUES (?,?,?,?,?,?,?)",
+        )
+        .bind(&scope.project_id)
+        .bind(&scope.shot_id)
+        .bind(&scope.workflow_version_id)
+        .bind(&scope.recipe_id)
+        .bind(&item.input_key)
+        .bind(item.ordinal)
+        .bind(&item.asset_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ShotVideoInputRepository for SqliteShotVideoInputRepository {
     async fn find(
@@ -131,6 +173,7 @@ impl ShotVideoInputRepository for SqliteShotVideoInputRepository {
     ) -> Result<Option<ShotVideoInputSet>, RepositoryError> {
         validate_inputs(inputs)?;
         let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let entered = super::folder_import_journal::enter_author(&mut tx).await?;
         // Write first, rather than upgrading a stale read transaction to a writer.
         let (changed, token) = match expected {
             Some(expected) => {
@@ -207,6 +250,7 @@ impl ShotVideoInputRepository for SqliteShotVideoInputRepository {
             .await
             .map_err(map_sqlx_error)?;
         }
+        super::folder_import_journal::leave_author(&mut tx, entered).await?;
         tx.commit().await.map_err(map_sqlx_error)?;
         let mut inputs = inputs.to_vec();
         inputs.sort_by(|a, b| (&a.input_key, a.ordinal).cmp(&(&b.input_key, b.ordinal)));

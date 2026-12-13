@@ -254,6 +254,22 @@ impl ProductionOrchestratorRepository for SqliteProductionOrchestratorRepository
         .map(|rows| rows.into_iter().map(Into::into).collect())
     }
 
+    async fn list_batch_parents(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, RepositoryError> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT s.production_batch_id, r.id
+             FROM production_stages s JOIN production_runs r ON s.run_id = r.id
+             WHERE r.project_id = ? AND s.production_batch_id IS NOT NULL
+             ORDER BY r.created_at DESC, r.id ASC, s.ordinal ASC",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)
+    }
+
     async fn load_run(
         &self,
         project_id: &str,

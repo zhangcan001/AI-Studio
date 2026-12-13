@@ -90,7 +90,11 @@ fn production_execution_requires_queue_start() {
         );
     }
 
-    let queue_worker_source = source("src/application/production_queue_service.rs");
+    assert!(
+        production_source(&source("src/application/production_queue_service.rs"))
+            .contains("mod execution;")
+    );
+    let queue_worker_source = source("src/application/production_queue_service/execution.rs");
     let queue_worker = production_source(&queue_worker_source);
     assert!(
         queue_worker.contains(".start_generation_with_task_hook("),

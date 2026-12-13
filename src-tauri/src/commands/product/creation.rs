@@ -46,6 +46,7 @@ pub async fn product_creation_inputs_get(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceInputImportView {
+    pub items: Vec<crate::commands::asset::SourceImportItemView>,
     pub imported: Vec<crate::application::product::video_inputs::InputAsset>,
     pub failed: Vec<crate::commands::asset::AssetImportFailureView>,
     pub cancelled: bool,
@@ -129,6 +130,7 @@ fn project_source_import(
     result: crate::commands::asset::AssetSourceImportBatchView,
 ) -> SourceInputImportView {
     SourceInputImportView {
+        items: result.items,
         imported: result
             .imported
             .into_iter()
@@ -151,6 +153,64 @@ fn project_source_import(
             .collect(),
         cancelled: result.cancelled,
     }
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_creation_board_commit(
+    state: State<'_, AppState>,
+    request: crate::application::product::creation_facade::BoardCommit,
+) -> Result<crate::application::product::creation_facade::BoardReceipt, ProductError> {
+    creation(&state)
+        .board_commit(
+            state.shots.board.as_ref(),
+            &state.shots.video_inputs,
+            request,
+        )
+        .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_creation_board_receipt(
+    state: State<'_, AppState>,
+    project_id: String,
+    operation_id: String,
+) -> Result<Option<crate::application::product::creation_facade::BoardReceipt>, ProductError> {
+    crate::application::product::creation_facade::get_board_receipt(
+        state.shots.board.as_ref(),
+        &project_id,
+        &operation_id,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_creation_board_close_uncommitted(
+    state: State<'_, AppState>,
+    project_id: String,
+    operation_id: String,
+) -> Result<Option<crate::application::product::creation_facade::BoardReceipt>, ProductError> {
+    crate::application::product::creation_facade::close_uncommitted_board(
+        state.shots.board.as_ref(),
+        &project_id,
+        &operation_id,
+    )
+    .await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_creation_board_receipts(
+    state: State<'_, AppState>,
+    project_id: String,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<crate::application::product::creation_facade::BoardReceiptPage, ProductError> {
+    crate::application::product::creation_facade::list_board_receipts(
+        state.shots.board.as_ref(),
+        &project_id,
+        cursor.as_deref(),
+        limit,
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -251,46 +311,18 @@ pub async fn product_creation_generate(
     request: CreationSubmissionDto,
 ) -> Result<CreationAccepted, ProductError> {
     let admission = state.production.admission.clone();
-    let queue = state.production.queue.clone();
     creation(&state)
         .generate_with_disposition(
             &state.production.queue,
             &state.catalog.prompt_library,
             request.into_application()?,
             move |project_id, batch_id| async move {
-                use crate::application::production_queue_service::ProductionQueueError;
-                use crate::application::production_start_admission_service::ProductionStartAdmissionError;
-                // Preserve FIFO for already waiting batches, without adding
-                // another Task authority or bypassing start-time admission.
-                if queue
-                    .has_deferred_starts()
-                    .await
-                    .map_err(ProductError::internal)?
-                {
-                    queue
-                        .defer_start(&project_id, &batch_id)
-                        .await
-                        .map_err(ProductError::internal)?;
-                    return Ok(CreationStartDisposition::Queued);
-                }
-                match admission.start(&project_id, &batch_id).await {
-                    Ok(()) => Ok(CreationStartDisposition::Started),
-                    Err(ProductionStartAdmissionError::Queue(ProductionQueueError::Busy(_))) => {
-                        queue
-                            .defer_start(&project_id, &batch_id)
-                            .await
-                            .map_err(ProductError::internal)?;
-                        Ok(CreationStartDisposition::Queued)
-                    }
+                use crate::application::production_start_admission_service::ProductionStartDisposition;
+                match admission.request_start(&project_id, &batch_id).await {
+                    Ok(ProductionStartDisposition::Started) => Ok(CreationStartDisposition::Started),
+                    Ok(ProductionStartDisposition::Queued) => Ok(CreationStartDisposition::Queued),
                     Err(error) => {
                         let reason = error.to_string();
-                        tracing::warn!(%reason, %project_id, %batch_id, "creation start admission blocked");
-                        if let Err(store_error) = queue
-                            .record_blocked_start(&project_id, &batch_id, &reason)
-                            .await
-                        {
-                            tracing::error!(%store_error, %batch_id, "creation start block recording failed");
-                        }
                         let mut result = ProductError::new(
                             "RUNTIME_BLOCKED",
                             "生成任务已保存，但暂时无法启动。",
@@ -756,7 +788,10 @@ pub async fn product_selected_videos_export(
     };
     let mut result = tauri::async_runtime::spawn_blocking(move || {
         crate::application::product::selected_export::copy_selected_videos_with_options(
-            &parent, &sources, options,
+            &parent,
+            &sources,
+            options,
+            &crate::infrastructure::filesystem::available_disk_bytes,
         )
     })
     .await
@@ -783,6 +818,7 @@ mod tests {
     #[test]
     fn product_partial_import_failures_do_not_expose_local_paths() {
         let view = project_source_import(crate::commands::asset::AssetSourceImportBatchView {
+            items: Vec::new(),
             imported: Vec::new(),
             failed: vec![crate::commands::asset::AssetImportFailureView {
                 display_name: "picked.png".into(),
@@ -801,6 +837,7 @@ mod tests {
     fn story_entity_image_import_hides_local_paths_and_keeps_display_names() {
         let view =
             project_story_entity_image_import(crate::commands::asset::AssetSourceImportBatchView {
+                items: Vec::new(),
                 imported: Vec::new(),
                 failed: vec![crate::commands::asset::AssetImportFailureView {
                     display_name: "夜景.webp".into(),
@@ -829,5 +866,208 @@ mod tests {
         )
         .unwrap();
         assert!(clear.into_parts().is_ok());
+    }
+}
+
+/// The product's storyboard bulk edit only exposes plain text for the video
+/// stage. Dispatch and historical run snapshots are not part of this command.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkStoryboardPromptRequest {
+    project_id: String,
+    shot_ids: Vec<String>,
+    stage: BulkStoryboardPromptStage,
+    source: BulkStoryboardPromptSource,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum BulkStoryboardPromptStage {
+    Video,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum BulkStoryboardPromptSource {
+    Text { text: String },
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn bulk_assign_shot_prompt(
+    state: tauri::State<'_, crate::app_state::AppState>,
+    request: BulkStoryboardPromptRequest,
+) -> Result<crate::application::shot_bulk_service::BulkAssignmentResult, crate::error::AppError> {
+    assign_storyboard_prompts(&state.shots.bulk, request).await
+}
+
+async fn assign_storyboard_prompts(
+    service: &crate::application::shot_bulk_service::ShotBulkService,
+    request: BulkStoryboardPromptRequest,
+) -> Result<crate::application::shot_bulk_service::BulkAssignmentResult, crate::error::AppError> {
+    use crate::application::shot_bulk_service::{
+        BulkPromptAssignmentRequest, BulkPromptSource, ShotBulkServiceError,
+    };
+    use crate::error::AppError;
+    crate::commands::validate_project_id(&request.project_id)?;
+    if request.shot_ids.len() > 100 {
+        return Err(AppError::invalid_input("一次最多修改 100 个镜头的提示词"));
+    }
+    let BulkStoryboardPromptStage::Video = request.stage;
+    let BulkStoryboardPromptSource::Text { text } = request.source;
+    service
+        .assign_prompt(BulkPromptAssignmentRequest {
+            project_id: request.project_id,
+            stage: crate::domain::ShotStage::Video,
+            shot_ids: request.shot_ids,
+            source: BulkPromptSource::Text(text),
+        })
+        .await
+        .map_err(|error| match error {
+            ShotBulkServiceError::Repository(error) => {
+                crate::commands::map_repository_error(&error)
+            }
+            ShotBulkServiceError::TransactionFailed { .. } => AppError::database(error.to_string()),
+            _ => AppError::invalid_input(error.to_string()),
+        })
+}
+
+#[cfg(test)]
+mod bulk_prompt_ipc_contract {
+    use super::BulkStoryboardPromptRequest;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn typed_storyboard_adapter_is_scoped_and_atomic() {
+        use crate::application::shot_bulk_service::ShotBulkService;
+        use crate::infrastructure::database::{
+            initialize, SqliteGenerationDefinitionRepository, SqlitePromptLibraryRepository,
+            SqliteShotRepository,
+        };
+        use crate::infrastructure::time::SystemClock;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pool = initialize(&dir.path().join("app.db")).await.unwrap();
+        let service = ShotBulkService::new(
+            Arc::new(SqliteShotRepository::new(pool.clone())),
+            Arc::new(SqliteGenerationDefinitionRepository::new(pool.clone())),
+            Arc::new(SqlitePromptLibraryRepository::new(pool.clone())),
+            Arc::new(SystemClock),
+        );
+        let owner_id = "prj_11111111-1111-4111-8111-111111111111";
+        let other_id = "prj_22222222-2222-4222-8222-222222222222";
+        for project in [owner_id, other_id] {
+            sqlx::query(
+                "INSERT INTO projects (id,name,description,root_path,created_at,updated_at)
+                         VALUES (?,'Isolation','',?,'2026-12-13T02:00:00Z','2026-12-13T02:00:00Z')",
+            )
+            .bind(project)
+            .bind(dir.path().join(project).to_string_lossy().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        for (id, owner, n) in [
+            ("r02-one", owner_id, 711),
+            ("r02-two", owner_id, 712),
+            ("r02-other", other_id, 713),
+        ] {
+            sqlx::query(
+                "INSERT INTO shots (id,project_id,ordinal,name,prompt_text,created_at,updated_at)
+                        VALUES (?,?,?,'Test shot','legacy','2026-12-13T02:00:00Z','2026-12-13T02:00:00Z')",
+            )
+            .bind(id)
+            .bind(owner)
+            .bind(n)
+            .execute(&pool)
+            .await
+            .unwrap();
+            for (stage, prompt) in [("image", "original image"), ("video", "original video")] {
+                sqlx::query(
+                    "INSERT INTO shot_stage_prompts (shot_id,stage,prompt_text,updated_at)
+                             VALUES (?,?,?,'2026-12-13T02:00:00Z')",
+                )
+                .bind(id)
+                .bind(stage)
+                .bind(prompt)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let input = |ids: &[&str], text: &str| {
+            serde_json::from_value::<BulkStoryboardPromptRequest>(
+            json!({"projectId":owner_id,"shotIds":ids,"stage":"video","source":{"type":"text","text":text}})
+        ).unwrap()
+        };
+        let receipt =
+            super::assign_storyboard_prompts(&service, input(&["r02-one", "r02-two"], "new video"))
+                .await
+                .unwrap();
+        let wire = serde_json::to_value(receipt).unwrap();
+        assert_eq!(wire["projectId"], owner_id);
+        assert_eq!(wire["stage"], "video");
+        assert_eq!(wire["updatedShotIds"], json!(["r02-one", "r02-two"]));
+        for ids in [
+            ["r02-one", "r02-other"],
+            ["r02-one", "r02-one"],
+            ["r02-one", "invalid-shot"],
+        ] {
+            assert!(
+                super::assign_storyboard_prompts(&service, input(&ids, "should not persist"))
+                    .await
+                    .is_err()
+            );
+        }
+        sqlx::query("CREATE TRIGGER r02_atomic_gate BEFORE UPDATE ON shot_stage_prompts
+                     WHEN NEW.shot_id = 'r02-two' BEGIN SELECT RAISE(ABORT,'r02 fixture write stop'); END")
+            .execute(&pool).await.unwrap();
+        assert!(super::assign_storyboard_prompts(
+            &service,
+            input(&["r02-one", "r02-two"], "rollback text")
+        )
+        .await
+        .is_err());
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT shot_id, stage, prompt_text FROM shot_stage_prompts WHERE shot_id LIKE 'r02-%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 6);
+        for (id, stage, text) in rows {
+            assert_eq!(
+                text,
+                if stage == "image" {
+                    "original image"
+                } else if id == "r02-other" {
+                    "original video"
+                } else {
+                    "new video"
+                }
+            );
+        }
+        let tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(tasks, 0);
+    }
+
+    #[test]
+    fn only_the_typed_video_prompt_request_crosses_the_command_boundary() {
+        let good = json!({
+            "projectId": "project-a", "shotIds": ["shot-1","shot-2"], "stage": "video",
+            "source": {"type": "text", "text": "A new visual beat."}
+        });
+        assert!(serde_json::from_value::<BulkStoryboardPromptRequest>(good.clone()).is_ok());
+        for key in ["projectId", "shotIds", "stage", "source"] {
+            let mut malformed = good.clone();
+            malformed.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<BulkStoryboardPromptRequest>(malformed).is_err());
+        }
+        let mut malformed = good;
+        malformed["stage"] = json!("image");
+        assert!(serde_json::from_value::<BulkStoryboardPromptRequest>(malformed).is_err());
     }
 }

@@ -22,6 +22,7 @@ export interface ProjectStorageUsageView {
 export interface StorageSummaryView {
   currentDataRoot: string;
   defaultDataRoot: string;
+  defaultDatabaseProjectCount?: number | null;
   persistedCustomRoot?: string | null;
   pendingMigrationTarget?: string | null;
   envOverrideActive: boolean;
@@ -37,6 +38,7 @@ export interface RejectedCleanupResultView {
   inspected: number;
   deletedCount: number;
   skippedInUse: number;
+  blockedReasons?: string[];
   freedBytes: number;
 }
 

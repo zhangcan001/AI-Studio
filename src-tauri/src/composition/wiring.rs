@@ -92,7 +92,6 @@ pub(crate) struct BootstrappedRuntime {
     pub(crate) state: AppState,
     pub(crate) media_protocol: Arc<MediaProtocolService>,
     pub(crate) repair_jobs: Arc<RepairJobRunner>,
-    pub(crate) recovery: Arc<TaskRecoveryService>,
     pub(crate) production_queue: Arc<ProductionQueueService>,
     pub(crate) start_admission: Arc<ProductionStartAdmissionService>,
     pub(crate) settings: Arc<SettingsService>,
@@ -340,11 +339,14 @@ pub(crate) fn build_runtime(
     let comfy_runtime = Arc::new(ComfyRuntime::new(initial_adapter, comfy_config));
     let comfy_adapter = comfy_runtime.adapter();
     let comfy_service = Arc::new(ComfyService::from_runtime(comfy_runtime.clone()));
-    let comfy_memory_service = Arc::new(ComfyMemoryService::new(
-        comfy_adapter.clone(),
-        task_repository.clone(),
-        production_queue_repository.clone(),
-    ));
+    let comfy_memory_service = Arc::new(
+        ComfyMemoryService::new(
+            comfy_adapter.clone(),
+            task_repository.clone(),
+            production_queue_repository.clone(),
+        )
+        .with_runtime(comfy_runtime.clone()),
+    );
     let project_workflow_binding_service = Arc::new(
         ProjectWorkflowBindingService::new(
             project_workflow_binding_repository.clone(),
@@ -382,6 +384,7 @@ pub(crate) fn build_runtime(
             package_store.clone(),
             clock.clone(),
         )
+        .with_install_registry(workflow_registry_service.clone())
         .with_project_workflow_binding_repository(project_workflow_binding_repository.clone())
         .with_recipe_runtime_state_repository(workflow_recipe_runtime_state_repository.clone())
         .with_runtime_artifact_repository(runtime_artifact_repository.clone()),
@@ -532,7 +535,8 @@ pub(crate) fn build_runtime(
             comfy_service.clone(),
             workflow_lifecycle_service.clone(),
         )
-        .with_data_root(data_dirs.root.clone()),
+        .with_data_root(data_dirs.root.clone())
+        .with_disk_capacity(crate::infrastructure::filesystem::available_disk_bytes),
     );
     let retry_admission: Arc<dyn application::production_queue_service::ProductionRetryAdmission> =
         production_start_admission_service.clone();
@@ -567,7 +571,16 @@ pub(crate) fn build_runtime(
         comfy_service.clone(),
         workflow_lifecycle_service.clone(),
         production_queue_service.clone(),
-        data_dirs.logs.clone(),
+        {
+            let logs = data_dirs.logs.clone();
+            Arc::new(move || {
+                crate::infrastructure::logging::read_recent_logs(
+                    &logs,
+                    crate::infrastructure::logging::DIAGNOSTIC_LOG_FILE_LIMIT,
+                    crate::infrastructure::logging::DIAGNOSTIC_LOG_BYTES,
+                )
+            })
+        },
         logging_status,
     ));
     let settings_service = Arc::new(SettingsService::new(
@@ -582,7 +595,7 @@ pub(crate) fn build_runtime(
     {
         let pref_settings = settings_service.clone();
         production_queue_service.set_desktop_preferences_hook(
-            comfy_adapter.clone(),
+            comfy_memory_service.clone(),
             Arc::new(move || pref_settings.desktop_preferences()),
         );
     }
@@ -635,6 +648,11 @@ pub(crate) fn build_runtime(
     ));
     let project_context =
         ProjectServices::build(composition::project::ProjectContextDependencies {
+            integrity: Arc::new(
+                infrastructure::database::repositories::SqliteProjectIntegrityRepository::new(
+                    database_pool.clone(),
+                ),
+            ),
             projects: project_repository.clone(),
             directories: project_directory_store,
             clock: clock.clone(),
@@ -788,6 +806,7 @@ pub(crate) fn build_runtime(
             clock.clone(),
         )
         .with_project_workflow_bindings(project_workflow_binding_service.clone())
+        .with_journal(Arc::new(infrastructure::database::repositories::folder_import_journal::SqliteFolderImportJournal(database_pool.clone())))
         .with_commit_services(application::folder_batch_import_service::CommitServices {
             bulk: shot_bulk_service.clone(),
             shots: shot_service.clone(),
@@ -800,11 +819,15 @@ pub(crate) fn build_runtime(
         }),
     );
     let startup_repair_jobs = repair_job_runner.clone();
-    let startup_recovery = task_recovery_service.clone();
     let startup_production_queue = production_queue_service.clone();
     let startup_start_admission = production_start_admission_service.clone();
     let state = AppState::new(
         ProductionServices {
+            run_summaries: Arc::new(
+                infrastructure::database::repositories::SqliteRunSummaryRepository::new(
+                    database_pool.clone(),
+                ),
+            ),
             orchestrator: production_orchestrator_service,
             queue: production_queue_service,
             admission: production_start_admission_service,
@@ -841,6 +864,11 @@ pub(crate) fn build_runtime(
         },
         project_context,
         ShotServices {
+            board: Arc::new(
+                infrastructure::database::repositories::SqliteBoardRepository::new(
+                    database_pool.clone(),
+                ),
+            ),
             folder_import: folder_import_service,
             shot: shot_service,
             video_inputs: shot_video_input_service,
@@ -882,7 +910,6 @@ pub(crate) fn build_runtime(
         state,
         media_protocol,
         repair_jobs: startup_repair_jobs,
-        recovery: startup_recovery,
         production_queue: startup_production_queue,
         start_admission: startup_start_admission,
         settings: settings_service,

@@ -10,7 +10,14 @@ mod story_entity_contract {
     use std::sync::Arc;
 
     async fn fixture() -> (ProjectDatabase, StoryEntityService) {
-        let db = ProjectDatabase::new("story-entities.db").await;
+        fixture_schema(None).await
+    }
+
+    async fn fixture_schema(prefix: Option<i64>) -> (ProjectDatabase, StoryEntityService) {
+        let db = match prefix {
+            Some(through) => ProjectDatabase::with_prefix("story-entities.db", through).await,
+            None => ProjectDatabase::new("story-entities.db").await,
+        };
         for project in ["prj_a", "prj_b"] {
             sqlx::query("INSERT INTO projects (id, name, root_path, created_at, updated_at) VALUES (?, ?, ?, '2026-01-01', '2026-01-01')")
                 .bind(project).bind(project).bind(db.path().to_string_lossy().as_ref())
@@ -534,7 +541,7 @@ mod story_entity_contract {
 
     #[tokio::test]
     async fn reads_do_not_expose_legacy_cross_project_binding_rows() {
-        let (db, service) = fixture().await;
+        let (mut db, service) = fixture_schema(Some(55)).await;
         let a = service
             .create("prj_a", StoryEntityKind::Character, input("A", None, &[]))
             .await
@@ -548,6 +555,11 @@ mod story_entity_contract {
             sqlx::query("INSERT INTO shot_story_entity_bindings (id, project_id, shot_id, entity_id, ordinal, created_at, updated_at) VALUES (?, 'prj_a', ?, ?, 0, '2026-01-01', '2026-01-01')")
                 .bind(id).bind(shot).bind(entity).execute(&db.pool).await.unwrap();
         }
+        drop(service);
+        db.pool.close().await;
+        db.pool = initialize(&db.database_path()).await.unwrap();
+        let service =
+            StoryEntityService::new(Arc::new(SqliteStoryEntityRepository::new(db.pool.clone())));
         assert!(service
             .list_for_shot("prj_a", "sht_a")
             .await
@@ -1875,6 +1887,19 @@ async fn phase6b_shot_video_input_binding_appears_in_relations_and_blocks_delete
     let f = Fixture::new().await;
     f.asset("ast_bind_video", "prj_default", "video").await;
     f.shot("sht_bind", None).await;
+    sqlx::query(
+        "INSERT INTO workflows (id,name,category,mode,created_at,updated_at)
+                 VALUES ('wf_bind','Bind fixture','video','video','2026-01-01','2026-01-01')",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workflow_versions (id,workflow_id,version,api_workflow_json,workflow_sha256,created_at)
+                 VALUES ('wf_v','wf_bind','1','{}','fixture','2026-01-01')")
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("INSERT INTO recipes (id,workflow_version_id,version,schema_version,recipe_yaml,recipe_sha256,created_at)
+                 VALUES ('rcp_ref','wf_v','1',1,'','fixture','2026-01-01')")
+        .execute(&f.pool).await.unwrap();
     sqlx::query(
         "INSERT INTO shot_video_input_sets (project_id, shot_id, workflow_version_id, recipe_id, instance_id, revision, updated_at)
          VALUES ('prj_default','sht_bind','wf_v','rcp_ref','inst-1',1,'2026-01-01T00:00:00Z')",

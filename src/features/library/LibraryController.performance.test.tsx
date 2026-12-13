@@ -5,7 +5,7 @@ import {useLibraryController} from "./LibraryController";
 import {useRunsController} from "../runs/RunsController";
 import { publishProductChange } from "../../product/productChanges";
 import {invalidateRuns,subscribeRunInvalidation} from "../../product/runInvalidation";
-const state=vi.hoisted(()=>({subscribed:0,unsubscribed:0,active:0,library:{list:vi.fn(),get:vi.fn(),relationsGet:vi.fn(),versionsGet:vi.fn(),resourceEdit:vi.fn()},run:{list:vi.fn()}}));
+const state=vi.hoisted(()=>({subscribed:0,unsubscribed:0,active:0,library:{list:vi.fn(),get:vi.fn(),relationsGet:vi.fn(),versionsGet:vi.fn(),resourceEdit:vi.fn()},run:{page:vi.fn()}}));
 vi.mock("../../product/client",()=>({productClient:{library:state.library,run:state.run}}));
 vi.mock("../../product/runInvalidation",async original=>{
  const actual=await original<typeof import("../../product/runInvalidation")>();
@@ -22,7 +22,7 @@ it("phase12_case10 one edit refresh preserves external project poll freshness an
  state.library.list.mockImplementation(async project=>({items:[],nextCursor:null,coverage:project,coverageMessage:project}));
  state.library.get.mockImplementation(async project=>({kind:"prompt",prompt:{id:resource.id,projectId:project,name:"fresh",versions:[]}}));
  state.library.relationsGet.mockResolvedValue([]);state.library.versionsGet.mockResolvedValue({kind:"prompt",versions:[]});state.library.resourceEdit.mockImplementation(async (projectId,request)=>{publishProductChange("product_library_resource_edit",{projectId,request},undefined as never);return {};});
- state.run.list.mockResolvedValue({items:[],nextCursor:null,coverage:"recent"});
+ state.run.page.mockResolvedValue({items:[],nextCursor:null,coverage:"recent"});
  const navigate=vi.fn();const view=renderHook(({project})=>useLibraryController({route:{kind:"library",projectId:project,filter:"prompts",resource},navigate}),{initialProps:{project:"project-a"}});
  await drain();expect(state.active).toBe(1);expect(vi.getTimerCount()).toBe(1);
  const other=vi.fn();const off=subscribeRunInvalidation(other);
@@ -142,9 +142,9 @@ it("status-only updates preserve a pending full Library read", async () => {
 it("pauses background polling in Library and Runs while document visibilityState is hidden", async () => {
   vi.useFakeTimers();
   state.library.list.mockReset();
-  state.run.list.mockReset();
+  state.run.page.mockReset();
   state.library.list.mockResolvedValue({ items: [], nextCursor: null, coverage: "complete-category" });
-  state.run.list.mockResolvedValue({ items: [], nextCursor: null, coverage: "recent" });
+  state.run.page.mockResolvedValue({ items: [], nextCursor: null, coverage: "recent" });
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   try {
     const navigate = vi.fn();
@@ -152,16 +152,16 @@ it("pauses background polling in Library and Runs while document visibilityState
     renderHook(() => useRunsController({ route: { kind: "runs", projectId: "project-a" }, navigate }));
     await drain();
     expect(state.library.list).toHaveBeenCalledTimes(1);
-    expect(state.run.list).toHaveBeenCalledTimes(1);
+    expect(state.run.page).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
     await drain();
     expect(state.library.list).toHaveBeenCalledTimes(1);
-    expect(state.run.list).toHaveBeenCalledTimes(1);
+    expect(state.run.page).toHaveBeenCalledTimes(1);
     visibility.mockReturnValue("visible");
-    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(5000); });
     await drain();
     expect(state.library.list).toHaveBeenCalledTimes(2);
-    expect(state.run.list).toHaveBeenCalledTimes(2);
+    expect(state.run.page).toHaveBeenCalledTimes(2);
   } finally {
     visibility.mockRestore();
   }

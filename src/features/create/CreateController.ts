@@ -8,7 +8,7 @@ import { onGeneratorBindingsChanged } from "../../services/appEvents";
 import { requestConfirm } from "../../services/confirmDialog";
 import type { GenerationValues, DraftValue } from "../../types/generation";
 import type { AppRoute } from "../../app/routes/types";
-import { useStudioStore } from "../../stores/studioStore";
+import { creationDraftKey, creationProjectHasUnsavedDraft, storyboardDraftKeys, useStudioStore } from "../../stores/studioStore";
 import type { ComfyStatus } from "../../types/comfy";
 import { assetIds, defaultGenerator, draftFor, mediaKind, mediaValue, packageKind, scopeKey, type CreateRoute } from "./createModel";
 import { modeLabel } from "../../product/generatorPresentation";
@@ -27,14 +27,21 @@ function writeLastGenerator(projectId: string, stage: string, selectionRef: stri
   } catch { /* convenience only */ }
 }
 
+// Only editable shot inputs belong here. A new task or review receipt does
+// not conflict with a draft; persistent media has its own revision token.
+function formalVersion(shot: CreationContext["selectedShot"]) {
+  return shot ? JSON.stringify([shot.selectionRef, shot.prompt,
+    Object.keys(shot.values).sort().map(key => [key, shot.values[key]])]) : undefined;
+}
+
 export interface CreateProps { route: CreateRoute; runtime?: ComfyStatus; navigate: (route: AppRoute) => unknown; onDirtyChange?: (dirty: boolean) => void }
-interface StageView { selection: string; values: GenerationValues; dirty: boolean; runRef: RunRef | null; accepted: CreationAccepted | null; provenance?: CreationPromptProvenance }
 export function useCreateController({ route, runtime, navigate, onDirtyChange }: CreateProps) {
   const values = useStudioStore(state => state.values);
   const dirty = useStudioStore(state => state.draftDirty);
   const provenance = useStudioStore(state => state.creationPromptProvenance);
   const pendingRunIntent = useStudioStore(state => state.pendingRunIntent);
   const [context, setContext] = useState<CreationContext>();
+  const [draftConflict, setDraftConflict] = useState(false);
   const [generators, setGenerators] = useState<GeneratorOption[]>([]);
   const [selection, setSelection] = useState("");
   const [restoredDraft, setRestoredDraft] = useState<{ key: string; selection: string; values: GenerationValues }>();
@@ -48,7 +55,6 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
   const [libraryAssetMeta, setLibraryAssetMeta] = useState<{assetId:string;category:string;sourceTaskId?:string|null;mediaKind:string}>();
   const [libraryMetaFailed, setLibraryMetaFailed] = useState(false);
   const [generatedVideoConfirm, setGeneratedVideoConfirm] = useState(false);
-  const snapshots = useRef(new Map<string, StageView>());
   const live = useRef<{ selection: string; runRef: RunRef | null; accepted: CreationAccepted | null; context?: CreationContext }>({ selection, runRef, accepted, context });
   live.current = { selection, runRef, accepted, context };
   const epoch = useRef(0);
@@ -56,25 +62,26 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
   const mounted = useRef(false);
   const attempt = useRef<string | null>(null);
   const attemptFingerprint = useRef<string | undefined>(undefined);
-  const submissionIntents = useRef(new Map<string, string>());
   const actionLock = useRef(false);
-  const owner = `${route.projectId}:${route.shotId ?? ""}`;
-  const previousOwner = useRef(owner);
   const key = scopeKey(route);
+  const draftKey = creationDraftKey([route.projectId, route.shotId ?? null, route.stage]);
+  const draftVisit = useStudioStore(state => state.creationVisit);
+  const draftRevision = useStudioStore(state => state.creationRevision);
+  const projectDirty = useStudioStore(state => creationProjectHasUnsavedDraft(state, route.projectId));
   const runtimeStatus = runtime?.status, runtimeEndpoint = runtime?.endpoint, runtimeGeneration = runtime?.runtimeGeneration;
   const runStatus = run?.status;
   const generator = generators.find(item => item.selectionRef === selection);
   const videoInputs = usePersistentVideoInputs(route, generator, loading, restoredDraft?.key === key && restoredDraft.selection === selection ? restoredDraft.values : undefined);
   // Server-side readiness depends on the saved Recipe input revision, not only the draft fields.
   const inputRevision = videoInputs.enabled ? JSON.stringify(videoInputs.view?.token ?? null) : null;
-  const currentDraft = useRef({ key, selection, values, provenance, runtimeStatus, runtimeEndpoint, runtimeGeneration, runRef, runStatus, inputRevision });
-  currentDraft.current = { key, selection, values, provenance, runtimeStatus, runtimeEndpoint, runtimeGeneration, runRef, runStatus, inputRevision };
+  const currentDraft = useRef({ key, selection, values, provenance, runtimeStatus, runtimeEndpoint, runtimeGeneration, runRef, runStatus, inputRevision, draftVisit, draftRevision });
+  currentDraft.current = { key, selection, values, provenance, runtimeStatus, runtimeEndpoint, runtimeGeneration, runRef, runStatus, inputRevision, draftVisit, draftRevision };
   const [readinessCheck, setReadinessCheck] = useState<{ result: CreationReadiness; draft: typeof currentDraft.current }>();
   function matchesDraft(draft: typeof currentDraft.current) {
     const current = currentDraft.current;
     return draft.key === current.key && draft.selection === current.selection && draft.values === current.values && draft.provenance === current.provenance
       && draft.runtimeStatus === current.runtimeStatus && draft.runtimeEndpoint === current.runtimeEndpoint && draft.runtimeGeneration === current.runtimeGeneration
-      && draft.inputRevision === current.inputRevision;
+      && draft.inputRevision === current.inputRevision && draft.draftVisit === current.draftVisit && draft.draftRevision === current.draftRevision;
   }
   function matchesReadiness(draft: typeof currentDraft.current) {
     return matchesDraft(draft) && draft.runRef === currentDraft.current.runRef && draft.runStatus === currentDraft.current.runStatus;
@@ -83,18 +90,22 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
   const readiness = readinessCheck && matchesReadiness(readinessCheck.draft) && runtimeStatus === "CONNECTED" ? readinessCheck.result : undefined;
   const readinessState = !runtime ? "CHECKING" : runtimeStatus !== "CONNECTED" ? "RUNTIME_OFFLINE" : readiness ? readiness.ready ? "READY" : "NOT_READY" : "CHECKING";
   useEffect(() => {
-    if (previousOwner.current !== owner) { snapshots.current.clear(); previousOwner.current = owner; }
     const token = ++epoch.current;
     let cancelled = false; let initialized = false;
     setLoading(true); setContext(undefined); setReadinessCheck(undefined); setRun(undefined); setError(undefined); setPendingStandardRun(undefined);
     attempt.current = null;
     const store = useStudioStore.getState();
     const labReturn = store.creationLabReturn?.scope === key ? { ...store.creationLabReturn, values: store.values, dirty: store.draftDirty, provenance: store.creationPromptProvenance } : undefined;
-    if (!labReturn) store.loadCreationDraft({});
+    const parked = store.creationDrafts[draftKey]?.dirty ? store.creationDrafts[draftKey] : undefined;
+    let baseVersion = parked?.formalVersion;
+    setDraftConflict(false);
+    const visit = store.activateCreation(draftKey);
+    if (!labReturn) store.loadCreationDraft(parked?.values ?? {}, parked?.dirty ?? false, parked?.provenance);
     Promise.all([productClient.creation.get(route.projectId, route.shotId ?? null, route.stage), productClient.creation.generatorsList(route.projectId, route.stage, route.shotId ?? null)])
       .then(([next, options]) => {
         if (cancelled || token !== epoch.current) return;
-        const saved = labReturn ? { selection: labReturn.selectionRef, values: labReturn.values, dirty: labReturn.dirty, runRef: labReturn.runRef, accepted: labReturn.accepted, provenance: labReturn.provenance } : snapshots.current.get(key);
+        const saved = labReturn?.dirty ? { selection: labReturn.selectionRef, values: labReturn.values, dirty: true, provenance: labReturn.provenance } : parked;
+        const receipt = useStudioStore.getState().creationReceipts[draftKey];
         const intent = useStudioStore.getState().pendingRunIntent;
         // Legacy workflow-lab handoff initializes with the route. Targeted Runs
         // intents are consumed separately, including same-Shot in-place reuse.
@@ -102,21 +113,30 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
         const lastUsedRef = !reuse && !saved ? readLastGenerator(route.projectId, route.stage) : undefined;
         const configuredRef = next.selectedShot?.selectionRef;
         const selected = reuse ? options.find(item => item.selectionRef === reuse.selectionRef) : saved ? options.find(item => item.selectionRef === saved.selection) : configuredRef ? options.find(item => item.selectionRef === configuredRef) : defaultGenerator(options, lastUsedRef);
-        if ((reuse || saved || configuredRef) && !selected) setError("原生成器当前不可用，请明确选择其他生成器；未自动替换。");
-        initialized = true; setContext(next); setGenerators(options); setSelection(selected?.selectionRef ?? "");
+        const unavailableDefault = !reuse && !saved && !configuredRef
+          ? options.find(option => option.selectionSource === "projectDefault" && !option.availability) : undefined;
+        if (((reuse || saved || configuredRef) && (!selected || !selected.availability)) || unavailableDefault) {
+          setError("原生成器当前不可用，请明确选择其他生成器；未自动替换。");
+        }
+        initialized = true; setContext(next); setGenerators(options); setSelection(selected?.selectionRef ?? saved?.selection ?? configuredRef ?? unavailableDefault?.selectionRef ?? "");
         if (selected?.selectionRef) writeLastGenerator(route.projectId, route.stage, selected.selectionRef);
         setRestoredDraft(saved && selected ? { key, selection: selected.selectionRef, values: saved.values } : undefined);
         const reused = reuse && selected?.selectionRef === reuse.selectionRef && next.selectedShot;
+        const latest = formalVersion(next.selectedShot);
+        if (!saved || reused || baseVersion === undefined) baseVersion = latest;
+        setDraftConflict(baseVersion !== latest);
         useStudioStore.getState().loadCreationDraft(reused ? draftFor(selected, null, reuse.values) : saved?.values ?? (selected ? draftFor(selected, next.selectedShot) : {}), reused ? true : saved?.dirty ?? false, reused ? undefined : saved?.provenance);
         if (reused) useStudioStore.getState().setPendingRunIntent(undefined);
-        setRunRef(saved?.runRef ?? next.selectedShot?.recentRun ?? null); setAccepted(saved?.accepted ?? null);
+        setRunRef(receipt?.runRef ?? labReturn?.runRef ?? next.selectedShot?.recentRun ?? null); setAccepted(labReturn?.accepted ?? (parked?.dirty ? null : receipt?.accepted ?? null));
         useStudioStore.getState().setCreationLabReturn(undefined);
       }).catch(error => { if (!cancelled) setError(normalizeProductError(error).message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => {
       cancelled = true;
       const store = useStudioStore.getState();
-      if (initialized) snapshots.current.set(key, { ...live.current, values: store.values, dirty: store.draftDirty, provenance: store.creationPromptProvenance });
+      if (initialized || parked || labReturn) {
+        store.parkCreation(draftKey, visit, initialized ? live.current.selection : parked?.selection ?? labReturn?.selectionRef ?? "", initialized ? currentDraft.current.inputRevision : parked?.inputRevision ?? null, baseVersion);
+      }
     };
   }, [key]); // Canonical route is the only Shot/stage owner.
   const pickerOwner = useRef<{key:string;requestId:string} | undefined>(undefined);
@@ -152,7 +172,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     }
     if (useStudioStore.getState().pendingRunIntent === intent) useStudioStore.getState().setPendingRunIntent(undefined);
   }, [pendingRunIntent, loading, context, generators, key]);
-  useEffect(() => { onDirtyChange?.(dirty || [...snapshots.current.entries()].some(([scope, item]) => scope !== key && item.dirty)); }, [dirty, key, loading, onDirtyChange]);
+  useEffect(() => { onDirtyChange?.(dirty || projectDirty); }, [dirty, projectDirty, onDirtyChange]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => () => { onDirtyChange?.(false); const store = useStudioStore.getState(); if (!store.creationLabReturn) store.loadCreationDraft({}); }, [onDirtyChange]);
   function submission() {
@@ -373,18 +393,18 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
       setGeneratedVideoConfirm(false);
     });
   }
-  function setValue(field: string, value: DraftValue) { const intent = useStudioStore.getState().pendingAssetIntent; if (intent && (("assetId" in value && value.assetId === intent.assetId) || ("assetIds" in value && value.assetIds.includes(intent.assetId)))) useStudioStore.getState().clearPendingAssetIntent(); setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current = null; setAccepted(null); useStudioStore.getState().setValue(field, value); }
-  function removeValue(field: string) { setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current = null; setAccepted(null); useStudioStore.getState().removeValue(field); }
+  function setValue(field: string, value: DraftValue) { const intent = useStudioStore.getState().pendingAssetIntent; if (intent && (("assetId" in value && value.assetId === intent.assetId) || ("assetIds" in value && value.assetIds.includes(intent.assetId)))) useStudioStore.getState().clearPendingAssetIntent(); setPendingStandardRun(undefined); useStudioStore.getState().clearCreationAttempts(draftKey); attempt.current = null; setAccepted(null); useStudioStore.getState().setValue(field, value); }
+  function removeValue(field: string) { setPendingStandardRun(undefined); useStudioStore.getState().clearCreationAttempts(draftKey); attempt.current = null; setAccepted(null); useStudioStore.getState().removeValue(field); }
   function chooseResolution(id: string) {
     const preset = generator?.resolutionPresets?.find(item => item.id === id);
     if (!preset || busy) return;
-    setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current = null; setAccepted(null);
+    setPendingStandardRun(undefined); useStudioStore.getState().clearCreationAttempts(draftKey); attempt.current = null; setAccepted(null);
     const store = useStudioStore.getState();
     store.loadCreationDraft({ ...store.values, width: { type: "integer", value: preset.width }, height: { type: "integer", value: preset.height } }, true, store.creationPromptProvenance);
   }
   function applyPromptChoice(choice: CreationPromptChoice | (CreationPromptProvenance & {text:string})) {
     if (!context?.selectedShot || !generator?.fields.some(field=>field.key==="prompt" && field.type==="textarea")) return;
-    setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current=null; setAccepted(null); useStudioStore.getState().applyCreationPrompt(choice);
+    setPendingStandardRun(undefined); useStudioStore.getState().clearCreationAttempts(draftKey); attempt.current=null; setAccepted(null); useStudioStore.getState().applyCreationPrompt(choice);
   }
   function openLibrary(filter: "prompts" | "images" | "videos" | "audio" | "media") {
     useStudioStore.getState().setCreationLabReturn({scope:key, route, selectionRef:selection, runRef, accepted});
@@ -395,7 +415,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     const stripsMedia = option.persistentInputs && Object.values(values).some(value => "assetId" in value || "assetIds" in value);
     if ((videoInputs.dirty || stripsMedia) && !(await requestConfirm({ title: "切换生成器", message: "切换生成器会丢弃当前未保存的媒体输入草稿，已保存的正式输入仍按 Recipe 保留。确定继续？", confirmLabel: "继续切换" }))) return;
     useStudioStore.getState().setPendingRunIntent(undefined);
-    setPendingStandardRun(undefined); submissionIntents.current.clear(); attempt.current = null; setSelection(ref); writeLastGenerator(route.projectId, route.stage, ref); setAccepted(null); setRestoredDraft(undefined);
+    setPendingStandardRun(undefined); useStudioStore.getState().clearCreationAttempts(draftKey); attempt.current = null; setSelection(ref); writeLastGenerator(route.projectId, route.stage, ref); setAccepted(null); setRestoredDraft(undefined);
     const previous = option.persistentInputs ? Object.fromEntries(Object.entries(values).filter(([,v]) => !("assetId" in v || "assetIds" in v))) : values;
     useStudioStore.getState().loadCreationDraft(draftFor(option, context?.selectedShot ?? null, previous), true, option.fields.some(field=>field.key==="prompt" && field.type==="textarea") ? useStudioStore.getState().creationPromptProvenance : undefined);
   }
@@ -412,6 +432,15 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     const store = useStudioStore.getState();
     const selectionRef = overrides?.selectionRef ?? selection;
     const requestValues = overrides?.values ?? store.values;
+    const conflicts = storyboardDraftKeys(store, route.projectId, route.shotId).some(key => {
+      const row = store.storyboardFields[key];
+      const rowPrompt = store.storyboardPrompts[key];
+      const prompt = requestValues.prompt;
+      const duration = requestValues.duration_seconds;
+      return (rowPrompt !== undefined && (prompt?.type !== "string" || rowPrompt !== prompt.value))
+        || (row?.duration !== undefined && ((duration?.type !== "integer" && duration?.type !== "number") || row.duration !== String(duration.value)));
+    });
+    if (conflicts) { setError("分镜行与当前创作的提示词或时长有未保存冲突。请先回分镜行保存或放弃，再生成。"); return; }
     const draft = {
       key,
       selection: selectionRef,
@@ -423,7 +452,16 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
       runRef,
       runStatus,
       inputRevision,
+      draftVisit: store.creationVisit,
+      draftRevision: store.creationRevision,
     };
+    if (dirty && draftConflict) {
+      const confirmed = await requestConfirm({
+        title: "正式分镜已更新", message: "当前内容是你保留的草稿，与最新正式分镜不同。仍按当前草稿生成吗？",
+        confirmLabel: "按草稿生成", cancelLabel: "返回比较",
+      });
+      if (!confirmed || !mounted.current || token !== epoch.current || !matchesDraft(draft)) return;
+    }
     ++readinessEpoch.current; // An earlier read-only check cannot replace submit-time readiness.
     // Transport retries retain identity only for the same semantic submission.
     // Formal input refreshes bypass field setters, so object identity is insufficient.
@@ -433,8 +471,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     }, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
     if (!attempt.current || attemptFingerprint.current !== fingerprint) {
-      attempt.current = submissionIntents.current.get(fingerprint) ?? crypto.randomUUID();
-      submissionIntents.current.set(fingerprint, attempt.current);
+      attempt.current = store.creationAttempt(draftKey, fingerprint);
       attemptFingerprint.current = fingerprint;
     }
     const request = {
@@ -456,7 +493,11 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     // A lost response must retain its key; a confirmed acceptance ends this attempt.
     // The next explicit generation is a new intent, even if its values are unchanged.
     if (ack.accepted) {
-      if (submissionIntents.current.get(fingerprint) === request.submissionIdempotencyKey) submissionIntents.current.delete(fingerprint);
+      const liveStore = useStudioStore.getState();
+      if (liveStore.creationAttempts[draftKey]?.[fingerprint] === request.submissionIdempotencyKey) {
+        liveStore.clearCreationAttempts(draftKey, fingerprint);
+      }
+      liveStore.rememberCreationReceipt(draftKey, { runRef: ack.runRef, accepted: ack });
       if (attempt.current === request.submissionIdempotencyKey) attempt.current = null;
       const toastMsg = ack.startOutcome === "FAILED_TO_START"
         ? "已保存运行，但启动失败，请在运行页查看原因"
@@ -470,7 +511,8 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
     // in flight. Keep its locator without accepting or overwriting a newer draft.
     const unchanged = matchesDraft(draft);
     setAccepted(unchanged ? ack : null); setRunRef(ack.runRef); setRun(undefined);
-    if (!unchanged) return;
+    if (!unchanged || !useStudioStore.getState().saveCreationRevision(draftKey, draft.draftVisit, draft.draftRevision)) return;
+    setDraftConflict(false);
     useStudioStore.getState().loadCreationDraft(request.values, false, request.promptId && request.promptVersionId ? {promptId:request.promptId,promptVersionId:request.promptVersionId} : undefined);
   }
   function generate() { setPendingStandardRun(undefined); return mutate(() => commitGenerate()); }
@@ -555,7 +597,7 @@ export function useCreateController({ route, runtime, navigate, onDirtyChange }:
   const selectResult = (id: string) => mutate(async () => { const token = epoch.current; await productClient.creation.selectResult(route.projectId, route.shotId!, route.stage, id);  await refreshContext(token); });
   const setReferences = (ids: string[]) => mutate(async () => { const token = epoch.current; await productClient.creation.referencesSet(route.projectId, route.shotId!, route.stage, ids); await refreshContext(token); });
   const retry = () => mutate(async () => { if (!run?.availableActions.includes("RETRY")) return; const token = epoch.current; const next = await productClient.run.retry(route.projectId, { ref: run.ref, selectedItemIds: run.recoverability.retryItemIds }); if (!mounted.current || token !== epoch.current) return; setRun(next); setRunRef(next.ref); setAccepted(null); });
-  return { videoInputs, libraryIntent, librarySlots, libraryRejectReason, libraryNeedsGeneratedVideoConfirm, libraryApplyReady, generatedVideoConfirm, setGeneratedVideoConfirm, libraryAssetMeta, applyLibraryAsset, context, generators, generator, selection, values, readiness, readinessState, accepted, run, runRef, error, loading, busy: busy || Boolean(pendingStandardRun),
+  return { draftConflict: dirty && draftConflict, videoInputs, libraryIntent, librarySlots, libraryRejectReason, libraryNeedsGeneratedVideoConfirm, libraryApplyReady, generatedVideoConfirm, setGeneratedVideoConfirm, libraryAssetMeta, applyLibraryAsset, context, generators, generator, selection, values, readiness, readinessState, accepted, run, runRef, error, loading, busy: busy || Boolean(pendingStandardRun),
     setValue, removeValue, chooseResolution, applyPromptChoice, openLibrary, chooseGenerator, generate, generateWithRandomSeed, generateWithResolution, generateWithStandardPackage, createShot, selectResult, setReferences, retry, recheckReadiness,
     openRuntimeSettings: () => {
       useStudioStore.getState().setCreationLabReturn({ scope: key, selectionRef: selection, runRef, accepted });

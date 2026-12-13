@@ -5,6 +5,7 @@ import { actionLabel, friendlyGenerator, inputText, runStatusLabel, sourceLabels
 import { RunResults } from "./RunResults";
 import { runRecoveryPresentation } from "./runRecoveryPresentation";
 import { useTaskStore } from "../../stores/taskStore";
+import { selectRunLiveTask } from "../tasks/runLiveTask";
 
 function formatRunElapsed(startedAt?: string, nowMs = Date.now()): string | undefined {
   if (!startedAt) return undefined;
@@ -26,12 +27,7 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
   const recentTasks = useTaskStore(state => state.recentTasks);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const isRunning = run?.status === "RUNNING";
-  const liveTask = isRunning
-    ? (run.ref.source === "task"
-      ? recentTasks.find(t => t.id === run.ref.id)
-      : recentTasks.find(t => run.detail?.inputs.some(i => i.taskId === t.id) && ["RUNNING", "COLLECTING", "PREPARING"].includes(t.status))
-        ?? recentTasks.find(t => t.projectId === run.projectId && ["RUNNING", "COLLECTING", "PREPARING"].includes(t.status)))
-    : undefined;
+  const liveTask = selectRunLiveTask(run, recentTasks);
   useEffect(() => {
     if (!isRunning) return;
     setNowTick(Date.now());
@@ -47,6 +43,7 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
         </section>
       );
     }
+    if (c.detailError) return <section className="run-detail run-detail-empty" aria-label="运行详情"><p role="alert">{c.detailError}</p><button type="button" onClick={c.refreshDetail}>重试详情</button></section>;
     const items = c.list?.items ?? [];
     const activeCount = items.filter(item => ["QUEUED", "RUNNING", "PAUSED"].includes(item.status)).length;
     const failedCount = items.filter(item => item.status === "FAILED" || item.status === "PARTIAL").length;
@@ -57,7 +54,7 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
           {!c.missing && items.length > 0 && (
             <>
               <div className="run-empty-stats">
-                <span>近期共 {items.length} 条</span>
+                <span>已读 {items.length} 条</span>
                 {activeCount > 0 && <span className="status-running">进行中 {activeCount}</span>}
                 {failedCount > 0 && <span className="status-failed">需处理 {failedCount}</span>}
               </div>
@@ -86,6 +83,7 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
 
   return (
     <section className="run-detail" aria-label="运行详情">
+      {c.resultsError && <p role="alert">{c.resultsError} <button type="button" onClick={c.refreshResults}>重试结果</button></p>}
       <div className="run-detail-hero">
         <header>
           <div className="run-detail-title-group">
@@ -108,8 +106,8 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
                 </button>
               ))}
             {canDelete && (
-              <button type="button" className="danger" disabled={c.busy} onClick={() => void c.remove()}>
-                删除记录
+              <button type="button" disabled={c.busy} onClick={() => void c.remove()}>
+                从列表移除
               </button>
             )}
           </div>
@@ -129,7 +127,7 @@ export function RunDetail(props: RunsProps & { controller: RunsController }) {
           {isRunning && (liveStep || liveElapsed) && (
             <div className="run-live-sampler" aria-label="实时采样进度">
               <div className="run-live-sampler-head">
-                <span>{liveStep ? `ComfyUI 实时采样 · 第 ${liveStep.current}/${liveStep.total} 步（${liveStep.pct}%）` : "ComfyUI 节点执行中…"}</span>
+                <span>{liveStep ? `ComfyUI 实时采样 · 第 ${liveStep.current}/${liveStep.total} 步（${liveStep.pct}%）` : liveTask ? "ComfyUI 节点执行中…" : "等待同步此运行的任务进度…"}</span>
                 {liveElapsed && <span>已耗时 {liveElapsed}</span>}
               </div>
               {liveStep && <progress max={liveStep.total} value={liveStep.current} />}

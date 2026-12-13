@@ -35,3 +35,16 @@ export interface TaskView {
   finishedAt?: string;
   outputAssetIds: string[];
 }
+
+export interface RecoveryReport {
+  examined: number;
+  succeeded: number;
+  failed: number;
+  deferred: number;
+  unresolved: number;
+}
+
+export type StartupTaskRecovery =
+  | { phase: "running" }
+  | { phase: "complete"; report: RecoveryReport }
+  | { phase: "failed"; report: RecoveryReport | null };

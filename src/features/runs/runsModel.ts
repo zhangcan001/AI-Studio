@@ -15,6 +15,7 @@ export function filterFor(route: RunsRoute): RunListFilter { return filters.find
 export function normalRuns(route: AppRoute) { return route.kind === "runs"; }
 /** Honest recent coverage — never invent mixed-history cursors or “完整历史” from this list. */
 export function coverageMessage(coverage?: string | null) {
+  if (coverage === "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES_V1") return "当前覆盖最近 50 个任务与生产运行，以及未归档队列；可以继续翻页，更早的任务请查看完整任务历史。";
   if (!coverage || coverage === "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES") {
     return "当前覆盖最近 50 个任务与生产运行，以及未归档队列；更早的任务记录请查看完整任务历史；此处不提供完整混合运行历史分页。";
   }

@@ -1593,10 +1593,19 @@ mod tests {
     }
 
     async fn fixture() -> (tempfile::TempDir, SqlitePool) {
+        fixture_schema(None).await
+    }
+
+    async fn fixture_schema(prefix: Option<i64>) -> (tempfile::TempDir, SqlitePool) {
         let directory = tempdir().expect("temporary database directory should exist");
-        let pool = initialize(&directory.path().join("audit.db"))
-            .await
-            .expect("database should migrate");
+        let path = directory.path().join("audit.db");
+        let pool = match prefix {
+            Some(through) => {
+                crate::infrastructure::database::pool::historical_pool_for_tests(&path, through)
+                    .await
+            }
+            None => initialize(&path).await.expect("database should migrate"),
+        };
         sqlx::query(
             "INSERT INTO projects (id, name, root_path, created_at, updated_at)
              VALUES (?, 'Audit project', ?, ?, ?)",
@@ -1664,7 +1673,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO assets
              (id, project_id, type, category, name, storage_path, sha256, source_task_id, created_at, updated_at)
-             VALUES (?, ?, 'IMAGE', 'GENERATED_IMAGE', ?, ?, 'sha', ?, ?, ?)",
+             VALUES (?, ?, 'image', 'generated_image', ?, ?, 'sha', ?, ?, ?)",
         )
         .bind(id)
         .bind(PROJECT)
@@ -1852,7 +1861,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthy_and_corrupt_retry_fixtures_have_explicit_health() {
-        let (_directory, pool) = fixture().await;
+        let (directory, pool) = fixture_schema(Some(55)).await;
         let service = service(&pool);
         assert_eq!(
             service.audit_integrity(PROJECT).await.unwrap().health,
@@ -1903,7 +1912,16 @@ mod tests {
         .await
         .unwrap();
         drop(connection);
-        let integrity = service.audit_integrity(PROJECT).await.unwrap();
+        pool.close().await;
+        let upgraded = initialize(&directory.path().join("audit.db"))
+            .await
+            .unwrap();
+        let integrity = super::ProductionAuditService::new(Arc::new(
+            SqliteProductionAuditRepository::new(upgraded),
+        ))
+        .audit_integrity(PROJECT)
+        .await
+        .unwrap();
         assert!(integrity
             .issues
             .iter()

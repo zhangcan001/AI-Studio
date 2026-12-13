@@ -25,6 +25,40 @@ impl ProjectDatabase {
         }
     }
 
+    #[allow(dead_code)]
+    pub async fn with_prefix(database_name: &'static str, through: i64) -> Self {
+        assert_eq!(Path::new(database_name).file_name().unwrap(), database_name);
+        let directory = tempdir().expect("historical test database");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(directory.path().join(database_name))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .expect("isolated historical pool");
+        let migrations: Vec<_> = sqlx::migrate!()
+            .iter()
+            .take_while(|m| m.version <= through)
+            .cloned()
+            .collect();
+        assert_eq!(migrations.last().map(|m| m.version), Some(through));
+        sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(migrations),
+            ..sqlx::migrate::Migrator::DEFAULT
+        }
+        .run(&pool)
+        .await
+        .expect("authentic historical prefix");
+        Self {
+            pool,
+            directory,
+            database_name,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         self.directory.path()
     }

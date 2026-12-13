@@ -1,7 +1,7 @@
 //! Exercise queue lifecycle through real application services and SQLite;
 //! only the external Comfy boundary and scheduling barriers are controlled.
 use super::*;
-use ai_studio_lib::domain::TaskStatus;
+use ai_studio_lib::domain::{TaskEventType, TaskStatus};
 
 async fn fixture(
     comfy: Arc<ControlledComfy>,
@@ -170,7 +170,25 @@ async fn disconnected_prompt_remains_pending_offline_then_recovers_same_identity
         .pop()
         .unwrap();
     assert!(original.prompt_id.is_some());
+    tokio::time::sleep(std::time::Duration::from_millis(6550)).await;
+    let recovery_events = SqliteTaskRepository::new(pool.clone())
+        .list_events(&original.id)
+        .await
+        .unwrap();
+    for ty in [
+        TaskEventType::TaskRecoveryStarted,
+        TaskEventType::TaskRecoveryDeferred,
+    ] {
+        assert_eq!(
+            recovery_events
+                .iter()
+                .filter(|event| event.event_type == ty)
+                .count(),
+            1
+        );
+    }
     comfy.set_behavior(ComfyBehavior::Success);
+    services.recovery.observe_connectivity(true);
     wait_for_item_status(&pool, &item, ProductionBatchItemStatus::Succeeded).await;
     let after = SqliteTaskRepository::new(pool.clone())
         .find_by_id(&original.id)
@@ -414,11 +432,12 @@ impl ProductionQueueRepository for GatedQueueRepository {
     }
     async fn delete_batch(
         &self,
-        project_id: &str,
-        batch_id: &ProductionBatchId,
+        expected: &ai_studio_lib::domain::ProductionBatchDetail,
+        policy: ai_studio_lib::application::ports::production_queue_repository::BatchDeletePolicy,
     ) -> Result<bool, RepositoryError> {
-        self.inner.delete_batch(project_id, batch_id).await
+        self.inner.delete_batch(expected, policy).await
     }
+
     async fn recover_uncertain_dispatches(
         &self,
         updated_at: DateTime<Utc>,

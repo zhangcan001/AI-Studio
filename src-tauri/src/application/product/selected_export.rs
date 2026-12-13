@@ -1,5 +1,5 @@
 //! Explicit selected-video delivery. No database, Task or Queue writes.
-use crate::application::media_tool::resolve_media_tool;
+use crate::application::{media_tool::resolve_media_tool, ports::DiskCapacityProbe};
 use serde::Serialize;
 use std::{
     fs::{self, OpenOptions},
@@ -91,13 +91,14 @@ pub fn copy_selected_videos(
     parent: &Path,
     sources: &[ExportSource],
 ) -> io::Result<SelectedVideoExport> {
-    copy_selected_videos_with_options(parent, sources, ExportOptions::default())
+    copy_selected_videos_with_options(parent, sources, ExportOptions::default(), &|_| None)
 }
 
 pub fn copy_selected_videos_with_options(
     parent: &Path,
     sources: &[ExportSource],
     options: ExportOptions,
+    capacity: &DiskCapacityProbe,
 ) -> io::Result<SelectedVideoExport> {
     if sources.is_empty() {
         return Err(io::Error::new(
@@ -116,7 +117,7 @@ pub fn copy_selected_videos_with_options(
     } else {
         estimated_bytes.saturating_add(16 * 1024 * 1024)
     };
-    if let Some((free_bytes, _)) = crate::infrastructure::filesystem::disk_space_bytes(parent) {
+    if let Some(free_bytes) = capacity(parent) {
         if free_bytes < required_bytes {
             let need_mb = required_bytes / (1024 * 1024);
             let free_mb = free_bytes / (1024 * 1024);
@@ -140,8 +141,15 @@ pub fn copy_selected_videos_with_options(
             }
         }
     };
+    // Receipt, editor timelines and FFmpeg all derive from the same project order.
+    let mut ordered: Vec<_> = sources.iter().collect();
+    ordered.sort_by(|left, right| {
+        left.ordinal
+            .cmp(&right.ordinal)
+            .then_with(|| left.shot_id.cmp(&right.shot_id))
+    });
     let mut entries = Vec::new();
-    for source in sources {
+    for source in ordered {
         let mut entry = ExportEntry {
             ordinal: source.ordinal,
             shot_id: source.shot_id.clone(),
@@ -268,7 +276,7 @@ pub fn copy_selected_videos_with_options(
         };
     let (merged_video, merged_error) = if options.concat_video && !exported_files.is_empty() {
         match probed_infos.as_ref() {
-            Some(Ok(infos)) => concat_exported_videos(&directory, &exported_files, infos),
+            Some(Ok(infos)) => concat_exported_videos(&directory, &exported_files, infos, capacity),
             Some(Err(error)) => (None, Some(error.clone())),
             None => (None, None),
         }
@@ -309,51 +317,109 @@ fn configure_no_window(command: &mut std::process::Command) {
 struct ClipStreamInfo {
     width: u32,
     height: u32,
-    fps: u32,
+    fps: FrameRate,
     has_audio: bool,
     duration: f64,
     copy_signature: Option<serde_json::Value>,
 }
 
-fn parse_ffprobe_fps(video: &serde_json::Value) -> u32 {
-    for key in ["avg_frame_rate", "r_frame_rate"] {
-        let Some(raw) = video[key].as_str() else {
-            continue;
-        };
-        let parsed = if let Some((num, den)) = raw.split_once('/') {
-            match (num.trim().parse::<f64>(), den.trim().parse::<f64>()) {
-                (Ok(n), Ok(d)) if n.is_finite() && d.is_finite() && n > 0.0 && d > 0.0 => {
-                    Some(n / d)
-                }
-                _ => None,
-            }
+/// Reduced frames-per-second rational. Time values are always emitted from whole
+/// frame counts, rather than by rounding the rate or accumulating float seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameRate {
+    numerator: u32,
+    denominator: u32,
+}
+
+impl FrameRate {
+    const DEFAULT: Self = Self {
+        numerator: 24,
+        denominator: 1,
+    };
+
+    fn parse(raw: &str) -> Option<Self> {
+        let (numerator, denominator): (u32, u32) = if let Some((n, d)) = raw.split_once('/') {
+            (n.trim().parse().ok()?, d.trim().parse().ok()?)
+        } else if let Some((whole, fraction)) = raw.trim().split_once('.') {
+            let denom = 10u32.checked_pow(fraction.len().try_into().ok()?)?;
+            (
+                whole
+                    .parse::<u32>()
+                    .ok()?
+                    .checked_mul(denom)?
+                    .checked_add(fraction.parse().ok()?)?,
+                denom,
+            )
         } else {
-            raw.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v > 0.0)
+            (raw.trim().parse().ok()?, 1)
         };
-        if let Some(fps) = parsed {
-            let rounded = fps.round() as u32;
-            if (1..=120).contains(&rounded) {
-                return rounded;
-            }
+        if denominator == 0
+            || numerator < denominator
+            || u64::from(numerator) > 120 * u64::from(denominator)
+        {
+            return None;
+        }
+        let (mut a, mut b) = (numerator, denominator);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Some(Self {
+            numerator: numerator / a,
+            denominator: denominator / a,
+        })
+    }
+
+    fn seconds(self, frames: u64) -> String {
+        format!(
+            "{}/{}s",
+            u128::from(frames) * u128::from(self.denominator),
+            self.numerator
+        )
+    }
+
+    fn frames(self, seconds: f64) -> u64 {
+        (seconds * f64::from(self.numerator) / f64::from(self.denominator))
+            .round()
+            .max(1.0) as u64
+    }
+
+    fn nominal(self) -> u32 {
+        (f64::from(self.numerator) / f64::from(self.denominator)).round() as u32
+    }
+}
+
+impl std::fmt::Display for FrameRate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.denominator == 1 {
+            write!(f, "{}", self.numerator)
+        } else {
+            write!(f, "{}/{}", self.numerator, self.denominator)
         }
     }
-    24
+}
+
+fn parse_ffprobe_fps(video: &serde_json::Value) -> FrameRate {
+    ["avg_frame_rate", "r_frame_rate"]
+        .iter()
+        .find_map(|key| video[*key].as_str().and_then(FrameRate::parse))
+        .unwrap_or(FrameRate::DEFAULT)
 }
 
 fn parse_clip_stream_info(value: &serde_json::Value) -> Result<ClipStreamInfo, String> {
-    let duration = value["format"]["duration"]
-        .as_str()
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or("无法确定视频真实时长，已停止生成时间线或合片")?;
     let streams = value["streams"].as_array().ok_or("缺少视频流信息")?;
     let video = streams
         .iter()
         .find(|v| v["codec_type"] == "video")
         .ok_or("未找到视频流")?;
+    let duration = [video, &value["format"]]
+        .iter()
+        .find_map(|stream| {
+            stream["duration"]
+                .as_str()
+                .and_then(|duration| duration.parse::<f64>().ok())
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+        })
+        .ok_or("无法确定视频真实时长，已停止生成时间线或合片")?;
     let width = video["width"]
         .as_u64()
         .filter(|v| (2..=16384).contains(v))
@@ -411,10 +477,64 @@ fn parse_clip_stream_info(value: &serde_json::Value) -> Result<ClipStreamInfo, S
     })
 }
 
+// This path already runs on a blocking worker. Drain both pipes while waiting
+// so a chatty media process cannot deadlock or consume unbounded memory.
+fn media_output(
+    command: &mut std::process::Command,
+    budget: std::time::Duration,
+) -> io::Result<std::process::Output> {
+    use std::{
+        io::Read,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    fn drain(mut reader: impl Read) -> io::Result<Vec<u8>> {
+        let mut output = Vec::new();
+        reader.by_ref().take(1024 * 1024).read_to_end(&mut output)?;
+        io::copy(&mut reader, &mut io::sink())?;
+        Ok(output)
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    thread::scope(|scope| {
+        let stdout = scope.spawn(move || drain(stdout));
+        let stderr = scope.spawn(move || drain(stderr));
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if started.elapsed() < budget => thread::sleep(Duration::from_millis(25)),
+                other => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(other.err().unwrap_or_else(|| {
+                        io::Error::new(io::ErrorKind::TimedOut, "media process timed out")
+                    }));
+                }
+            }
+        };
+        Ok(std::process::Output {
+            status: status?,
+            stdout: stdout
+                .join()
+                .map_err(|_| io::Error::other("stdout reader failed"))??,
+            stderr: stderr
+                .join()
+                .map_err(|_| io::Error::other("stderr reader failed"))??,
+        })
+    })
+}
+
 fn probe_clip_stream_info(path: &Path) -> Result<ClipStreamInfo, String> {
     let mut command = std::process::Command::new(resolve_media_tool("ffprobe"));
     configure_no_window(&mut command);
-    let output = command
+    command
         .args([
             "-v",
             "error",
@@ -425,10 +545,14 @@ fn probe_clip_stream_info(path: &Path) -> Result<ClipStreamInfo, String> {
             "-of",
             "json",
         ])
-        .arg(path)
-        .output()
-        .map_err(|_| {
-            "未找到或无法启动 ffprobe；单镜视频已保留，未生成不可靠的时间线或合片".to_owned()
+        .arg(path);
+    let output =
+        media_output(&mut command, std::time::Duration::from_secs(20)).map_err(|error| {
+            if error.kind() == io::ErrorKind::TimedOut {
+                "ffprobe 探测超时；单镜视频已保留，未生成时间线或合片".to_owned()
+            } else {
+                "未找到或无法启动 ffprobe；单镜视频已保留，未生成时间线或合片".to_owned()
+            }
         })?;
     if !output.status.success() {
         return Err("视频信息探测失败，未生成不可靠的时间线或合片".into());
@@ -493,8 +617,7 @@ fn nle_documents(
     let fps = infos
         .first()
         .map(|info| info.fps)
-        .filter(|fps| (1..=120).contains(fps))
-        .unwrap_or(24);
+        .unwrap_or(FrameRate::DEFAULT);
     let format_w = infos
         .first()
         .map(|info| info.width)
@@ -505,16 +628,14 @@ fn nle_documents(
         .map(|info| info.height)
         .filter(|h| *h >= 2)
         .unwrap_or(1080);
-    let format_name = if format_w == 1920 && format_h == 1080 && fps == 24 {
-        "FFVideoFormat1080p24".to_owned()
-    } else {
-        format!("FFVideoFormat{format_w}x{format_h}p{fps}")
-    };
-    let clip_frame_counts: Vec<u64> = infos
-        .iter()
-        .map(|info| (info.duration * f64::from(fps)).round().max(1.0) as u64)
-        .collect();
+    // First clip fixes the record rate, matching the ffmpeg normalization path.
+    // Each mixed-rate clip is quantized once to the nearest record frame.
+    let frame_duration = fps.seconds(1);
+    let clip_frame_counts: Vec<u64> = infos.iter().map(|info| fps.frames(info.duration)).collect();
     let mut edl = String::from("TITLE: AI Studio Timeline\nFCM: NON-DROP FRAME\n\n");
+    if fps.denominator != 1 {
+        edl.push_str(&format!("* TIMELINE RATE: {fps} FPS (NDF)\n\n"));
+    }
     let mut rec_cursor_frames = 0u64;
     for (idx, ((entry, file_name), clip_frames)) in exported_files
         .iter()
@@ -522,16 +643,18 @@ fn nle_documents(
         .enumerate()
     {
         let event_num = idx + 1;
-        let src_in = format_edl_tc_frames(0, fps);
-        let src_out = format_edl_tc_frames(*clip_frames, fps);
-        let rec_in = format_edl_tc_frames(rec_cursor_frames, fps);
+        let src_in = format_edl_tc_frames(0, fps.nominal());
+        let src_out = format_edl_tc_frames(*clip_frames, fps.nominal());
+        let rec_in = format_edl_tc_frames(rec_cursor_frames, fps.nominal());
         rec_cursor_frames = rec_cursor_frames.saturating_add(*clip_frames);
-        let rec_out = format_edl_tc_frames(rec_cursor_frames, fps);
+        let rec_out = format_edl_tc_frames(rec_cursor_frames, fps.nominal());
         edl.push_str(&format!(
             "{event_num:03}  AX       V     C        {src_in} {src_out} {rec_in} {rec_out}\n* FROM CLIP NAME: {file_name}\n* COMMENT: {}\n\n",
             entry.shot_name.replace(['\r', '\n'], " ")
         ));
     }
+    let mut source_formats_xml = String::new();
+    let mut formats = vec![(fps, format_w, format_h)];
     let mut assets_xml = String::new();
     let mut clips_xml = String::new();
     let mut offset_frames = 0u64;
@@ -540,175 +663,56 @@ fn nle_documents(
         .zip(clip_frame_counts.iter())
         .enumerate()
     {
-        let asset_id = format!("r{}", idx + 2);
+        let asset_id = format!("r{}", infos.len() + idx + 2);
         let clip_frames = *clip_frames;
+        let info = &infos[idx];
+        let source_format = (info.fps, info.width, info.height);
+        let source_format_id = match formats.iter().position(|format| *format == source_format) {
+            Some(index) => format!("r{}", index + 1),
+            None => {
+                formats.push(source_format);
+                let id = format!("r{}", formats.len());
+                let frame_duration = info.fps.seconds(1);
+                let (width, height) = (info.width, info.height);
+                source_formats_xml.push_str(&format!(
+                    "        <format id=\"{id}\" frameDuration=\"{frame_duration}\" width=\"{width}\" height=\"{height}\"/>\n",
+                ));
+                id
+            }
+        };
+        let source_duration = info.fps.seconds(info.fps.frames(info.duration));
+        let rate_conform = if info.fps == fps {
+            ""
+        } else {
+            "<conform-rate frameSampling=\"nearest-neighbor\"/>"
+        };
+        let clip_duration = fps.seconds(clip_frames);
+        let offset = fps.seconds(offset_frames);
         let abs_src = directory.join(file_name);
         let file_url = url::Url::from_file_path(&abs_src)
             .map_err(|_| "剪辑媒体路径不是有效的绝对路径".to_owned())?;
         assets_xml.push_str(&format!(
-            "        <asset id=\"{asset_id}\" name=\"{}\" start=\"0s\" duration=\"{clip_frames}/{fps}s\" hasVideo=\"1\" hasAudio=\"{}\"><media-rep kind=\"original-media\" src=\"{}\"/></asset>\n",
+            "        <asset id=\"{asset_id}\" name=\"{}\" start=\"0s\" duration=\"{source_duration}\" format=\"{source_format_id}\" hasVideo=\"1\" hasAudio=\"{}\"><media-rep kind=\"original-media\" src=\"{}\"/></asset>\n",
             xml_escape(&entry.shot_name),
             if infos[idx].has_audio { "1" } else { "0" },
             xml_escape(file_url.as_str())
         ));
         clips_xml.push_str(&format!(
-            "                        <asset-clip name=\"{}\" ref=\"{asset_id}\" offset=\"{offset_frames}/{fps}s\" duration=\"{clip_frames}/{fps}s\" start=\"0s\"/>\n",
+            "                        <asset-clip name=\"{}\" ref=\"{asset_id}\" offset=\"{offset}\" duration=\"{clip_duration}\" start=\"0s\">{rate_conform}</asset-clip>\n",
             xml_escape(&entry.shot_name)
         ));
         offset_frames = offset_frames.saturating_add(clip_frames);
     }
+    let total_duration = fps.seconds(offset_frames);
     let fcpxml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n    <resources>\n        <format id=\"r1\" name=\"{format_name}\" frameDuration=\"1/{fps}s\" width=\"{format_w}\" height=\"{format_h}\"/>\n{assets_xml}    </resources>\n    <library>\n        <event name=\"AI Studio Export\">\n            <project name=\"AI Studio Timeline\">\n                <sequence format=\"r1\" duration=\"{offset_frames}/{fps}s\" tcStart=\"0s\" tcFormat=\"NDF\">\n                    <spine>\n{clips_xml}                    </spine>\n                </sequence>\n            </project>\n        </event>\n    </library>\n</fcpxml>\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\">\n    <resources>\n        <format id=\"r1\" frameDuration=\"{frame_duration}\" width=\"{format_w}\" height=\"{format_h}\"/>\n{source_formats_xml}{assets_xml}    </resources>\n    <library>\n        <event name=\"AI Studio Export\">\n            <project name=\"AI Studio Timeline\">\n                <sequence format=\"r1\" duration=\"{total_duration}\" tcStart=\"0s\" tcFormat=\"NDF\">\n                    <spine>\n{clips_xml}                    </spine>\n                </sequence>\n            </project>\n        </event>\n    </library>\n</fcpxml>\n"
     );
     Ok((edl, fcpxml))
 }
 
-fn concat_exported_videos(
-    directory: &Path,
-    exported_files: &[(&ExportEntry, String)],
-    infos: &[ClipStreamInfo],
-) -> (Option<String>, Option<String>) {
-    let list_path = directory.join(".concat-list.txt");
-    let mut list_content = String::new();
-    for (_, file_name) in exported_files {
-        let escaped = file_name.replace('\'', "'\\''");
-        list_content.push_str(&format!("file '{escaped}'\n"));
-    }
-    if let Err(error) = fs::write(&list_path, list_content) {
-        return (None, Some(format!("无法写入 FFmpeg 合片清单：{error}")));
-    }
-    let merged_name = "AI-Studio-merged.mp4";
-    let merged_path = directory.join(merged_name);
-    let uniform_streams = streams_allow_copy(infos);
+mod merge;
+use merge::concat_exported_videos;
 
-    if uniform_streams {
-        let mut copy_cmd = std::process::Command::new(resolve_media_tool("ffmpeg"));
-        configure_no_window(&mut copy_cmd);
-        let copy_attempt = copy_cmd
-            .current_dir(directory)
-            .args([
-                "-y",
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                ".concat-list.txt",
-                "-c",
-                "copy",
-                "-movflags",
-                "+faststart",
-                merged_name,
-            ])
-            .output();
-        match copy_attempt {
-            Ok(output) if output.status.success() && merged_path.is_file() => {
-                let _ = fs::remove_file(&list_path);
-                return (Some(merged_name.to_owned()), None);
-            }
-            Err(_) => {
-                let _ = fs::remove_file(&list_path);
-                return (
-                    None,
-                    Some("未检测到系统 ffmpeg，已保留全部单镜视频与剪辑时间线。".into()),
-                );
-            }
-            Ok(_) => {
-                let _ = fs::remove_file(&merged_path);
-            }
-        }
-    }
-
-    // Normalized commercial fallback: scale+pad every clip to the first clip's dimensions
-    // and synthesize silence for silent clips whenever any clip in the timeline has audio.
-    let target_w = infos.first().map(|i| i.width).unwrap_or(1280);
-    let target_h = infos.first().map(|i| i.height).unwrap_or(720);
-    let target_fps = infos
-        .first()
-        .map(|i| i.fps)
-        .filter(|fps| (1..=120).contains(fps))
-        .unwrap_or(24);
-    let any_audio = infos.iter().any(|i| i.has_audio);
-    let mut cmd = std::process::Command::new(resolve_media_tool("ffmpeg"));
-    configure_no_window(&mut cmd);
-    cmd.current_dir(directory).args([
-        "-y",
-        "-nostdin",
-        "-v",
-        "error",
-        "-filter_complex_threads",
-        "1",
-    ]);
-    for (_, file_name) in exported_files {
-        cmd.args(["-threads", "1", "-i"]).arg(file_name);
-    }
-    let mut filter = String::new();
-    let mut concat_inputs = String::new();
-    for (idx, info) in infos.iter().enumerate() {
-        filter.push_str(&format!(
-            "[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={target_fps},format=yuv420p[v{idx}];"
-        ));
-        if any_audio {
-            if info.has_audio {
-                filter.push_str(&format!(
-                    "[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{idx}];"
-                ));
-            } else {
-                filter.push_str(&format!(
-                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=0:{:.3}[a{idx}];",
-                    info.duration.max(0.1)
-                ));
-            }
-            concat_inputs.push_str(&format!("[v{idx}][a{idx}]"));
-        } else {
-            concat_inputs.push_str(&format!("[v{idx}]"));
-        }
-    }
-    let n = exported_files.len();
-    if any_audio {
-        filter.push_str(&format!("{concat_inputs}concat=n={n}:v=1:a=1[vout][aout]"));
-        cmd.args([
-            "-filter_complex",
-            &filter,
-            "-map",
-            "[vout]",
-            "-map",
-            "[aout]",
-        ]);
-        cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
-    } else {
-        filter.push_str(&format!("{concat_inputs}concat=n={n}:v=1:a=0[vout]"));
-        cmd.args(["-filter_complex", &filter, "-map", "[vout]"]);
-        cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p"]);
-    }
-    cmd.args(["-threads", "2", "-movflags", "+faststart", merged_name]);
-    let result = match cmd.output() {
-        Ok(output) if output.status.success() && merged_path.is_file() => {
-            (Some(merged_name.to_owned()), None)
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            let _ = fs::remove_file(&merged_path);
-            (
-                None,
-                Some(if stderr.is_empty() {
-                    "FFmpeg 合片失败，请检查各镜头编码或单独使用导出的分镜视频。".into()
-                } else {
-                    format!("FFmpeg 合片失败：{stderr}")
-                }),
-            )
-        }
-        Err(_) => (
-            None,
-            Some("未检测到系统 ffmpeg，已保留全部单镜视频与剪辑时间线。".into()),
-        ),
-    };
-    let _ = fs::remove_file(&list_path);
-    result
-}
 fn publish_new_file(
     directory: &Path,
     name: &str,
@@ -819,7 +823,7 @@ mod tests {
         assert!(!selected.contains_key("shot-b"));
     }
 
-    fn source(ordinal: i64, name: &str, path: PathBuf) -> ExportSource {
+    pub(super) fn source(ordinal: i64, name: &str, path: PathBuf) -> ExportSource {
         ExportSource {
             ordinal,
             shot_id: format!("shot-{ordinal}"),
@@ -861,6 +865,36 @@ mod tests {
         assert_ne!(result.directory, next.directory);
         assert_eq!(fs::read(a).unwrap(), b"a");
     }
+    #[test]
+    fn selected_video_export_uses_storyboard_order_even_when_input_is_scrambled() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("input.mp4");
+        fs::write(&clip, b"fixture").unwrap();
+        let receipt = copy_selected_videos(
+            dir.path(),
+            &[
+                source(9, "10 · 结尾", clip.clone()),
+                source(0, "01 · 开头", clip.clone()),
+                source(1, "02 · 发展", clip),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            receipt
+                .entries
+                .iter()
+                .map(|entry| entry.ordinal)
+                .collect::<Vec<_>>(),
+            [0, 1, 9]
+        );
+        let manifest =
+            fs::read(Path::new(&receipt.directory).join("export-manifest.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["entries"][0]["shotId"], "shot-0");
+        assert_eq!(manifest["entries"][1]["shotId"], "shot-1");
+        assert_eq!(manifest["entries"][2]["shotId"], "shot-9");
+    }
+
     #[test]
     fn selected_video_delivery_reports_each_failure_and_sanitizes_names() {
         let dir = tempfile::tempdir().unwrap();
@@ -961,7 +995,7 @@ mod tests {
                 .map(|(i, duration)| ClipStreamInfo {
                     width: 128,
                     height: 72,
-                    fps: 24,
+                    fps: FrameRate::DEFAULT,
                     has_audio: i == 1,
                     duration,
                     copy_signature: None,
@@ -976,6 +1010,103 @@ mod tests {
         assert!(xml.contains("hasAudio=\"1\""));
         assert!(xml.contains("hasAudio=\"0\""));
     }
+    #[test]
+    fn fractional_rates_are_exact_and_mixed_clips_use_the_first_timeline_rate() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = ExportEntry {
+            ordinal: 0,
+            shot_id: "s".into(),
+            shot_name: "shot".into(),
+            asset_id: "a".into(),
+            file_name: None,
+            error: None,
+        };
+        let ntsc = FrameRate::parse("30000/1001").unwrap();
+        let source = ClipStreamInfo {
+            width: 1920,
+            height: 1080,
+            fps: ntsc,
+            has_audio: false,
+            duration: 150.0 * 1001.0 / 30000.0,
+            copy_signature: None,
+        };
+        let files: Vec<_> = (0..100).map(|i| (&entry, format!("{i}.mp4"))).collect();
+        let (edl, xml) = nle_documents(temp.path(), &files, &vec![source.clone(); 100]).unwrap();
+        assert!(xml.contains("frameDuration=\"1001/30000s\""));
+        assert!(xml.contains("duration=\"15015000/30000s\"")); // 500.5 seconds
+        assert!(edl.contains("30000/1001 FPS"));
+        assert_eq!(
+            FrameRate::parse("24000/1001").unwrap().seconds(1),
+            "1001/24000s"
+        );
+        assert_eq!(
+            FrameRate::parse("60000/1001").unwrap().seconds(1),
+            "1001/60000s"
+        );
+        let mixed = ClipStreamInfo {
+            fps: FrameRate::parse("25").unwrap(),
+            duration: 1.0,
+            ..source.clone()
+        };
+        let (_, xml) = nle_documents(temp.path(), &files[..2], &[source, mixed]).unwrap();
+        assert!(xml.contains("offset=\"150150/30000s\" duration=\"30030/30000s\""));
+        assert!(xml.contains("frameDuration=\"1/25s\""));
+        assert!(xml.contains("<conform-rate frameSampling=\"nearest-neighbor\"/>"));
+    }
+
+    #[test]
+    #[ignore = "requires the local ffmpeg and ffprobe executables"]
+    fn real_ffmpeg_mixed_rate_concat_retains_rational_output_rate() {
+        let temp = tempfile::tempdir().unwrap();
+        let entry = ExportEntry {
+            ordinal: 0,
+            shot_id: "s".into(),
+            shot_name: "shot".into(),
+            asset_id: "a".into(),
+            file_name: None,
+            error: None,
+        };
+        let mut infos = Vec::new();
+        let mut files = Vec::new();
+        for (name, rate, frames) in [("ntsc.mp4", "30000/1001", "150"), ("pal.mp4", "25", "25")] {
+            let path = temp.path().join(name);
+            let output = std::process::Command::new(resolve_media_tool("ffmpeg"))
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=size=64x64:rate={rate}"),
+                    "-frames:v",
+                    frames,
+                    "-c:v",
+                    "libx264",
+                    "-threads",
+                    "1",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            infos.push(probe_clip_stream_info(&path).unwrap());
+            files.push((&entry, name.to_owned()));
+        }
+        assert!(!streams_allow_copy(&infos));
+        let (file, warning) = concat_exported_videos(temp.path(), &files, &infos, &|_| None);
+        let file = file.unwrap_or_else(|| panic!("concat failed: {warning:?}"));
+        let joined = probe_clip_stream_info(&temp.path().join(file)).unwrap();
+        assert_eq!(joined.fps, FrameRate::parse("30000/1001").unwrap());
+        assert_eq!(joined.fps.frames(joined.duration), 180);
+    }
+
     #[test]
     fn nle_documents_preserve_clip_format_and_exact_frame_totals_without_drift() {
         let temp = tempfile::tempdir().unwrap();
@@ -997,7 +1128,7 @@ mod tests {
             .map(|_| ClipStreamInfo {
                 width: 720,
                 height: 1280,
-                fps: 30,
+                fps: FrameRate::parse("30/1").unwrap(),
                 has_audio: false,
                 duration: 2.016,
                 copy_signature: None,

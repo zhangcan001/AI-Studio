@@ -15,12 +15,12 @@ function formatCompactTime(iso: string): string {
 }
 
 export function RunsPage(props: RunsProps) {
-  const c = useRunsController(props);
   const [runQuery, setRunQuery] = useState("");
   useEffect(() => { setRunQuery(""); }, [props.route.projectId]);
   const advancedRef = useRef<HTMLDetailsElement>(null);
   const q = runQuery.trim().toLowerCase();
-  const visibleRuns = c.list?.items.filter(run => !q || `${run.title} ${runStatusLabel(run)} ${run.errorSummary ?? ""}`.toLowerCase().includes(q)) ?? [];
+  const c = useRunsController(props, q);
+  const visibleRuns = c.list?.items ?? [];
   const visibleRunsRef = useRef(visibleRuns);
   visibleRunsRef.current = visibleRuns;
   const routeRef = useRef(props.route);
@@ -88,10 +88,10 @@ export function RunsPage(props: RunsProps) {
       {c.loading && !c.list && <p className="runs-loading-note" role="status">正在读取运行…</p>}
       <div className="runs-content">
         <aside className="run-list" aria-label="运行列表">
-          {c.list && c.list.items.length > 0 && (
+          {(
             <div className="run-list-search-bar">
               <input type="search" className="run-list-search" aria-label="筛选运行记录" placeholder="按标题、状态或错误筛选…" value={runQuery} onChange={e => setRunQuery(e.target.value)} />
-              {q && <small className="run-list-search-count">{visibleRuns.length}/{c.list.items.length}</small>}
+              {q && c.list && <small className="run-list-search-count">已显示 {visibleRuns.length} 条</small>}
             </div>
           )}
           {c.loading && !c.list && (
@@ -114,11 +114,11 @@ export function RunsPage(props: RunsProps) {
               >
                 <span className="run-card-head">
                   <strong title={run.title}>{run.title}</strong>
-                  <span className={`run-status status-${run.status.toLowerCase()}`}>{runStatusLabel(run)}</span>
+                  <span className={`run-status status-${run.status.toLowerCase()}`}>{run.integrity === "review" ? "待核查" : runStatusLabel({ status: run.status, availableActions: run.startDisposition === "ready" ? ["START"] : [] })}</span>
                 </span>
                 <span className="run-card-meta">
                   <span className="run-source">{sourceLabels[run.ref.source]}</span>
-                  <span>{run.resultsSummary.length} 个结果{run.progress.failed ? ` · ${run.progress.failed} 项失败` : ""}</span>
+                  <span>{run.resultCount} 个结果{run.progress.failed ? ` · ${run.progress.failed} 项失败` : ""}</span>
                   <time dateTime={run.updatedAt} title={fullTime}>{formatCompactTime(run.updatedAt)}</time>
                 </span>
                 {(run.progress.total > 1 || run.status === "RUNNING") && run.progress.total > 0 && (
@@ -128,10 +128,12 @@ export function RunsPage(props: RunsProps) {
               </button>
             );
           })}
-          {c.list && !c.list.items.length && <p className="runs-empty-note">当前筛选没有运行。</p>}
-          {c.list && c.list.items.length > 0 && !visibleRuns.length && <p className="runs-empty-note">没有匹配搜索关键词的运行。</p>}
+          {c.listError && <p className="runs-error-banner" role="alert">{c.listError} <button type="button" onClick={c.refreshList}>重试列表</button></p>}
+          {c.list && !visibleRuns.length && <p className="runs-empty-note">{q ? "没有匹配搜索关键词的运行。" : "当前筛选没有运行。"}</p>}
           <small className="run-list-coverage" data-coverage={c.list?.coverage ?? ""}>{coverageMessage(c.list?.coverage)}</small>
-          {c.list?.nextCursor ? <p role="alert">服务端返回了意外游标；本页拒绝混合历史分页，请刷新。</p> : null}
+          {c.outdated ? <p role="status">列表有变动，当前页保留。 <button type="button" onClick={c.refreshList}>从第一页刷新</button></p>
+            : c.list?.nextCursor && <button type="button" className="quiet-button" onClick={c.loadMore} disabled={c.loading}>加载更多运行</button>}
+
         </aside>
         <RunDetail {...props} controller={c} />
       </div>

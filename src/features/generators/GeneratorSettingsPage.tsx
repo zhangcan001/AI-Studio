@@ -5,18 +5,28 @@ import { normalizeProductError } from "../../product/errors";
 import { LAST_GENERATOR_SESSION_KEY, type GeneratorBindingSummary, type GeneratorOption } from "../../product/types";
 import type { AppRoute } from "../../app/routes/types";
 import { ThemedConfirmDialog } from "../../app/WorkspaceErrorBoundary";
-import { generatorLabel, fieldLabel, currentWorkflowRuntime } from "../../product/generatorPresentation";
+import { generatorLabel, fieldLabel, currentWorkflowRuntime, workflowActionError } from "../../product/generatorPresentation";
 import { customWorkflowTransport, type WorkflowWorkspaceQueryResponse } from "../../product/transport";
 
 import type {
+  CapabilityCheckView,
   WorkflowAutoIssueCandidateView,
   WorkflowAutoIssueView,
   WorkflowAutoOnboardingPlanView,
   WorkflowFieldType,
+  WorkflowOnboardingDraftView,
+  WorkflowPackageInstallView,
+  WorkflowReuseCandidateView,
+  CapabilityIssueView,
 } from "../../types/workflowOnboarding";
 import "./GeneratorSettingsPage.css";
 
-const { commitWorkflowImport, discardOnboarding, importWorkflowFromPath, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport, removeWorkflow, restoreWorkflow, setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled } = customWorkflowTransport;
+const {
+  commitWorkflowImport, discardOnboarding, exportWorkflowRecipePackage, importWorkflowFromPath,
+  installWorkflowPackage, pickApiWorkflow, queryWorkflowWorkspace, reanalyzeWorkflowImport,
+  recheckInstalledWorkflowPackage, removeWorkflow, restoreWorkflow, reuseWorkflowImport,
+  setOnboardingInputMapping, setOnboardingMetadata, setOnboardingOutputMapping, setWorkflowEnabled,
+} = customWorkflowTransport;
 
 const semanticFieldLabels: Record<string, string> = {
   prompt: "正向提示词",
@@ -54,6 +64,37 @@ function friendlyMode(mode?: string): string {
   return "自定义模式";
 }
 
+function isNewRecipeImport(plan: WorkflowAutoOnboardingPlanView): boolean {
+  return Boolean(plan.existingWorkflowId) && (plan.state === "ALREADY_EXISTS"
+    || (plan.state === "NEEDS_REVIEW" && plan.existingMatchType === "RAW_SHA"));
+}
+
+function pairKey(pair: { workflowVersionId: string; recipeId: string }) {
+  return JSON.stringify([pair.workflowVersionId, pair.recipeId]);
+}
+
+function dependencyMessage(state: string): string {
+  if (state === "COMFY_OFFLINE" || state === "OFFLINE") return "ComfyUI 当前离线。启动 ComfyUI 后再检测。";
+  if (state === "MISSING_NODES") return "本地缺少工作流所需节点。";
+  if (state === "INCOMPATIBLE_INPUT_VALUES" || state === "INCOMPATIBLE") return "本地模型或节点参数与工作流不兼容。";
+  if (state === "READY") return "运行环境检测通过。";
+  return "工作流尚未通过本地运行环境检查。";
+}
+
+function packageAvailabilityMessage(receipt: WorkflowPackageInstallView): string {
+  if (receipt.runnable) return "已通过本地检测，可从生成器下拉框选用。未改动项目绑定，也未启动生成。";
+  if (!receipt.isCurrent) return "已保留为其他版本，未改变当前工作流版本。";
+  if (receipt.capability !== "READY") return dependencyMessage(receipt.capability);
+  if (receipt.category === "image") return "图片工作流已保留，可在下方管理，不会出现在视频生成器中。";
+  if (!receipt.enabled) return "检测通过，但此版本未启用。";
+  return "本地检测通过，但当前不在可选视频生成器列表。";
+}
+
+function DependencyDetails({ issues }: { issues: CapabilityIssueView[] }) {
+  if (!issues.length) return null;
+  return <ul>{issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>;
+}
+
 function notifyBindingsChanged(projectId: string) {
   try {
     sessionStorage.removeItem(`${LAST_GENERATOR_SESSION_KEY}:${projectId}:video`);
@@ -82,13 +123,24 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   const [error, setError] = useState<string>();
   const [batchError, setBatchError] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [customWorkflows, setCustomWorkflows] = useState<WorkflowWorkspaceQueryResponse["items"]>([]);
+  const [workflowItems, setWorkflowItems] = useState<WorkflowWorkspaceQueryResponse["items"]>([]);
+  const customWorkflows = workflowItems.filter(item => item.registry.sourceKind === "USER");
+  const packageRecipes = workflowItems.flatMap(item => item.runtime.filter(rt => !rt.archived && !rt.recipeArchived && rt.artifactStatus === "REGISTERED"));
+  const [packageSelection, setPackageSelection] = useState("");
+  const selectedExport = packageRecipes.find(candidate => pairKey(candidate) === packageSelection);
+  const [packageReceipt, setPackageReceipt] = useState<WorkflowPackageInstallView>();
+  const [reuseDraft, setReuseDraft] = useState<WorkflowOnboardingDraftView>();
+  const [reuseCheck, setReuseCheck] = useState<CapabilityCheckView>();
+  const [reuseSelection, setReuseSelection] = useState("");
+  const selectedRecipe = reuseDraft?.reuseCandidates?.find(candidate => pairKey(candidate) === reuseSelection);
   const [importPlan, setImportPlan] = useState<WorkflowAutoOnboardingPlanView>();
+  const reviewInProgress = Boolean(importPlan || reuseDraft);
   const [importNameDraft, setImportNameDraft] = useState("");
   const [importCategoryDraft, setImportCategoryDraft] = useState("video");
   const [importModeDraft, setImportModeDraft] = useState("image_to_video");
   const [importBusy, setImportBusy] = useState(false);
   const importLock = useRef(false);
+  const activeWorkflowDraft = useRef<string | undefined>(undefined);
   const dropImportRef = useRef<(path: string) => Promise<void>>(async () => {});
   const [importError, setImportError] = useState<string>();
   const [dragOverJson, setDragOverJson] = useState(false);
@@ -97,12 +149,12 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   const readSeq = useRef(0);
   const locked = useRef(false);
   const retainedConflictKeysRef = useRef<Set<string>>(new Set());
-  async function loadCustomWorkflows(token: number) {
+  async function loadWorkflowItems(token: number, seq: number) {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
     try {
       const response = await queryWorkflowWorkspace("FAST");
-      if (token !== generation.current || !response?.items) return;
-      setCustomWorkflows(response.items.filter(item => item.registry?.sourceKind === "USER" && item.registry.libraryState !== "REMOVED"));
+      if (token !== generation.current || seq !== readSeq.current || !response?.items) return;
+      setWorkflowItems(response.items.filter(item => item.registry && item.registry.libraryState !== "REMOVED"));
     } catch {
       /* Unit tests without workflow workspace mock simply keep custom list empty */
     }
@@ -117,7 +169,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     setBindings(overview.generatorBindings);
     setOptions(videos.filter(o => o.mediaKind === "video"));
     if (!keepChoices) setChoices({});
-    void loadCustomWorkflows(token);
+    void loadWorkflowItems(token, seq);
     return true;
   }
   useEffect(() => {
@@ -125,10 +177,17 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     const seq = ++readSeq.current;
     retainedConflictKeysRef.current.clear();
     setLoading(true); setError(undefined); setBatchError(undefined); setNotice(undefined); setOptions([]); setBindings([]); setChoices({});
+    setPackageReceipt(undefined); setPackageSelection(""); setWorkflowItems([]);
+    setReuseDraft(undefined); setReuseCheck(undefined); setReuseSelection(""); setImportPlan(undefined); setImportError(undefined);
     void refresh(token, false, seq)
       .catch(e => { if (token === generation.current && seq === readSeq.current) setError(normalizeProductError(e).message); })
       .finally(() => { if (token === generation.current && seq === readSeq.current) setLoading(false); });
-    return () => { generation.current++; readSeq.current++; };
+    return () => {
+      generation.current++; readSeq.current++;
+      const draftId = activeWorkflowDraft.current;
+      activeWorkflowDraft.current = undefined;
+      if (draftId) void discardOnboarding(draftId).catch(() => {});
+    };
   }, [projectId]);
   // Image generation is retired from the product: IMAGE bindings stay persisted
   // for back-compat but are no longer offered as a normal project setting.
@@ -145,9 +204,9 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     return option?.availability ? [{ ...slot, key, selected, binding }] : [];
   });
   useEffect(() => {
-    onDirtyChange?.(dirtySlots.length > 0 || Boolean(importPlan) || importBusy);
+    onDirtyChange?.(dirtySlots.length > 0 || reviewInProgress || importBusy);
     return () => onDirtyChange?.(false);
-  }, [dirtySlots.length, importPlan, importBusy, onDirtyChange]);
+  }, [dirtySlots.length, reviewInProgress, importBusy, onDirtyChange]);
   async function save(stage: string, mode: string, selectionRef: string) {
     if (locked.current || !selectionRef) return;
     const key = `${stage}:${mode}`;
@@ -299,53 +358,123 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   dropImportRef.current = startImportFromPath;
 
   function applyImportPlan(plan: WorkflowAutoOnboardingPlanView, fallbackName: string) {
+    activeWorkflowDraft.current = plan.draftId;
     setImportPlan(plan);
     setImportNameDraft(plan.metadata.name || fallbackName);
     setImportCategoryDraft(plan.metadata.category === "image" ? "image" : "video");
     setImportModeDraft(plan.metadata.mode && plan.metadata.mode !== "unknown" ? plan.metadata.mode : "image_to_video");
   }
 
-  async function startImportFromPicker() {
-    if (importLock.current || importBusy || importPlan) return;
+  async function runWorkflowAction(action: (token: number) => Promise<void>) {
+    if (importLock.current || locked.current) return;
     importLock.current = true;
     setImportBusy(true);
     setImportError(undefined);
     setNotice(undefined);
     const token = generation.current;
     try {
-      const draft = await pickApiWorkflow();
-      if (!draft) return;
-      if (token !== generation.current) { await discardOnboarding(draft.draftId); return; }
-      const plan = await reanalyzeWorkflowImport(draft.draftId);
-      if (token !== generation.current) { await discardOnboarding(draft.draftId); return; }
-      applyImportPlan(plan, draft.originalFilename.replace(/\.json$/i, ""));
+      await action(token);
     } catch (cause) {
-      setImportError(normalizeProductError(cause).message);
+      if (token === generation.current) setImportError(workflowActionError(cause));
     } finally {
       importLock.current = false;
       setImportBusy(false);
     }
   }
 
-  async function startImportFromPath(filePath: string) {
-    if (importLock.current || importBusy || importPlan) return;
-    importLock.current = true;
-    setImportBusy(true);
-    setImportError(undefined);
-    setNotice(undefined);
-    const token = generation.current;
-    try {
-      const draft = await importWorkflowFromPath(filePath);
-      if (token !== generation.current) { await discardOnboarding(draft.draftId); return; }
+  async function startImport(getDraft: () => Promise<WorkflowOnboardingDraftView | null>) {
+    if (reviewInProgress) return;
+    await runWorkflowAction(async token => {
+      setReuseCheck(undefined);
+      const draft = await getDraft();
+      if (!draft) return;
+      if (token !== generation.current) {
+        await discardOnboarding(draft.draftId);
+        return;
+      }
+      const candidates = draft.reuseCandidates ?? [];
+      if (candidates.length > 0) {
+        activeWorkflowDraft.current = draft.draftId;
+        setReuseDraft(draft);
+        setReuseSelection(candidates.length === 1 ? pairKey(candidates[0]) : "");
+        return;
+      }
+      try {
+        const plan = await reanalyzeWorkflowImport(draft.draftId);
+        if (token !== generation.current) { await discardOnboarding(draft.draftId); return; }
+        applyImportPlan(plan, draft.originalFilename.replace(/\.json$/i, ""));
+      } catch (cause) {
+        await discardOnboarding(draft.draftId).catch(() => {});
+        throw cause;
+      }
+    });
+  }
+
+  function startImportFromPicker() {
+    return startImport(() => pickApiWorkflow());
+  }
+
+  function startImportFromPath(filePath: string) {
+    return startImport(() => importWorkflowFromPath(filePath));
+  }
+
+  async function analyzeReuseDraft() {
+    if (!reuseDraft) return;
+    const draft = reuseDraft;
+    await runWorkflowAction(async token => {
       const plan = await reanalyzeWorkflowImport(draft.draftId);
       if (token !== generation.current) { await discardOnboarding(draft.draftId); return; }
+      setReuseDraft(undefined);
+      setReuseSelection("");
       applyImportPlan(plan, draft.originalFilename.replace(/\.json$/i, ""));
-    } catch (cause) {
-      setImportError(normalizeProductError(cause).message);
-    } finally {
-      importLock.current = false;
-      setImportBusy(false);
-    }
+    });
+  }
+
+  async function confirmReuse(candidate: WorkflowReuseCandidateView) {
+    if (!reuseDraft) return;
+    const draft = reuseDraft;
+    await runWorkflowAction(async token => {
+      const result = await reuseWorkflowImport(draft.draftId, candidate.workflowVersionId, candidate.recipeId);
+      await discardOnboarding(draft.draftId).catch(() => {});
+      if (token !== generation.current) return;
+      activeWorkflowDraft.current = undefined;
+      setReuseDraft(undefined);
+      setReuseSelection("");
+      setReuseCheck(!result.runnable && result.capability.state !== "READY" ? result.capability : undefined);
+      const label = `「${result.candidate.name}」配方 ${result.candidate.recipeVersion}`;
+      const available = result.runnable ? "可在生成器下拉框中选择，项目已有设置不变。"
+        : result.candidate.category === "image" ? "它是图片配方，不会加入视频生成器。"
+        : result.capability.state === "READY" ? "当前配置不开放生成，请检查生成器设置。"
+        : dependencyMessage(result.capability.state);
+      try {
+        await refresh(token, true);
+        if (token === generation.current) setNotice(`已复用${label}，没有新建配方。${available}`);
+      } catch {
+        if (token === generation.current) setNotice(`已复用${label}，没有新建配方。设置刷新失败，请手动刷新。`);
+      }
+    });
+  }
+
+  function persistPackageReceipt(getReceipt: () => Promise<WorkflowPackageInstallView | null>) {
+    return runWorkflowAction(async token => {
+      const receipt = await getReceipt();
+      if (!receipt || token !== generation.current) return;
+      setReuseCheck(undefined);
+      setPackageReceipt(receipt);
+      emitGeneratorBindingsChanged(projectId);
+      try { await refresh(token, true); } catch {
+        if (token === generation.current) setNotice("已收到工作流包结果，但生成器列表未刷新。请手动刷新设置。");
+      }
+    });
+  }
+
+  function exportSelectedRecipe() {
+    const recipe = selectedExport;
+    if (!recipe || reviewInProgress) return;
+    return runWorkflowAction(async token => {
+      const saved = await exportWorkflowRecipePackage(recipe.workflowVersionId, recipe.recipeId);
+      if (saved && token === generation.current) setNotice("已导出所选配方的工作流包。");
+    });
   }
 
   async function retryImportAnalysis() {
@@ -373,6 +502,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       await restoreWorkflow(importPlan.existingWorkflowId);
       await discardOnboarding(importPlan.draftId).catch(() => { /* ignore */ });
       const restoredCategory = importPlan.metadata.category;
+      activeWorkflowDraft.current = undefined;
       setImportPlan(undefined);
       setImportNameDraft("");
       notifyBindingsChanged(projectId);
@@ -449,9 +579,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
           mode: importModeDraft,
         });
       }
-      const action = importPlan.existingWorkflowId && importPlan.state === "ALREADY_EXISTS"
-        ? "NEW_RECIPE"
-        : "NEW_WORKFLOW";
+      const action = isNewRecipeImport(importPlan) ? "NEW_RECIPE" : "NEW_WORKFLOW";
       await commitWorkflowImport({
         draftId: importPlan.draftId,
         action,
@@ -459,16 +587,15 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         setCurrent: true,
       });
       const importedCategory = importCategoryDraft;
+      activeWorkflowDraft.current = undefined;
       setImportPlan(undefined);
       setImportNameDraft("");
       notifyBindingsChanged(projectId);
       await refresh(generation.current, true);
-      setNotice(
-        importedCategory === "image"
-          ? "自定义图片工作流已导入并启用，可在下方自定义工作流列表中管理（上方生成器槽位仅展示视频工作流）。"
-          : "自定义 ComfyUI 工作流已导入并启用，可在上方生成器下拉框中选用。",
-      );
-      emitToast("自定义工作流已导入并启用", "success");
+      setNotice(importedCategory === "image"
+        ? "自定义图片工作流已导入，可在下方列表中管理。"
+        : "自定义 ComfyUI 工作流已导入，请在生成器下拉框查看当前是否可用。");
+      emitToast("自定义工作流已导入", "success");
     } catch (cause) {
       setImportError(normalizeProductError(cause).message);
     } finally {
@@ -478,12 +605,15 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   }
 
   async function cancelCustomWorkflowImport() {
-    if (importPlan) {
-      await discardOnboarding(importPlan.draftId).catch(() => { /* ignore */ });
-    }
+    const draftId = reuseDraft?.draftId ?? importPlan?.draftId;
+    if (importLock.current) return;
+    activeWorkflowDraft.current = undefined;
+    setReuseDraft(undefined);
+    setReuseSelection("");
     setImportPlan(undefined);
     setImportNameDraft("");
     setImportError(undefined);
+    if (draftId) await discardOnboarding(draftId).catch(() => { /* ignore */ });
   }
 
   async function toggleCustomWorkflow(workflowVersionId: string, enabled: boolean) {
@@ -539,13 +669,53 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       <div className="custom-workflow-head">
         <div>
           <h2>自定义 ComfyUI 工作流</h2>
-          <p>支持直接导入 ComfyUI 导出的 API 格式或普通保存的 UI 格式 JSON（自动连接本机 ComfyUI 校验节点与槽位），也可直接将 .json 文件拖入此页面。</p>
+          <p>已有工作流包可直接安装，不再识别参数。没有包时，可选择或拖入 ComfyUI 的 API 或画布 JSON。</p>
         </div>
-        <button type="button" className="primary" disabled={importBusy || Boolean(importPlan)} onClick={() => void startImportFromPicker()}>
-          {importBusy ? "正在识别工作流…" : "导入自定义工作流（JSON）"}
-        </button>
+        <div className="custom-workflow-row-actions">
+          <button type="button" className="primary" disabled={busy || importBusy || reviewInProgress} onClick={() => void persistPackageReceipt(installWorkflowPackage)}>安装工作流包（ZIP）</button>
+          <button type="button" disabled={busy || importBusy || reviewInProgress} onClick={() => void startImportFromPicker()}>导入自定义工作流（JSON）</button>
+        </div>
       </div>
+      {importBusy && <p role="status">正在处理工作流…</p>}
       {importError && <p role="alert" className="custom-workflow-error">{importError}</p>}
+      {reuseCheck && <DependencyDetails issues={reuseCheck.issues} />}
+      {packageReceipt && <article className="custom-workflow-review" aria-label="工作流包安装结果">
+        <h3>{packageReceipt.status === "INSTALLED" ? "工作流包已安装" : "工作流包已存在"}：{packageReceipt.name}</h3>
+        <p>工作流 {packageReceipt.workflowVersion} · 配方 {packageReceipt.recipeVersion}</p>
+        <p role="status">{packageAvailabilityMessage(packageReceipt)}</p>
+        <DependencyDetails issues={packageReceipt.issues} />
+        {packageReceipt.canRecheck && !packageReceipt.runnable && <button type="button" disabled={busy || importBusy || reviewInProgress}
+          onClick={() => void persistPackageReceipt(() => recheckInstalledWorkflowPackage(packageReceipt.workflowVersionId, packageReceipt.recipeId))}>
+          {packageReceipt.enabled ? "重新检测运行环境" : "重新检测并启用此版本"}
+        </button>}
+      </article>}
+      {packageRecipes.length > 0 && <div className="custom-workflow-package-export">
+        <label><span>要导出的配方</span><select value={selectedExport ? packageSelection : ""} disabled={importBusy || reviewInProgress} onChange={event => setPackageSelection(event.target.value)}>
+          <option value="">选择要导出的配方</option>
+          {packageRecipes.map(recipe => <option key={pairKey(recipe)} value={pairKey(recipe)}>
+            {recipe.name} · 工作流 {recipe.workflowVersion} · 配方 {recipe.recipeVersion}
+          </option>)}
+        </select></label>
+        <button type="button" disabled={!selectedExport || busy || importBusy || reviewInProgress}
+          onClick={() => void exportSelectedRecipe()}>导出所选配方为工作流包</button>
+        <p className="generator-card-meta">包内含原工作流和已确认的参数映射，不包含模型权重或自定义节点。</p>
+      </div>}
+      {reuseDraft && <article className="custom-workflow-review" aria-label="复用已有工作流配方">
+        <h3>已找到相同的 API 工作流</h3>
+        <p>直接复用已确认的配方，不必重新识别参数。不会替换项目中已选的生成器。</p>
+        <label><span>已有配方</span><select value={reuseSelection} disabled={importBusy} onChange={event => setReuseSelection(event.target.value)}>
+          <option value="">请选择一个已有配方</option>
+          {reuseDraft.reuseCandidates?.map(candidate => <option key={pairKey(candidate)} value={pairKey(candidate)}>
+            {candidate.name} · 工作流 {candidate.workflowVersion} · 配方 {candidate.recipeVersion}
+          </option>)}
+        </select></label>
+        <div className="generator-card-foot">
+          <button type="button" className="primary" disabled={!selectedRecipe || importBusy || busy}
+            onClick={() => { if (selectedRecipe) void confirmReuse(selectedRecipe); }}>使用已有配方</button>
+          <button type="button" disabled={importBusy || busy} onClick={() => void analyzeReuseDraft()}>重新识别参数，另建配方</button>
+          <button type="button" disabled={importBusy} onClick={() => void cancelCustomWorkflowImport()}>取消</button>
+        </div>
+      </article>}
       {importPlan && (
         <article className="custom-workflow-review" aria-label="工作流识别预览">
           <header className="generator-card-head">
@@ -671,7 +841,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
                 disabled={importBusy}
                 onClick={() => void confirmCustomWorkflowImport()}
               >
-                {importBusy ? "正在保存…" : "确认导入并启用"}
+                {importBusy ? "正在保存…" : isNewRecipeImport(importPlan) ? "确认另建配方" : "确认导入"}
               </button>
             )}
             <button type="button" disabled={importBusy} onClick={() => void cancelCustomWorkflowImport()}>取消</button>
@@ -696,12 +866,12 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
                 </div>
                 <div className="custom-workflow-row-actions">
                   {versionId && rt && (
-                    <button type="button" onClick={() => void toggleCustomWorkflow(versionId, !enabled)}>
+                    <button type="button" disabled={importBusy || reviewInProgress} onClick={() => void toggleCustomWorkflow(versionId, !enabled)}>
                       {enabled ? "停用" : "启用"}
                     </button>
                   )}
                   <button
-                    type="button"
+                    type="button" disabled={importBusy || reviewInProgress}
                     onClick={() => setRemoveTarget({ workflowId: item.registry.workflowId, name: item.registry.name })}
                   >
                     移除

@@ -13,11 +13,7 @@ pub const MAX_LOG_BYTES: u64 = 100 * 1024 * 1024;
 pub const DIAGNOSTIC_LOG_FILE_LIMIT: usize = 7;
 pub const DIAGNOSTIC_LOG_BYTES: usize = 20 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoggingStatus {
-    pub available: bool,
-    pub retention_days: u32,
-}
+pub use crate::application::ports::LoggingStatus;
 
 static LOG_GUARD: OnceLock<Mutex<Option<WorkerGuard>>> = OnceLock::new();
 

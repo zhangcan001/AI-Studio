@@ -2,9 +2,10 @@ import { reviewLabel } from "./storyboardModel";
 import { ResultFileActions } from "../../components/ResultFileActions";
 import { useEffect, useRef, useState } from "react";
 import { productClient } from "../../product/client";
-import { subscribeRunInvalidation } from "../../product/runInvalidation";
+import { useRunActivity } from "../runs/useRunActivity";
 import type { ProductRun } from "../../product/types";
 import { useTaskStore } from "../../stores/taskStore";
+import { selectRunLiveTask } from "../tasks/runLiveTask";
 import { queueRunLabel } from "./createModel";
 import type { CreateController } from "./CreateController";
 import type { CreateRoute } from "./createModel";
@@ -47,11 +48,7 @@ export function CreateVideoWorkspace({ controller: c, route }: { controller: Cre
   const moreActionRef = useRef<HTMLDetailsElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const recentTasks = useTaskStore(state => state.recentTasks);
-  const liveTask = c.run?.status === "RUNNING"
-    ? (c.runRef?.source === "task"
-      ? recentTasks.find(t => t.id === c.runRef?.id)
-      : recentTasks.find(t => t.projectId === route.projectId && ["RUNNING", "COLLECTING", "PREPARING"].includes(t.status)))
-    : undefined;
+  const liveTask = selectRunLiveTask(c.run, recentTasks);
   useEffect(() => {
     if (c.run?.status !== "RUNNING") return;
     setNowTick(Date.now());
@@ -121,7 +118,7 @@ export function CreateVideoWorkspace({ controller: c, route }: { controller: Cre
         {current && c.run?.status === "RUNNING" && (liveStep || liveElapsed) && (
           <div className="create-live-progress" aria-label="ComfyUI 实时采样进度">
             <div className="create-live-progress-meta">
-              <span>{liveStep ? `采样步数 ${liveStep.current} / ${liveStep.total}（${liveStep.pct}%）` : "ComfyUI 节点推理中…"}</span>
+              <span>{liveStep ? `采样步数 ${liveStep.current} / ${liveStep.total}（${liveStep.pct}%）` : liveTask ? "ComfyUI 节点推理中…" : "等待同步此运行的任务进度…"}</span>
               {liveElapsed && <span>已耗时 {liveElapsed}</span>}
             </div>
             {liveStep && <progress max={liveStep.total} value={liveStep.current} />}
@@ -152,7 +149,7 @@ export function CreateVideoWorkspace({ controller: c, route }: { controller: Cre
               {c.run?.status === "RUNNING" && (liveStep || liveElapsed) && (
                 <div className="create-live-progress" aria-label="ComfyUI 实时采样进度">
                   <div className="create-live-progress-meta">
-                    <span>{liveStep ? `采样步数 ${liveStep.current} / ${liveStep.total}（${liveStep.pct}%）` : "ComfyUI 节点推理中…"}</span>
+                    <span>{liveStep ? `采样步数 ${liveStep.current} / ${liveStep.total}（${liveStep.pct}%）` : liveTask ? "ComfyUI 节点推理中…" : "等待同步此运行的任务进度…"}</span>
                     {liveElapsed && <span>已耗时 {liveElapsed}</span>}
                   </div>
                   {liveStep && <progress max={liveStep.total} value={liveStep.current} />}
@@ -213,26 +210,12 @@ function ShotInfoCard({ controller: c, candidates }: { controller: CreateControl
 }
 /** Read-only view of active project runs; the Production Queue stays the only executor. */
 function RunQueueCard({ controller: c, projectId }: { controller: CreateController; projectId: string }) {
-  const [runs, setRuns] = useState<ProductRun[]>();
-  const [failed, setFailed] = useState(false);
-  const signal = `${c.runRef?.id ?? ""}:${c.run?.status ?? ""}`;
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const loadActive = () => {
-      void Promise.resolve().then(() => productClient.run.list(projectId, "active")).then(list => { if (alive) { setRuns(list.items.slice(0, 3)); setFailed(false); } }).catch(() => { if (alive) setFailed(true); });
-    };
-    loadActive();
-    const unsubscribe = subscribeRunInvalidation(changedProject => {
-      if (changedProject !== projectId) return;
-      clearTimeout(timer);
-      timer = setTimeout(loadActive, 300);
-    });
-    return () => { alive = false; clearTimeout(timer); unsubscribe(); };
-  }, [projectId, signal]);
-  return <section className="create-run-queue" aria-label="运行队列"><header><h2>运行队列 <small>{runs?.length ?? 0}</small></h2><button type="button" className="create-link" onClick={() => c.openRunsList()}>全部任务</button></header>
+  const activity = useRunActivity(projectId);
+  const runs = activity?.summary?.items;
+  const failed = activity?.unavailable;
+  return <section className="create-run-queue" aria-label="运行队列"><header><h2>运行队列 <small>{activity?.summary?.total ?? "—"}</small></h2><button type="button" className="create-link" onClick={() => c.openRunsList()}>全部任务</button></header>
     {failed ? <p className="create-muted">无法读取运行队列，可在运行页查看。</p> : !runs ? <p className="create-muted">正在读取…</p> : !runs.length ? <p className="create-muted">当前没有进行中的运行</p>
       : <ol>{runs.map(run => { const pct = run.progress.total ? Math.round(((run.progress.succeeded + run.progress.failed + run.progress.cancelled) / run.progress.total) * 100) : 0;
-        return <li key={`${run.ref.source}:${run.ref.id}`}><div><strong>{run.title}</strong><span>{queueRunLabel(run)}</span></div><progress max={100} value={pct} aria-label={`${run.title}进度`} /><small>{pct}%</small>{run.status === "PAUSED" && run.errorSummary ? <small className="create-queue-blocked" role="status">{run.errorSummary}</small> : null}</li>; })}</ol>}
+        return <li key={`${run.ref.source}:${run.ref.id}`}><div><strong>{run.title}</strong><span>{run.integrity === "review" ? "待核查" : queueRunLabel({ status: run.status, errorSummary: run.errorSummary, availableActions: run.startDisposition === "ready" ? ["START"] : [] })}</span></div><progress max={100} value={pct} aria-label={`${run.title}进度`} /><small>{pct}%</small>{run.status === "PAUSED" && run.errorSummary ? <small className="create-queue-blocked" role="status">{run.errorSummary}</small> : null}</li>; })}</ol>}
   </section>;
 }

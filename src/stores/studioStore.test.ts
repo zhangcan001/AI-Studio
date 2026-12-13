@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { storyboardDraftKeys, studioHasUnsavedDraft, useStudioStore } from "./studioStore";
+import { creationProjectHasUnsavedDraft, storyboardDraftKeys, studioHasUnsavedDraft, useStudioStore } from "./studioStore";
 import type { RecipeViewModel } from "../types/generation";
 
 const mediaWorkflow: RecipeViewModel = {
@@ -98,4 +98,77 @@ it("native close protection observes unsaved row prompts and fields independentl
   expect(studioHasUnsavedDraft(useStudioStore.getState())).toBe(true);
   useStudioStore.getState().setStoryboardField(key,"duration",undefined);
   expect(studioHasUnsavedDraft(useStudioStore.getState())).toBe(false);
+});
+
+
+it("R07 refuses late saves after newer edits and after leaving and returning to the same draft", () => {
+  const store = useStudioStore.getState();
+  store.resetDraft();
+  const a = JSON.stringify(["a","s1","video"]);
+  const b = JSON.stringify(["b","s1","video"]);
+  const first = store.activateCreation(a);
+  store.loadCreationDraft({prompt:{type:"string",value:""}}, true);
+  const old = useStudioStore.getState().creationRevision;
+  store.setValue("prompt",{type:"string",value:"new"});
+  expect(store.saveCreationRevision(a,first,old)).toBe(false);
+  store.parkCreation(a,first,"pair-a","input-a");
+  expect(useStudioStore.getState().creationDrafts[a].values.prompt).toEqual({type:"string",value:"new"});
+  const other = store.activateCreation(b);
+  store.loadCreationDraft({prompt:{type:"string",value:"b"}}, true);
+  store.parkCreation(b,other,"pair-b","input-b");
+  const second = store.activateCreation(a);
+  expect(second).toBeGreaterThan(first);
+  expect(store.saveCreationRevision(a,first,useStudioStore.getState().creationRevision)).toBe(false);
+  expect(useStudioStore.getState().creationDrafts[b].selection).toBe("pair-b");
+});
+
+it("R07 retains operation identity across visits and preserves unrelated projects on discard", () => {
+  const store = useStudioStore.getState();
+  store.resetDraft();
+  const a = JSON.stringify(["a","s1","video"]);
+  const b = JSON.stringify(["b","s1","video"]);
+  const first = store.activateCreation(a);
+  const token = store.creationAttempt(a,"same request");
+  store.setStoryboardPrompt(JSON.stringify(["a","s1",null]),"");
+  store.parkCreation(a,first,"pair-a",null);
+  const other = store.activateCreation(b);
+  store.loadCreationDraft({prompt:{type:"string",value:"unrelated"}},true);
+  store.parkCreation(b,other,"pair-b",null);
+  store.resetDraft("a");
+  expect(useStudioStore.getState().creationDrafts[a]).toBeUndefined();
+  expect(useStudioStore.getState().creationDrafts[b].dirty).toBe(true);
+  expect(useStudioStore.getState().storyboardPrompts[JSON.stringify(["a","s1",null])]).toBe("");
+  expect(store.creationAttempt(a,"same request")).toBe(token);
+  expect(store.creationAttempt(a,"edited request")).not.toBe(token);
+});
+
+it("clears the parked copy of the exact acknowledged draft without clearing another shot or project", () => {
+  const get = useStudioStore.getState;
+  get().resetDraft();
+  const [a, b, foreign] = [["p","s1"],["p","s2"],["q","s1"]].map(parts => JSON.stringify([...parts,"video"]));
+  const open = (key: string) => {
+    const visit = get().activateCreation(key);
+    get().loadCreationDraft({}, false);
+    return visit;
+  };
+  const make = (key: string) => {
+    const visit = open(key);
+    get().setValue("prompt", { type: "string", value: key });
+    get().parkCreation(key, visit, "selection", null);
+    return visit;
+  };
+  const old = make(a); make(b); make(foreign);
+  const visit = open(a), restored = get().creationDrafts[a];
+  get().loadCreationDraft(restored.values, restored.dirty);
+  const revision = get().creationRevision;
+  expect(get().saveCreationRevision(a, old, revision)).toBe(false);
+  expect(get().saveCreationRevision(a, visit, revision)).toBe(true);
+  expect(get().creationDrafts[a]).toBeUndefined();
+  expect(get().creationDrafts[b].dirty).toBe(true);
+  expect(get().creationDrafts[foreign].dirty).toBe(true);
+  expect(creationProjectHasUnsavedDraft(get(), "p")).toBe(true);
+  get().discardCreationProject("p");
+  expect(creationProjectHasUnsavedDraft(get(), "p")).toBe(false);
+  expect(studioHasUnsavedDraft(get())).toBe(true);
+  get().resetDraft();
 });

@@ -98,6 +98,44 @@ impl WorkflowLibraryService {
         &self,
         files: WorkflowPackageFiles,
     ) -> Result<WorkflowPackageRegistration, WorkflowPackageServiceError> {
+        let record = self.validated_record(files)?;
+        // A crash between publishing a direct install and committing its
+        // registration must not turn a pending package into an enabled one
+        // during the next startup scan.
+        if record.package_name.starts_with("ais_install_") {
+            self.repository.install_package(&record, false).await
+        } else {
+            self.repository.register_package(&record).await
+        }
+        .map_err(WorkflowPackageServiceError::Repository)
+    }
+
+    /// Unlike sync(), this must not re-register unrelated product packages
+    /// (which can advance builtins and migrate their project bindings).
+    pub(crate) async fn install_one(
+        &self,
+        files: WorkflowPackageFiles,
+        ready: bool,
+    ) -> Result<WorkflowPackageRegistration, WorkflowSyncError> {
+        let package = files.package_name.clone();
+        let install = async {
+            let record = self.validated_record(files)?;
+            self.repository
+                .install_package(&record, ready)
+                .await
+                .map_err(WorkflowPackageServiceError::Repository)
+        };
+        install.await.map_err(|error| WorkflowSyncError {
+            package,
+            code: error.code().to_owned(),
+            message: error.to_string(),
+        })
+    }
+
+    fn validated_record(
+        &self,
+        files: WorkflowPackageFiles,
+    ) -> Result<WorkflowPackageRecord, WorkflowPackageServiceError> {
         let manifest = WorkflowManifest::parse(&files.manifest_yaml)
             .map_err(WorkflowPackageServiceError::Invalid)?;
         manifest
@@ -170,10 +208,7 @@ impl WorkflowLibraryService {
             recipe_sha256: sha256(files.recipe_yaml.as_bytes()),
             created_at: self.clock.now(),
         };
-        self.repository
-            .register_package(&package)
-            .await
-            .map_err(WorkflowPackageServiceError::Repository)
+        Ok(package)
     }
 }
 

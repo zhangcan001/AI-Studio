@@ -12,6 +12,18 @@ pub mod comfy_adapter;
 pub mod consistency_profile_repository;
 pub mod consistency_scope_repository;
 pub mod database_health_probe;
+
+/// External capacity is optional on platforms where the filesystem cannot
+/// report it. Callers still handle write failures after a successful probe.
+pub type DiskCapacityProbe = dyn Fn(&std::path::Path) -> Option<u64> + Send + Sync;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoggingStatus {
+    pub available: bool,
+    pub retention_days: u32,
+}
+
+pub type RecentLogReader = dyn Fn() -> Vec<(String, Vec<u8>)> + Send + Sync;
 pub mod external_production_handoff_repository;
 pub mod generation_definition_repository;
 pub mod generation_snapshot_repository;
@@ -227,6 +239,18 @@ pub mod story_entity_repository {
             kind: StoryEntityKind,
             input: StoryEntityUpsert,
         ) -> Result<StoryEntity, RepositoryError>;
+        async fn create_with_id(
+            &self,
+            project_id: &str,
+            kind: StoryEntityKind,
+            input: StoryEntityUpsert,
+            id: uuid::Uuid,
+        ) -> Result<StoryEntity, RepositoryError> {
+            let _ = (project_id, kind, input, id);
+            Err(RepositoryError::integrity(
+                "reserved entity IDs are not supported",
+            ))
+        }
         async fn update(
             &self,
             project_id: &str,

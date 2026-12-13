@@ -541,6 +541,42 @@ impl TaskRepository for SqliteTaskRepository {
         rows.into_iter().map(TaskRow::try_into_domain).collect()
     }
 
+    async fn list_recent_with_active(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<Task>, RepositoryError> {
+        let rows = sqlx::query_as::<_, TaskRow>(
+            "SELECT
+                id, project_id, workflow_id, workflow_version_id, recipe_id,
+                submission_idempotency_key, submission_attempt, parent_task_id,
+                app_version, build_commit, workflow_version, workflow_sha256,
+                recipe_version, recipe_sha256, package_name, package_source_path,
+                dynamic_binding_targets_json,
+                generation_execution_id, compiled_workflow_sha256, runtime_profile,
+                concurrency_class, prepare_started_at, prepared_at, submitted_at,
+                execution_started_at, execution_finished_at, collection_finished_at,
+                status, prompt_id, queue_number,
+                progress_mode, progress_current, progress_total, current_node_id,
+                error_code, error_message, raw_error_json,
+                created_at, queued_at, started_at, finished_at
+             FROM tasks
+             WHERE project_id = ? AND hidden_at IS NULL
+             AND (status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
+                    OR id IN (SELECT id FROM tasks WHERE project_id = ? AND hidden_at IS NULL
+                              ORDER BY created_at DESC, id DESC LIMIT ?))
+             ORDER BY created_at DESC, id DESC",
+        )
+        .bind(project_id)
+        .bind(project_id)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        rows.into_iter().map(TaskRow::try_into_domain).collect()
+    }
+
     async fn hide_finished(
         &self,
         project_id: &str,
@@ -559,6 +595,21 @@ impl TaskRepository for SqliteTaskRepository {
         .await
         .map_err(map_sqlx_error)?;
         Ok(result.rows_affected() > 0)
+    }
+
+    async fn active_count_for_memory_release(&self) -> Result<usize, RepositoryError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tasks WHERE (status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED') OR
+                    (status = 'FAILED' AND (
+                        error_code IN ('SUBMISSION_STATE_UNCERTAIN','QUEUE_DISPATCH_UNCERTAIN','COMFY_STREAM_DISCONNECTED')
+                        OR (error_code = 'COMFY_OFFLINE' AND
+                            error_message LIKE 'POST /prompt submission outcome is unknown for execution %')
+                    )))",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 
     async fn list_active(&self) -> Result<Vec<Task>, RepositoryError> {
@@ -1539,6 +1590,29 @@ mod tests {
             repository.list_recent("project-1", 1).await.unwrap().len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn recent_snapshot_includes_an_old_active_task_beyond_the_history_limit() {
+        let (_directory, pool, repo) = setup().await;
+        let task = new_task();
+        repo.create(&task, &task.created_event()).await.unwrap();
+        for day in 2..=14 {
+            sqlx::query("INSERT INTO tasks (id, project_id, workflow_id, workflow_version_id, recipe_id, status, created_at, finished_at)
+                         VALUES (?, 'project-1', 'workflow-1', 'workflow-version-1', 'recipe-1', 'CANCELLED', ?, ?)")
+                .bind(format!("tsk_history-{day}")).bind(format!("2026-01-{day:02}T00:00:00Z"))
+                .bind(format!("2026-01-{day:02}T00:00:00Z")).execute(&pool).await.unwrap();
+        }
+        let recent = repo.list_recent("project-1", 10).await.unwrap();
+        assert!(recent.iter().all(|found| found.id != task.id));
+        let visible = repo.list_recent_with_active("project-1", 10).await.unwrap();
+        assert_eq!(visible.len(), 11);
+        assert!(visible.iter().any(|found| found.id == task.id));
+        assert!(repo
+            .list_recent_with_active("project-other", 10)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

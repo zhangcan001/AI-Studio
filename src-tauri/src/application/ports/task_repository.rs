@@ -129,7 +129,34 @@ pub trait TaskRepository: Send + Sync {
     async fn list_recent(&self, project_id: &str, limit: u32)
         -> Result<Vec<Task>, RepositoryError>;
 
+    /// Latest history plus every visible active task. The SQLite adapter
+    /// reads these from a single snapshot to avoid dropping a transitioning task.
+    async fn list_recent_with_active(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<Task>, RepositoryError> {
+        let mut tasks = self.list_recent(project_id, limit).await?;
+        let seen: std::collections::HashSet<_> = tasks.iter().map(|task| task.id.clone()).collect();
+        tasks.extend(
+            self.list_active()
+                .await?
+                .into_iter()
+                .filter(|task| task.project_id == project_id && !seen.contains(&task.id)),
+        );
+        Ok(tasks)
+    }
+
     async fn list_active(&self) -> Result<Vec<Task>, RepositoryError>;
+
+    async fn active_count_for_memory_release(&self) -> Result<usize, RepositoryError> {
+        Ok(self
+            .list_active()
+            .await?
+            .into_iter()
+            .filter(|task| !task.status.is_terminal())
+            .count())
+    }
 
     /// Hides a finished task record from task lists (soft delete). Generated
     /// files, assets and the audit trail are kept. Returns false when the task

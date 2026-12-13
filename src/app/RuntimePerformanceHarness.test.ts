@@ -5,7 +5,7 @@ it('phase12_measurement preserves attempts without exporting sensitive request b
   let clock = 0;
   const counter = createRuntimeMeasurement(() => clock);
   const request = (id: string, method = 'POST') => ({ method: 'Network.requestWillBeSent', params: {
-    requestId: id, request: { url: 'http://ipc.localhost/product_run_list', method,
+    requestId: id, request: { url: 'http://ipc.localhost/product_run_page', method,
       postData: method === 'POST' ? JSON.stringify({ projectId: 'isolated', secret: 'not-for-evidence' }) : undefined },
   } });
   counter.observe(request('preflight', 'OPTIONS'));

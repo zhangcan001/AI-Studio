@@ -1,18 +1,15 @@
 use crate::application::{
     comfy_service::{ComfyConnectionStatus, ComfyService, ComfyStatusView},
-    ports::{DatabaseHealthProbe, TaskRepository},
+    ports::{DatabaseHealthProbe, LoggingStatus, RecentLogReader, TaskRepository},
     production_queue_service::ProductionQueueService,
     workflow_lifecycle_service::WorkflowLifecycleService,
 };
 use crate::error::AppError;
-use crate::infrastructure::logging::{
-    read_recent_logs, LoggingStatus, DIAGNOSTIC_LOG_BYTES, DIAGNOSTIC_LOG_FILE_LIMIT,
-};
 use serde::Serialize;
 use std::{
     fs,
     io::{Cursor, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 use tokio::task;
@@ -73,7 +70,7 @@ pub struct DiagnosticsService {
     comfy_service: Arc<ComfyService>,
     workflow_lifecycle_service: Arc<WorkflowLifecycleService>,
     production_queue_service: Arc<ProductionQueueService>,
-    logs_dir: PathBuf,
+    read_logs: Arc<RecentLogReader>,
     logging_status: LoggingStatus,
 }
 
@@ -131,7 +128,7 @@ impl DiagnosticsService {
         comfy_service: Arc<ComfyService>,
         workflow_lifecycle_service: Arc<WorkflowLifecycleService>,
         production_queue_service: Arc<ProductionQueueService>,
-        logs_dir: PathBuf,
+        read_logs: Arc<RecentLogReader>,
         logging_status: LoggingStatus,
     ) -> Self {
         Self {
@@ -140,7 +137,7 @@ impl DiagnosticsService {
             comfy_service,
             workflow_lifecycle_service,
             production_queue_service,
-            logs_dir,
+            read_logs,
             logging_status,
         }
     }
@@ -272,9 +269,9 @@ impl DiagnosticsService {
         destination: PathBuf,
         summary: DiagnosticsSummaryView,
     ) -> Result<DiagnosticsExportView, AppError> {
-        let logs_dir = self.logs_dir.clone();
+        let read_logs = Arc::clone(&self.read_logs);
         let generated_file_name = diagnostics_file_name();
-        let bundle = task::spawn_blocking(move || build_diagnostics_bundle(&summary, &logs_dir))
+        let bundle = task::spawn_blocking(move || build_diagnostics_bundle(&summary, read_logs()))
             .await
             .map_err(|_| AppError::filesystem("诊断包生成失败"))?
             .map_err(|_| AppError::filesystem("诊断包生成失败"))?;
@@ -292,6 +289,14 @@ impl DiagnosticsService {
             file_name: generated_file_name,
         })
     }
+}
+
+#[cfg(test)]
+fn test_read_logs(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    use crate::infrastructure::logging::{
+        read_recent_logs, DIAGNOSTIC_LOG_BYTES, DIAGNOSTIC_LOG_FILE_LIMIT,
+    };
+    read_recent_logs(path, DIAGNOSTIC_LOG_FILE_LIMIT, DIAGNOSTIC_LOG_BYTES)
 }
 
 fn summarize_devices(status: &ComfyStatusView) -> (Option<String>, Option<u64>, Option<u64>) {
@@ -352,7 +357,7 @@ fn diagnostics_file_name() -> String {
 
 fn build_diagnostics_bundle(
     summary: &DiagnosticsSummaryView,
-    logs_dir: &Path,
+    recent_logs: Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<u8>, String> {
     // Runtime-supplied device/version text is not trusted merely because the
     // field lives in a typed summary. The bundle's path/secret policy applies
@@ -374,7 +379,6 @@ fn build_diagnostics_bundle(
     safe_summary.gpu_name = safe_summary.gpu_name.as_deref().and_then(safe_export_text);
     let diagnostics =
         serde_json::to_vec_pretty(&safe_summary).map_err(|_| "summary serialization")?;
-    let recent_logs = read_recent_logs(logs_dir, DIAGNOSTIC_LOG_FILE_LIMIT, DIAGNOSTIC_LOG_BYTES);
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
     writer
@@ -493,7 +497,8 @@ mod tests {
         summary.comfy_version = Some("https://private:password@example.com".to_owned());
         summary.active_task_count = None;
         summary.production_busy = None;
-        let bytes = build_diagnostics_bundle(&summary, directory.path()).unwrap();
+        let bytes =
+            build_diagnostics_bundle(&summary, super::test_read_logs(directory.path())).unwrap();
         assert!(bytes.len() <= super::MAX_DIAGNOSTICS_BUNDLE_BYTES);
         let mut archive = ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut all = String::new();
@@ -532,8 +537,9 @@ mod tests {
         )
         .expect("log should write");
 
-        let bundle = build_diagnostics_bundle(&sample_summary(), directory.path())
-            .expect("diagnostics bundle should build");
+        let bundle =
+            build_diagnostics_bundle(&sample_summary(), super::test_read_logs(directory.path()))
+                .expect("diagnostics bundle should build");
         let mut archive = ZipArchive::new(std::io::Cursor::new(bundle)).expect("zip should open");
         let mut all_contents = String::new();
         for index in 0..archive.len() {

@@ -274,7 +274,13 @@ pub struct WorkflowVersionDiffView {
     pub output_changes: Vec<String>,
 }
 
+mod package_install;
+pub use package_install::WorkflowPackageInstallView;
+
 pub struct WorkflowLifecycleService {
+    install_gate: Arc<tokio::sync::Mutex<()>>,
+    install_registry:
+        Option<Arc<crate::application::workflow_registry_service::WorkflowRegistryService>>,
     source: Arc<dyn WorkflowLibrarySource>,
     library_service: Arc<WorkflowLibraryService>,
     onboarding_service: Arc<WorkflowOnboardingService>,
@@ -301,6 +307,8 @@ impl WorkflowLifecycleService {
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
+            install_gate: Arc::new(tokio::sync::Mutex::new(())),
+            install_registry: None,
             source,
             library_service,
             onboarding_service,
@@ -2386,14 +2394,20 @@ fn validate_exact_runtime_package(
 }
 
 fn build_archive(package: &WorkflowPackageBytes) -> Result<Vec<u8>, WorkflowLifecycleError> {
+    build_archive_with_info(package, br#"{"format_version":2}"#)
+}
+
+fn build_archive_with_info(
+    package: &WorkflowPackageBytes,
+    package_info: &[u8],
+) -> Result<Vec<u8>, WorkflowLifecycleError> {
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let options = FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let package_info = br#"{"format_version":2}"#.to_vec();
     let mut files: Vec<(&str, &[u8])> = vec![
         ("manifest.yaml", &package.manifest_yaml),
         ("recipe.yaml", &package.recipe_yaml),
         ("workflow_api.json", &package.workflow_api_json),
-        ("package_info.json", &package_info),
+        ("package_info.json", package_info),
     ];
     if let Some(source) = &package.source_workflow_json {
         files.push(("workflow_source.json", source));
@@ -2433,6 +2447,12 @@ fn archive_entry_too_large(name: &str) -> WorkflowLifecycleError {
 }
 
 fn parse_archive(bytes: &[u8]) -> Result<WorkflowPackageBytes, WorkflowLifecycleError> {
+    parse_archive_contents(bytes).map(|(package, _)| package)
+}
+
+fn parse_archive_contents(
+    bytes: &[u8],
+) -> Result<(WorkflowPackageBytes, Option<Vec<u8>>), WorkflowLifecycleError> {
     if bytes.len() > MAX_WORKFLOW_ARCHIVE_BYTES {
         return Err(WorkflowLifecycleError::new(
             "PACKAGE_ARCHIVE_TOO_LARGE",
@@ -2540,7 +2560,7 @@ fn parse_archive(bytes: &[u8]) -> Result<WorkflowPackageBytes, WorkflowLifecycle
             "workflow_api.json is required",
         )
     })?;
-    let _package_info = entries.remove("package_info.json");
+    let package_info = entries.remove("package_info.json");
     let source = entries.remove("workflow_source.json");
     let recognition = match entries.remove("workflow_recognition.json") {
         Some(bytes) => {
@@ -2557,8 +2577,11 @@ fn parse_archive(bytes: &[u8]) -> Result<WorkflowPackageBytes, WorkflowLifecycle
         }
         None => None,
     };
-    Ok(WorkflowPackageBytes::new(manifest, recipe, workflow)
-        .with_recognition_data(source, recognition))
+    Ok((
+        WorkflowPackageBytes::new(manifest, recipe, workflow)
+            .with_recognition_data(source, recognition),
+        package_info,
+    ))
 }
 
 fn diff_workflow(
@@ -2851,6 +2874,10 @@ fn archive_error(message: impl Into<String>) -> WorkflowLifecycleError {
 }
 
 #[cfg(test)]
+#[path = "workflow_lifecycle_service/tests/direct_install.rs"]
+mod direct_install;
+
+#[cfg(test)]
 mod tests {
     use super::{
         build_archive, deletion_action, diff_workflow, fast_view_for_version, parse_archive,
@@ -2890,7 +2917,7 @@ mod tests {
   "1": {"class_type": "TestNode", "inputs": {"mode": "bad"}},
   "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}
 }"#;
-    const EXACT_RECIPE_A_YAML: &str = r#"schema_version: 1
+    pub(super) const EXACT_RECIPE_A_YAML: &str = r#"schema_version: 1
 id: rcp_exact_a
 name: Exact Recipe A
 workflow:
@@ -2908,7 +2935,7 @@ bindings:
       input: mode
 outputs: []
 "#;
-    const EXACT_RECIPE_B_YAML: &str = r#"schema_version: 1
+    pub(super) const EXACT_RECIPE_B_YAML: &str = r#"schema_version: 1
 id: rcp_exact_b
 name: Exact Recipe B
 workflow:
@@ -2960,7 +2987,7 @@ outputs: []
         }
     }
 
-    struct ExactRunRepository;
+    pub(super) struct ExactRunRepository;
 
     #[async_trait]
     impl WorkflowRunRepository for ExactRunRepository {
@@ -3209,7 +3236,7 @@ outputs: []
     }
 
     #[derive(Clone)]
-    struct ExactBindingRepository {
+    pub(super) struct ExactBindingRepository {
         bindings: Arc<Mutex<Vec<ProjectWorkflowBindingRecord>>>,
         fail_clear: bool,
         late_binding: Option<ProjectWorkflowBindingRecord>,
@@ -3217,7 +3244,7 @@ outputs: []
     }
 
     impl ExactBindingRepository {
-        fn one(workflow_version_id: &str, fail_clear: bool) -> Self {
+        pub(super) fn one(workflow_version_id: &str, fail_clear: bool) -> Self {
             Self {
                 bindings: Arc::new(Mutex::new(vec![binding_record(workflow_version_id)])),
                 fail_clear,
@@ -3338,7 +3365,7 @@ outputs: []
         }
     }
 
-    struct ExactClock;
+    pub(super) struct ExactClock;
 
     impl Clock for ExactClock {
         fn now(&self) -> DateTime<Utc> {
@@ -3346,8 +3373,8 @@ outputs: []
         }
     }
 
-    struct ExactComfyAdapter {
-        object_info: Value,
+    pub(super) struct ExactComfyAdapter {
+        pub(super) object_info: Value,
     }
 
     #[async_trait]
@@ -3365,6 +3392,11 @@ outputs: []
         }
 
         async fn get_object_info(&self) -> Result<Value, ComfyAdapterError> {
+            if self.object_info.is_null() {
+                return Err(ComfyAdapterError::Offline(
+                    "isolated offline fixture".into(),
+                ));
+            }
             Ok(self.object_info.clone())
         }
 
@@ -3404,7 +3436,7 @@ outputs: []
         }
     }
 
-    fn exact_package(
+    pub(super) fn exact_package(
         package_name: &str,
         recipe_version: &str,
         recipe_yaml: &str,
@@ -3854,7 +3886,7 @@ outputs: []
         assert_eq!(restored.workflow_api_json, b"{}");
     }
 
-    fn w18_restore_archive() -> Vec<u8> {
+    pub(super) fn w18_restore_archive() -> Vec<u8> {
         let package = WorkflowPackageBytes::new(
             br#"schema_version: 1
 id: wfl_exact_shared

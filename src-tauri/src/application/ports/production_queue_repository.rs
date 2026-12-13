@@ -23,6 +23,14 @@ pub struct DeferredProductionStart {
     pub requested_at: DateTime<Utc>,
 }
 
+/// Identity and edit revisions for one settled item, without its generation payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryReleaseCheckpoint {
+    pub batch_status: String,
+    pub batch_revision: String,
+    pub item_revision: String,
+}
+
 /// One terminal production item outcome recorded by the queue worker.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalItemTransition<'a> {
@@ -30,6 +38,22 @@ pub struct TerminalItemTransition<'a> {
     pub status: ProductionBatchItemStatus,
     pub error_code: Option<&'a str>,
     pub error_message: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchDeletePolicy {
+    Archived,
+    TerminalHistory,
+    HideTerminalHistory,
+    UnstartedImport,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectTaskParent {
+    pub task_id: String,
+    pub batch_id: String,
+    pub item_id: String,
+    pub history_hidden: bool,
 }
 
 #[async_trait]
@@ -131,12 +155,107 @@ pub trait ProductionQueueRepository: Send + Sync {
 
     async fn list(&self, project_id: &str) -> Result<Vec<ProductionBatch>, RepositoryError>;
 
+    async fn list_run_details(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ProductionBatchDetail>, RepositoryError> {
+        let mut details = Vec::new();
+        for batch in self.list(project_id).await? {
+            if batch.archived_at.is_none() {
+                if let Some(detail) = self.find_detail(project_id, &batch.id).await? {
+                    details.push(detail);
+                }
+            }
+        }
+        Ok(details)
+    }
+
+    async fn run_deferred_states(
+        &self,
+        project_id: &str,
+        batches: &[ProductionBatchDetail],
+    ) -> Result<Vec<(String, String, Option<String>)>, RepositoryError> {
+        let mut states = Vec::new();
+        for detail in batches {
+            if let Some((state, error)) = self
+                .deferred_start_state(project_id, &detail.batch.id)
+                .await?
+            {
+                states.push((detail.batch.id.as_str().to_owned(), state, error));
+            }
+        }
+        Ok(states)
+    }
+
+    /// Returns (task, batch, item) in the same batch/ordinal order as the detail lookup.
+    async fn run_task_parents(
+        &self,
+        project_id: &str,
+        task_ids: &[String],
+    ) -> Result<Vec<ProjectTaskParent>, RepositoryError> {
+        let mut parents = Vec::new();
+        for batch in self.list(project_id).await? {
+            if let Some(detail) = self.find_detail(project_id, &batch.id).await? {
+                parents.extend(detail.items.into_iter().filter_map(|item| {
+                    let task = item.task_id.filter(|id| task_ids.contains(id))?;
+                    Some(ProjectTaskParent {
+                        task_id: task,
+                        batch_id: batch.id.as_str().to_owned(),
+                        item_id: item.id.as_str().to_owned(),
+                        history_hidden: false,
+                    })
+                }));
+            }
+        }
+        Ok(parents)
+    }
+
     async fn list_running(&self) -> Result<Vec<ProductionBatch>, RepositoryError>;
 
     async fn list_active_items(&self) -> Result<Vec<ActiveProductionItem>, RepositoryError>;
 
     async fn list_non_terminal_items(&self) -> Result<Vec<ActiveProductionItem>, RepositoryError> {
         self.list_active_items().await
+    }
+
+    async fn active_count_for_memory_release(
+        &self,
+        ignore_pending_batch: Option<&str>,
+    ) -> Result<usize, RepositoryError> {
+        Ok(self
+            .list_non_terminal_items()
+            .await?
+            .into_iter()
+            .filter(|entry| {
+                !entry.item.status.is_terminal()
+                    && !(ignore_pending_batch == Some(entry.batch.id.as_str())
+                        && entry.item.status == ProductionBatchItemStatus::Pending
+                        && entry.item.task_id.is_none())
+            })
+            .count())
+    }
+
+    async fn memory_release_checkpoint(
+        &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
+        item_id: &ProductionBatchItemId,
+    ) -> Result<Option<MemoryReleaseCheckpoint>, RepositoryError> {
+        let Some(detail) = self.find_detail(project_id, batch_id).await? else {
+            return Ok(None);
+        };
+        if detail.batch.archived_at.is_some() {
+            return Ok(None);
+        }
+        Ok(detail
+            .items
+            .iter()
+            .find(|item| &item.id == item_id && item.status.is_terminal())
+            .map(|item| MemoryReleaseCheckpoint {
+                batch_status: detail.batch.status.as_str().to_owned(),
+                batch_revision: detail.batch.updated_at.to_rfc3339(),
+                item_revision: item.updated_at.to_rfc3339(),
+            }))
     }
 
     async fn find_detail(
@@ -318,8 +437,8 @@ pub trait ProductionQueueRepository: Send + Sync {
 
     async fn delete_batch(
         &self,
-        project_id: &str,
-        batch_id: &ProductionBatchId,
+        expected: &ProductionBatchDetail,
+        policy: BatchDeletePolicy,
     ) -> Result<bool, RepositoryError>;
 
     async fn recover_uncertain_dispatches(

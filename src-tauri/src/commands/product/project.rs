@@ -160,3 +160,18 @@ pub async fn product_shot_prompt_sections_set(
 ) -> Result<crate::domain::story_entity::ShotPromptSections, crate::error::AppError> {
     crate::commands::story_entities::product_shot_prompt_sections_set(state, request).await
 }
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn product_project_integrity_page(
+    state: tauri::State<'_, crate::app_state::AppState>,
+    request: crate::application::project_integrity_service::IntegrityQuery,
+) -> Result<
+    crate::application::project_integrity_service::IntegrityPage,
+    crate::application::product::error::ProductError,
+> {
+    crate::application::project_integrity_service::project_integrity_page(
+        state.projects.integrity.as_ref(),
+        request,
+    )
+    .await
+}

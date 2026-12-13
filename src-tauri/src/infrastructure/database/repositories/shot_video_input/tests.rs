@@ -125,6 +125,24 @@ impl Fixture {
                 }
             }
         }
+        if current {
+            let time = Utc::now().to_rfc3339();
+            sqlx::query(
+                "INSERT INTO workflows (id,name,category,mode,created_at,updated_at)
+                VALUES ('wf-video-fixture','Fixture','video','video',?,?)",
+            )
+            .bind(&time)
+            .bind(&time)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO workflow_versions (id,workflow_id,version,api_workflow_json,workflow_sha256,created_at)
+                VALUES ('version_a','wf-video-fixture','1','{}','fixture',?)")
+                .bind(&time).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO recipes (id,workflow_version_id,version,schema_version,recipe_yaml,recipe_sha256,created_at)
+                VALUES ('recipe_a','version_a','1',1,'','fixture',?)")
+                .bind(&time).execute(&pool).await.unwrap();
+        }
         let repo = SqliteShotVideoInputRepository::new(pool.clone());
         Self { dir, pool, repo }
     }

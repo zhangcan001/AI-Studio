@@ -1,32 +1,18 @@
 import { emitToast } from "../../services/appEvents";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHOT_DURATION_SECONDS } from "../../product/shotDuration";
 import { productClient } from "../../product/client";
+import { defaultGenerator } from "../create/createModel";
 import { normalizeProductError } from "../../product/errors";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { defaultGenerationValues } from "../../stores/studioStore";
-import type { GeneratorOption } from "../../product/types";
+import type { BoardReceipt, GeneratorOption } from "../../product/types";
+import { recordBoardEdits, type BoardDraftSession, type BoardImage, type BoardRow } from "./boardDraftSession";
 import { toMediaByteArray, type LibraryItem } from "../../product/libraryTypes";
 import type { ShotInputValues } from "../../types/shot";
 import type { VideoInputAsset } from "../../types/shotVideoInput";
 
 const modes: Record<string, string> = { text: "文生视频", image: "单图视频", firstLast: "首尾帧", reference: "混合参考" };
-
-interface BoardImage {
-  assetId: string;
-  name: string;
-}
-
-interface BoardRow {
-  key: string;
-  checked: boolean;
-  name: string;
-  prompt: string;
-  durationSeconds?: number;
-  firstFrame?: BoardImage;
-  lastFrame?: BoardImage;
-  references: BoardImage[];
-}
 
 function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
@@ -154,32 +140,83 @@ type PickerTarget =
   | { kind: "bulk" }
   | { kind: "slot"; rowKey: string; slot: "firstFrame" | "lastFrame" | "reference" };
 
+function pendingOperationKey(projectId: string) {return "ai-studio.board.operation:"+projectId;}
+function readPendingOperation(projectId: string) {
+  try {
+    const id=localStorage.getItem(pendingOperationKey(projectId));
+    return id && /^bdo_[0-9a-f-]{36}$/i.test(id) ? id : undefined;
+  } catch {return undefined;}
+}
+function writePendingOperation(projectId: string,id: string|undefined) {
+  try {
+    if(id) localStorage.setItem(pendingOperationKey(projectId),id);
+    else localStorage.removeItem(pendingOperationKey(projectId));
+  } catch { /* The same-session operation and durable backend receipt still remain available. */ }
+}
+
 export function VisualBatchBoard(props: {
   projectId: string;
-  onImported: () => unknown;
+  session: BoardDraftSession;
+  onImported: (shotIds: readonly string[]) => unknown;
   onCancel: () => void;
   onOpenBatch?: () => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const { projectId, onImported, onCancel, onOpenBatch, onBusyChange } = props;
+  const { projectId, session, onImported, onCancel, onOpenBatch, onBusyChange } = props;
   const [generators, setGenerators] = useState<GeneratorOption[]>([]);
-  const [selectionRef, setSelectionRef] = useState("");
-  const [defaultDuration, setDefaultDuration] = useState(5);
-  const [presetId, setPresetId] = useState("");
-  const [rows, setRows] = useState<BoardRow[]>([]);
+  const [options, setOptions] = useState(session.options ?? { selectionRef: "", presetId: "", defaultDuration: 5 });
+  const { selectionRef, presetId, defaultDuration } = options;
+  function changeOptions(next: typeof options, userEdit = false) {
+    const previous = session.options;
+    if (userEdit && (previous?.selectionRef !== next.selectionRef || previous?.presetId !== next.presetId
+      || previous?.defaultDuration !== next.defaultDuration)) session.optionsRevision++;
+    session.options = next;
+    setOptions(next);
+  }
+  const [rows, publishRows] = useState(session.rows);
+  // Publish from the same write as the session, not a passive effect: the
+  // dialog may close before the next render. Unchecking a row never saves it.
+  function syncDraftGuard() {
+    session.onDirtyChange?.(session.projectId, session.rows.length > 0 || session.pasteText.trim().length > 0);
+  }
+  function setRows(update: (previous: BoardRow[]) => BoardRow[]) {
+    const previous = session.rows;
+    session.rows = recordBoardEdits(previous, update(previous));
+    syncDraftGuard();
+    publishRows(session.rows);
+  }
   const [importingImages, setImportingImages] = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
-  const [pasteLineMode, setPasteLineMode] = useState(false);
-  const [pastePrefix, setPastePrefix] = useState("镜头");
+  const [pasteOpen, setPasteOpen] = useState(Boolean(session.pasteText));
+  const [pasteText, publishPasteText] = useState(session.pasteText);
+  function setPasteText(text: string) {
+    session.pasteText = text;
+    syncDraftGuard();
+    publishPasteText(text);
+  }
+  const [pasteLineMode, setPasteLineMode] = useState(session.pasteLineMode);
+  const [pastePrefix, setPastePrefix] = useState(session.pastePrefix);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryQuery, setLibraryQuery] = useState("");
+  const [librarySource, setLibrarySource] = useState<import("../../product/libraryTypes").LibrarySourceKind>("all");
+  const [libraryCursor, setLibraryCursor] = useState<import("../../product/libraryTypes").LibraryCursor | null>(null);
+  const libraryOwner = useMemo(() => ({ projectId, pickerTarget, libraryQuery, librarySource }), [projectId,pickerTarget,libraryQuery,librarySource]);
+  const liveLibrary = useRef(libraryOwner);
+  liveLibrary.current = libraryOwner;
+  const readLibraryRef = useRef<(more?: boolean) => void>(()=>{});
+  const projectScope = useMemo(() => ({ projectId }), [projectId]);
+  const liveProject = useRef<typeof projectScope | null>(projectScope);
+  useLayoutEffect(() => {
+    liveProject.current = projectScope;
+    return () => { liveProject.current = null; };
+  }, [projectScope]);
   const [librarySelected, setLibrarySelected] = useState<BoardImage[]>([]);
   const [committing, setCommitting] = useState(false);
   const commitLock = useRef(false);
-  const [retryBlocked, setRetryBlocked] = useState(false);
+  const [pendingOperation, setPendingOperation] = useState(() => session.pending?.request.operationId ?? readPendingOperation(projectId));
+  const [retryBlocked, setRetryBlocked] = useState(Boolean(pendingOperation));
+  const [recentReceipt, setRecentReceipt] = useState<BoardReceipt | null>(null);
   const [progress, setProgress] = useState<string>();
   const [error, setError] = useState<string>();
   const [createdCount, setCreatedCount] = useState<number>();
@@ -190,9 +227,6 @@ export function VisualBatchBoard(props: {
   }, [committing, importingImages, onBusyChange]);
 
   useEffect(() => {
-    setRows([]); setError(undefined); setCreatedCount(undefined); setProgress(undefined);
-    setRetryBlocked(false);
-    setPickerTarget(null); setLibrarySelected([]); setPasteText(""); setPasteOpen(false);
     let alive = true;
     if (typeof productClient.creation?.generatorsList !== "function") return;
     void productClient.creation.generatorsList(projectId, "video").then(list => {
@@ -200,22 +234,23 @@ export function VisualBatchBoard(props: {
       const videoList = list.filter(g => (g.mediaKind ?? "video") === "video");
       setGenerators(videoList);
       const available = videoList.filter(g => g.availability);
-      const preferred =
-        available.find(g => g.recommended && ["I2V", "REF2VA", "FIRST_LAST"].includes((g.mode ?? "").toUpperCase()))
-        ?? available.find(g => ["I2V", "REF2VA", "FIRST_LAST"].includes((g.mode ?? "").toUpperCase()))
-        ?? available[0];
-      if (preferred) {
-        setSelectionRef(preferred.selectionRef);
-        setPresetId(preferred.resolutionPresets?.[0]?.id ?? "");
+      const preferred = defaultGenerator(videoList)
+        ?? (videoList.every(option => option.selectionSource === undefined)
+          ? available.find(g => ["I2V", "REF2VA", "FIRST_LAST"].includes((g.mode ?? "").toUpperCase())) ?? available[0]
+          : undefined);
+      const blocked = videoList.find(option => option.selectionSource === "projectDefault" && !option.availability);
+      if (blocked) setError(blocked.availabilityReason ?? "项目默认生成器已失效，请手动选择版本。");
+      if (preferred && !session.options) {
         const durField = preferred.fields.find(f => f.key === "duration_seconds" && (f.type === "integer" || f.type === "number"));
         const def = durField && "default" in durField && typeof durField.default === "number" ? Math.round(durField.default) : 5;
-        setDefaultDuration(Math.min(MAX_SHOT_DURATION_SECONDS, Math.max(1, def)));
+        changeOptions({ selectionRef: preferred.selectionRef, presetId: preferred.resolutionPresets?.[0]?.id ?? "",
+          defaultDuration: Math.min(MAX_SHOT_DURATION_SECONDS, Math.max(1, def)) });
       }
     }).catch(cause => {
       if (alive) setError(normalizeProductError(cause).message);
     });
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, session]);
 
   const selectedGenerator = generators.find(g => g.selectionRef === selectionRef && g.availability);
   const modeKey = selectedGenerator ? (resolveBatchModeKey(selectedGenerator) ?? "image") : "image";
@@ -269,31 +304,17 @@ export function VisualBatchBoard(props: {
 
   const importLocalImages = async (folder: boolean) => {
     if (importingImages || committing) return;
+    const owner = liveProject.current;
+    if (!owner) return;
     setImportingImages(true);
     setError(undefined);
     try {
       const res = await productClient.creation.assetsImport(projectId, folder);
-      if (res.cancelled) return;
-      const images: BoardImage[] = res.imported
-        .filter(a => a.mediaKind === "image")
-        .map(a => ({ assetId: a.id, name: a.name }));
-      // Recover already-existing project images skipped by SHA-256 deduplication so re-picking works seamlessly.
-      const dupNames = res.failed
-        .filter(f => f.error.includes("重复导入") || f.error.includes("已存在"))
-        .map(f => f.displayName);
-      if (dupNames.length > 0 && typeof productClient.library?.list === "function") {
-        const lib = await productClient.library.list(projectId, {
-          category: "images", keyword: null, favoriteOnly: null, tagId: null, sourceKind: "source", cursor: null, limit: 200,
-        }).catch(() => ({ items: [] as LibraryItem[] }));
-        const seen = new Set(images.map(i => i.assetId));
-        for (const name of dupNames) {
-          const hit = lib.items.find(item => item.resourceRef.kind === "asset" && (item.title === name || fileStem(item.title) === fileStem(name)));
-          if (hit && hit.resourceRef.kind === "asset" && !seen.has(hit.resourceRef.id)) {
-            seen.add(hit.resourceRef.id);
-            images.push({ assetId: hit.resourceRef.id, name: hit.title });
-          }
-        }
-      }
+      if (liveProject.current !== owner || res.cancelled) return;
+      const images: BoardImage[] = res.items
+        ? res.items.flatMap(item => item.status !== "failed" && item.assetId && item.mediaKind === "image"
+          ? [{ assetId: item.assetId, name: item.displayName }] : [])
+        : res.imported.filter(asset => asset.mediaKind === "image").map(asset => ({ assetId: asset.id, name: asset.name }));
       images.sort((a, b) => naturalCompare(a.name, b.name));
       if (!images.length) {
         setError(res.failed.length ? `未导入可用图片：${res.failed[0].displayName}（${res.failed[0].error}）` : "所选位置未发现可用的图片文件（png/jpg/jpeg/webp）。");
@@ -302,29 +323,54 @@ export function VisualBatchBoard(props: {
       attachImagesInOrder(images);
       emitToast(`已载入 ${images.length} 张分镜图（按自然顺序排列）`, "success");
     } catch (cause) {
-      setError(`导入图片失败：${normalizeProductError(cause).message}`);
+      if (liveProject.current === owner) setError("导入图片失败：" + normalizeProductError(cause).message);
     } finally {
-      setImportingImages(false);
+      if (liveProject.current === owner) setImportingImages(false);
     }
   };
 
-  const openLibraryPicker = async (target: PickerTarget) => {
+  const openLibraryPicker = (target: PickerTarget) => {
     setPickerTarget(target);
     setLibrarySelected([]);
     setLibraryQuery("");
-    if (typeof productClient.library?.list !== "function") return;
-    setLibraryLoading(true);
-    try {
-      const res = await productClient.library.list(projectId, {
-        category: "images", keyword: null, favoriteOnly: null, tagId: null, sourceKind: null, cursor: null, limit: 200,
-      });
-      setLibraryItems(res.items.filter(item => item.resourceRef.kind === "asset"));
-    } catch (cause) {
-      setError(`读取素材库失败：${normalizeProductError(cause).message}`);
-    } finally {
-      setLibraryLoading(false);
-    }
+    setLibrarySource("all");
   };
+  useEffect(() => {
+    if (!libraryOwner.pickerTarget || typeof productClient.library?.list !== "function") return;
+    let active = true;
+    let running = false;
+    let cursor: import("../../product/libraryTypes").LibraryCursor | null = null;
+    const current = () => active && liveLibrary.current === libraryOwner;
+    setLibraryItems([]); setLibraryCursor(null);
+    async function read(more = false) {
+      if (!current() || running || (more && !cursor)) return;
+      running = true; setLibraryLoading(true);
+      try {
+        const res = await productClient.library.list(libraryOwner.projectId, {
+          category:"images", keyword:libraryOwner.libraryQuery.trim() || null, favoriteOnly:null, tagId:null,
+          sourceKind:libraryOwner.librarySource === "all" ? null : libraryOwner.librarySource,
+          cursor:more ? cursor : null, limit:100,
+        });
+        if (!current()) return;
+        cursor = res.nextCursor ?? null;
+        setLibraryCursor(cursor);
+        setLibraryItems(previous => {
+          const merged = new Map((more ? previous : []).map(item=>[item.resourceRef.id,item]));
+          for (const item of res.items) if (item.resourceRef.kind === "asset") merged.set(item.resourceRef.id,item);
+          return [...merged.values()];
+        });
+      } catch (cause) {
+        if (current()) setError("读取素材库失败：" + normalizeProductError(cause).message);
+      } finally {
+        if (current()) { running = false; setLibraryLoading(false); }
+      }
+    }
+    readLibraryRef.current = more => void read(more);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (libraryOwner.libraryQuery) timer = setTimeout(()=>void read(),180);
+    else void read();
+    return () => {active=false; clearTimeout(timer); readLibraryRef.current=()=>{};};
+  },[libraryOwner]);
 
   const pickFromLibraryItem = (item: LibraryItem) => {
     if (item.resourceRef.kind !== "asset" || !pickerTarget) return;
@@ -414,124 +460,142 @@ export function VisualBatchBoard(props: {
 
   const checkedRows = rows.filter(r => r.checked);
   const invalidCheckedCount = checkedRows.filter(r => Boolean(rowIssue(r))).length;
-  const canCommitBoard = Boolean(!committing && !importingImages && !retryBlocked && selectedGenerator && checkedRows.length > 0 && invalidCheckedCount === 0);
+  const canCommitBoard = Boolean(!committing && !importingImages && !pendingOperation && !retryBlocked && selectedGenerator && checkedRows.length > 0 && invalidCheckedCount === 0);
+
+  async function acceptBoardReceipt(receipt: BoardReceipt, owner: typeof projectScope, expectedId: string) {
+    const submission = session.pending;
+    if (liveProject.current !== owner || session.projectId !== owner.projectId || receipt.projectId !== owner.projectId
+      || receipt.operationId !== expectedId || (submission && (submission.request.operationId !== expectedId
+        || submission.rows.size !== receipt.shotIds.length))) return false;
+    // Without a same-session snapshot (e.g. after a restart), a receipt is
+    // informative only. New input must never be matched by position or name.
+    if (submission) setRows(previous => previous.flatMap(row => {
+      const sent = submission.rows.get(row.key);
+      if (!sent) return [row];
+      if (sent.revision === (row.revision ?? 0) && submission.optionsRevision === session.optionsRevision) return [];
+      return [{ ...row, checked: false, committedShotId: receipt.shotIds[sent.index] }];
+    }));
+    writePendingOperation(owner.projectId,undefined);
+    session.pending = undefined;
+    setPendingOperation(undefined); setRetryBlocked(false); setRecentReceipt(receipt);
+    invalidateVideoInputs(owner.projectId);
+    setCreatedCount(receipt.shotIds.length);
+    emitToast("已创建 " + receipt.shotIds.length + " 个分镜并完成绑图与配参", "success");
+    try { await onImported(receipt.shotIds); }
+    catch (cause) {
+      if (liveProject.current === owner) setError("镜头已创建，但列表刷新失败。请手动刷新，不要重复提交。"+normalizeProductError(cause).message);
+    }
+    return true;
+  }
+
+  const checkBoardReceipt = async (replay = false) => {
+    if (committing || commitLock.current || !pendingOperation) return;
+    const owner=liveProject.current, id=pendingOperation;
+    if (!owner) return;
+    commitLock.current=true; setCommitting(true); setError(undefined);
+    try {
+      const current=await productClient.creation.boardReceipt(owner.projectId,id);
+      if (liveProject.current!==owner) return;
+      if (current) {
+        if (!await acceptBoardReceipt(current,owner,id)) throw {code:"BOARD_OPERATION_CONFLICT"};
+        return;
+      }
+      const owned=session.pending;
+      if (replay && owned?.request.operationId===id && owned.request.projectId===owner.projectId) {
+        const receipt=await productClient.creation.boardCommit(owned.request);
+        if (!await acceptBoardReceipt(receipt,owner,id) && liveProject.current===owner) throw {code:"BOARD_OPERATION_CONFLICT"};
+      } else {
+        setError("未找到已完成的回执，本次可能尚未提交或仍在写入。请核对后，再决定是否重试同一操作。");
+      }
+    } catch (cause) {
+      if (liveProject.current===owner) setError("核对本次回执失败："+normalizeProductError(cause).message);
+    } finally { commitLock.current=false; if (liveProject.current===owner) setCommitting(false); }
+  };
+
+  const closeUncommittedBoard = async () => {
+    if (committing || commitLock.current || !pendingOperation) return;
+    const owner=liveProject.current, id=pendingOperation;
+    if (!owner) return;
+    commitLock.current=true; setCommitting(true); setError(undefined);
+    try {
+      const current=await productClient.creation.boardCloseUncommitted(owner.projectId,id);
+      if (liveProject.current!==owner) return;
+      if (current) {
+        if (!await acceptBoardReceipt(current,owner,id)) throw {code:"BOARD_OPERATION_CONFLICT"};
+        return;
+      }
+      writePendingOperation(owner.projectId,undefined);
+      session.pending=undefined;
+      setPendingOperation(undefined);
+      setRetryBlocked(false);
+      setProgress("确认这次没有写入镜头，原操作已关闭，可以重新提交。");
+    } catch (cause) {
+      if (liveProject.current===owner) setError("没能确认操作已关闭，请不要用新编号重试。"+normalizeProductError(cause).message);
+    } finally { commitLock.current=false; if (liveProject.current===owner) setCommitting(false); }
+  };
+
+  const showLatestBoardReceipt = async () => {
+    const owner=liveProject.current;
+    if (!owner) return;
+    try {
+      const page=await productClient.creation.boardReceipts(owner.projectId);
+      if (liveProject.current!==owner) return;
+      const receipt=page.items.find(item=>item.projectId===owner.projectId);
+      setRecentReceipt(receipt??null);
+      if (!receipt) setError("这个项目还没有已完成的看板回执。");
+    } catch (cause) { if(liveProject.current===owner) setError(normalizeProductError(cause).message); }
+  };
 
   const commitBoard = async () => {
     if (commitLock.current || !canCommitBoard || !selectedGenerator) return;
-    commitLock.current = true;
-    setCommitting(true);
-    setError(undefined);
-    setCreatedCount(undefined);
-    const createdShotIds: string[] = [];
-    const durationGroups = new Map<number, string[]>();
-    let creatingShot = false;
-    let writesCompleted = false;
+    const owner=liveProject.current;
+    if (!owner) return;
+    const preset=selectedGenerator.resolutionPresets?.find(pr=>pr.id===presetId) ?? selectedGenerator.resolutionPresets?.[0];
+    const durationField=selectedGenerator.fields.find(f=>f.key==="duration_seconds" && (f.type==="integer" || f.type==="number"));
+    const requestRows=checkedRows.map((row,index)=>{
+      const inputs: VideoInputAsset[]=[];
+      if ((modeKey==="image" || modeKey==="firstLast") && row.firstFrame) {
+        inputs.push({inputKey:"first_frame",ordinal:0,assetId:row.firstFrame.assetId});
+      }
+      if (modeKey==="firstLast" && row.lastFrame) inputs.push({inputKey:"last_frame",ordinal:0,assetId:row.lastFrame.assetId});
+      if (modeKey==="reference") row.references.forEach((img,ordinal)=>inputs.push({inputKey:"reference_images",ordinal,assetId:img.assetId}));
+      const values=Object.fromEntries(Object.entries(defaultGenerationValues({fields:selectedGenerator.fields}))
+        .filter(([,v])=>["integer","number","seed_fixed","seed_random"].includes(v.type))) as ShotInputValues;
+      const duration=Math.min(MAX_SHOT_DURATION_SECONDS,Math.max(1,Math.round(row.durationSeconds??defaultDuration)));
+      if (durationField) values.duration_seconds={type:durationField.type==="number"?"number":"integer",value:duration};
+      if (preset) {values.width={type:"integer",value:preset.width}; values.height={type:"integer",value:preset.height};}
+      return {name:row.name.trim() || "镜头 "+String(index+1).padStart(2,"0"),prompt:row.prompt.trim(),values,inputs};
+    });
+    const selectionRef=selectedGenerator.selectionRef;
+    const id="bdo_"+crypto.randomUUID();
+    const request={projectId:owner.projectId,operationId:id,selectionRef,rows:requestRows};
+    session.pending={request, optionsRevision: session.optionsRevision,
+      rows: new Map(checkedRows.map((row,index) => [row.key, { revision: row.revision ?? 0, index }]))};
+    writePendingOperation(owner.projectId,id); setPendingOperation(id);
+    commitLock.current=true; setCommitting(true); setError(undefined); setCreatedCount(undefined);
+    setProgress("正在一次提交 "+requestRows.length+" 个分镜…");
     try {
-      for (let i = 0; i < checkedRows.length; i++) {
-        const row = checkedRows[i];
-        setProgress(`正在创建并绑定第 ${i + 1} / ${checkedRows.length} 个镜头…`);
-        creatingShot = true;
-        const shot = await productClient.creation.createShot(projectId);
-        creatingShot = false;
-        // Record ownership before the next write, including a failed rename.
-        createdShotIds.push(shot.id);
-        const shotName = row.name.trim() || `镜头 ${String(i + 1).padStart(2, "0")}`;
-        if (typeof productClient.creation.updateShot === "function") {
-          await productClient.creation.updateShot(projectId, {
-            shotId: shot.id,
-            name: shotName,
-            stage: "video",
-            prompt: row.prompt.trim(),
-          });
-        } else {
-          await productClient.creation.shotsPromptAssign(projectId, [shot.id], row.prompt.trim());
-        }
-        const dur = Math.min(MAX_SHOT_DURATION_SECONDS, Math.max(1, Math.round(row.durationSeconds ?? defaultDuration)));
-        const bucket = durationGroups.get(dur) ?? [];
-        bucket.push(shot.id);
-        durationGroups.set(dur, bucket);
-
-        const inputs: VideoInputAsset[] = [];
-        if (modeKey === "image" && row.firstFrame) {
-          inputs.push({ inputKey: "first_frame", ordinal: 0, assetId: row.firstFrame.assetId });
-        } else if (modeKey === "firstLast") {
-          if (row.firstFrame) inputs.push({ inputKey: "first_frame", ordinal: 0, assetId: row.firstFrame.assetId });
-          if (row.lastFrame) inputs.push({ inputKey: "last_frame", ordinal: 0, assetId: row.lastFrame.assetId });
-        } else if (modeKey === "reference" && row.references.length > 0) {
-          row.references.forEach((img, ordinal) => inputs.push({ inputKey: "reference_images", ordinal, assetId: img.assetId }));
-        }
-        if (inputs.length > 0 && typeof productClient.creation.inputsSave === "function") {
-          await productClient.creation.inputsSave({
-            selection: { projectId, shotId: shot.id, selectionRef: selectedGenerator.selectionRef },
-            expected: null,
-            inputs,
-          });
-        }
-      }
-      if (typeof productClient.creation.shotsConfigure === "function") {
-        setProgress("正在统一写入视频生成器与参数…");
-        const preset = selectedGenerator.resolutionPresets?.find(pr => pr.id === presetId) ?? selectedGenerator.resolutionPresets?.[0];
-        const durationField = selectedGenerator.fields.find(f => f.key === "duration_seconds" && (f.type === "integer" || f.type === "number"));
-        for (const [dur, ids] of durationGroups.entries()) {
-          const baseValues = Object.fromEntries(
-            Object.entries(defaultGenerationValues({ fields: selectedGenerator.fields }))
-              .filter(([, v]) => ["integer", "number", "seed_fixed", "seed_random"].includes(v.type)),
-          ) as ShotInputValues;
-          if (durationField) {
-            baseValues.duration_seconds = { type: durationField.type === "number" ? "number" : "integer", value: dur };
-          }
-          if (preset) {
-            baseValues.width = { type: "integer", value: preset.width };
-            baseValues.height = { type: "integer", value: preset.height };
-          }
-          await productClient.creation.shotsConfigure(projectId, {
-            shotIds: ids,
-            selectionRef: selectedGenerator.selectionRef,
-            values: baseValues,
-          });
-        }
-      }
-      writesCompleted = true;
-      invalidateVideoInputs(projectId);
-      setCreatedCount(createdShotIds.length);
-      setRows([]);
-      emitToast(`已创建 ${createdShotIds.length} 个分镜并完成绑图与配参`, "success");
-      await onImported();
+      const receipt=await productClient.creation.boardCommit(request);
+      if (!await acceptBoardReceipt(receipt,owner,id) && liveProject.current===owner) throw {code:"BOARD_OPERATION_CONFLICT"};
     } catch (cause) {
-      if (writesCompleted) {
-        setError("已创建 " + createdShotIds.length + " 个镜头，但列表刷新失败；请手动刷新，不要重复导入。" + normalizeProductError(cause).message);
+      if (liveProject.current!==owner) return;
+      const problem=normalizeProductError(cause);
+      if (["BOARD_ROW_INVALID","GENERATOR_UNAVAILABLE","STALE_PREVIEW","INVALID_INPUT"].includes(problem.code)) {
+        session.pending=undefined; writePendingOperation(owner.projectId,undefined); setPendingOperation(undefined);
+        setError(problem.details.inputRow
+          ? "第 "+problem.details.inputRow+" 行："+(problem.details.inputReason ?? "输入无法确认")+"。"+problem.message
+          : problem.message);
       } else {
-        const retained: string[] = [];
-        setProgress("正在撤回本次新建的镜头…");
-        // Delete only IDs returned by this attempt; preserve existing images and shots.
-        for (const id of [...createdShotIds].reverse()) {
-          try {
-            await productClient.creation.deleteShot(projectId, id);
-          } catch {
-            retained.push(id);
-          }
-        }
-        invalidateVideoInputs(projectId);
-        if (creatingShot || retained.length > 0) {
-          setRetryBlocked(true);
-          const uncertain = creatingShot ? "一次创建请求结果无法确认。" : "";
-          const residual = retained.length > 0 ? retained.length + " 个镜头未能撤回。" : "";
-          setError("导入未完成：" + normalizeProductError(cause).message + "。" + uncertain + residual + "请返回分镜核查，暂不允许直接重试。");
-        } else {
-          setError("导入失败，已撤回本次新建的 " + createdShotIds.length + " 个镜头，可以重试。" + normalizeProductError(cause).message);
-        }
+        setRetryBlocked(true);
+        setError("提交结果暂无法确认。请先核对本次回执，不要用新编号再次创建。");
       }
     } finally {
-      commitLock.current = false;
-      setCommitting(false);
-      setProgress(undefined);
+      commitLock.current=false;
+      if (liveProject.current===owner) {setCommitting(false); setProgress(undefined);}
     }
   };
 
-  const filteredLibrary = useMemo(() => {
-    const q = libraryQuery.trim().toLowerCase();
-    return q ? libraryItems.filter(i => i.title.toLowerCase().includes(q)) : libraryItems;
-  }, [libraryItems, libraryQuery]);
+
 
   return (
     <div className="board-import" aria-label="可视化批量配对表">
@@ -544,8 +608,7 @@ export function VisualBatchBoard(props: {
             value={selectionRef}
             onChange={e => {
               const g = generators.find(x => x.selectionRef === e.target.value);
-              setSelectionRef(e.target.value);
-              setPresetId(g?.resolutionPresets?.[0]?.id ?? "");
+              changeOptions({ ...options, selectionRef: e.target.value, presetId: g?.resolutionPresets?.[0]?.id ?? "" }, true);
               if (g) {
                 const nextMode = resolveBatchModeKey(g) ?? "image";
                 setRows(prev => prev.map(r => {
@@ -577,13 +640,13 @@ export function VisualBatchBoard(props: {
             max={MAX_SHOT_DURATION_SECONDS}
             disabled={committing}
             value={defaultDuration}
-            onChange={e => setDefaultDuration(Math.min(MAX_SHOT_DURATION_SECONDS, Math.max(1, Number(e.target.value) || 5)))}
+            onChange={e => changeOptions({ ...options, defaultDuration: Math.min(MAX_SHOT_DURATION_SECONDS, Math.max(1, Number(e.target.value) || 5)) }, true)}
           />
         </label>
         {selectedGenerator?.resolutionPresets?.length ? (
           <label>
             画幅与分辨率
-            <select aria-label="配对表分辨率" disabled={committing} value={presetId} onChange={e => setPresetId(e.target.value)}>
+            <select aria-label="配对表分辨率" disabled={committing} value={presetId} onChange={e => changeOptions({ ...options, presetId: e.target.value }, true)}>
               {selectedGenerator.resolutionPresets.map(pr => (
                 <option key={pr.id} value={pr.id}>{pr.label} · {pr.width} × {pr.height}</option>
               ))}
@@ -607,15 +670,15 @@ export function VisualBatchBoard(props: {
         </div>
         <div className="board-import-toolbar-group">
           <button type="button" disabled={committing} onClick={() => setRows(prev => [...prev, { key: nextBoardKey(), checked: true, name: `镜头 ${String(prev.length + 1).padStart(2, "0")}`, prompt: "", references: [] }])}>+ 加一行</button>
-          {rows.length > 0 && <button type="button" disabled={committing} onClick={() => { setRows([]); setCreatedCount(undefined); }}>清空表格</button>}
+          {rows.length > 0 && <button type="button" disabled={committing} onClick={() => { setRows(() => []); setCreatedCount(undefined); }}>清空表格</button>}
         </div>
       </div>
 
       {pasteOpen && (
         <div className="board-import-drawer" aria-label="批量粘贴提示词区">
           <div className="board-import-drawer-head">
-            <label>默认镜名前缀<input value={pastePrefix} maxLength={40} onChange={e => setPastePrefix(e.target.value)} /></label>
-            <label><input type="checkbox" checked={pasteLineMode} onChange={e => setPasteLineMode(e.target.checked)} /> 按每行一条拆分（默认空行分段 / JSON / Markdown）</label>
+            <label>默认镜名前缀<input value={pastePrefix} maxLength={40} onChange={e => { session.pastePrefix = e.target.value; setPastePrefix(session.pastePrefix); }} /></label>
+            <label><input type="checkbox" checked={pasteLineMode} onChange={e => { session.pasteLineMode = e.target.checked; setPasteLineMode(session.pasteLineMode); }} /> 按每行一条拆分（默认空行分段 / JSON / Markdown）</label>
           </div>
           <textarea
             aria-label="粘贴批量提示词"
@@ -643,6 +706,9 @@ export function VisualBatchBoard(props: {
             <strong>{pickerTarget.kind === "bulk" ? "从素材库按点击顺序多选分镜图" : "点击一张素材图填入该槽位"}</strong>
             <div className="board-import-toolbar-group">
               <input type="search" value={libraryQuery} onChange={e => setLibraryQuery(e.target.value)} placeholder="搜索素材文件名…" />
+              <label>来源 <select aria-label="图片来源" value={librarySource} onChange={e=>setLibrarySource(e.target.value as typeof librarySource)}>
+                <option value="all">全部</option><option value="source">导入图片</option><option value="generated">生成图片</option>
+              </select></label>
               {pickerTarget.kind === "bulk" && (
                 <button type="button" className="primary" disabled={!librarySelected.length} onClick={applyLibraryBulk}>
                   填入配对表（{librarySelected.length} 张）
@@ -651,11 +717,11 @@ export function VisualBatchBoard(props: {
               <button type="button" onClick={() => setPickerTarget(null)}>关闭</button>
             </div>
           </div>
-          {libraryLoading ? <p role="status">正在读取项目素材库…</p> : filteredLibrary.length === 0 ? (
+          {libraryLoading && !libraryItems.length ? <p role="status">正在读取项目素材库…</p> : libraryItems.length === 0 ? (
             <p>素材库中暂无匹配图片，可先点「+ 导入图片文件夹」。</p>
           ) : (
             <div className="board-import-lib-grid">
-              {filteredLibrary.map(item => {
+              {libraryItems.map(item => {
                 if (item.resourceRef.kind !== "asset") return null;
                 const selIdx = librarySelected.findIndex(x => x.assetId === item.resourceRef.id);
                 return (
@@ -674,11 +740,22 @@ export function VisualBatchBoard(props: {
               })}
             </div>
           )}
+          {libraryCursor && <button type="button" disabled={libraryLoading} onClick={()=>readLibraryRef.current(true)}>加载更多图片</button>}
         </div>
       )}
 
       {(error || retryBlocked) && <p className="folder-import-error" role="alert">{error ?? "本次导入仍有镜头状态需要核查，请返回分镜核查后再导入；已停止直接重试。"}</p>}
       {progress && <p role="status">{progress}</p>}
+      {retryBlocked && pendingOperation && <div className="board-import-toolbar-group">
+        <button type="button" disabled={committing} onClick={()=>void checkBoardReceipt()}>核对本次回执</button>
+        {session.pending && <button type="button" disabled={committing} onClick={()=>void checkBoardReceipt(true)}>核对后重试同一操作</button>}
+        <button type="button" disabled={committing} onClick={()=>void closeUncommittedBoard()}>若尚未写入，关闭本次操作</button>
+      </div>}
+      <button type="button" className="quiet-button" disabled={committing} onClick={()=>void showLatestBoardReceipt()}>查看最近看板回执</button>
+      {recentReceipt && createdCount === undefined && <div className="board-import-receipt" role="status">
+        <strong>最近一次看板创建 {recentReceipt.shotIds.length} 个镜头。</strong>
+        <button type="button" onClick={()=>void onImported(recentReceipt.shotIds)}>查看这些镜头</button>
+      </div>}
       {createdCount !== undefined && (
         <div className="board-import-receipt" role="status">
           <strong>已完成：创建 {createdCount} 个分镜镜头，并绑定分镜图、视频生成器与参数（未自动启动 GPU）。</strong>
@@ -810,6 +887,7 @@ export function VisualBatchBoard(props: {
                           onChange={e => setRows(prev => prev.map(r => r.key === row.key ? { ...r, prompt: e.target.value } : r))}
                           placeholder="输入或粘贴该镜头的视频提示词…"
                         />
+                        {row.committedShotId && <p className="board-import-row-err">原镜头已创建，后续编辑未提交。再次勾选会新建镜头，不会覆盖原镜头。</p>}
                         {issue && <p className="board-import-row-err">{issue}</p>}
                       </div>
                     </td>

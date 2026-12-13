@@ -51,6 +51,16 @@ pub trait AssetRepository: Send + Sync {
         Ok(None)
     }
 
+    async fn list_external_source_hash_matches(
+        &self,
+        _project_id: &str,
+        _hashes: &[String],
+    ) -> Result<Vec<Asset>, RepositoryError> {
+        Err(RepositoryError::database(
+            "external source digest lookup is not available",
+        ))
+    }
+
     async fn find_by_id(&self, asset_id: &AssetId) -> Result<Option<Asset>, RepositoryError>;
 
     /// Batch lookup used by project-local asset memberships. SQLite provides
@@ -194,6 +204,31 @@ pub trait AssetRepository: Send + Sync {
             out.extend(self.list_output_mappings(id).await?);
         }
         Ok(out)
+    }
+
+    /// Targeted membership for one result. Older records without an output
+    /// mapping still use their owning source task.
+    async fn run_owns_output(
+        &self,
+        project_id: &str,
+        task_ids: &[TaskId],
+        asset_id: &AssetId,
+    ) -> Result<bool, RepositoryError> {
+        let Some(asset) = self.find_by_id(asset_id).await? else {
+            return Ok(false);
+        };
+        if asset.project_id != project_id {
+            return Ok(false);
+        }
+        for id in task_ids {
+            let mapped = self.list_mapped_assets(id).await?;
+            if mapped.iter().any(|(_, asset)| &asset.id == asset_id)
+                || (mapped.is_empty() && asset.source_task_id.as_ref() == Some(id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn list_mapped_assets(

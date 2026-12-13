@@ -339,7 +339,7 @@ pub async fn production_queue_start(
     state
         .production
         .admission
-        .start(&project_id, &batch_id)
+        .request_start(&project_id, &batch_id)
         .await
         .map_err(map_start_admission_error)?;
     production_queue_get(state, project_id, batch_id).await
@@ -776,6 +776,7 @@ pub(crate) fn map_queue_error(error: ProductionQueueError) -> AppError {
                 "activeTaskId": admission.active_task_id,
             }),
         ),
+        ProductionQueueError::DeleteConflict => AppError::invalid_input(error.to_string()),
         ProductionQueueError::NotFound(message) => AppError::invalid_input(message),
         ProductionQueueError::Repository(error) => super::map_repository_error(&error),
     }

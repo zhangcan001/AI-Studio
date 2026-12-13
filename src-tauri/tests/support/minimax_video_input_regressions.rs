@@ -55,8 +55,11 @@ async fn queue_startup_recovery_returns_to_both_callers_with_no_deferred_starts(
     })
     .await
     .expect("startup and Sync must return while the deferred worker waits for work");
-    startup.unwrap();
-    sync.unwrap();
+    assert_eq!(startup.unwrap(), sync.unwrap());
+    assert!(matches!(
+        queue.startup_task_report(),
+        ai_studio_lib::application::production_queue_service::StartupTaskRecovery::Complete { .. }
+    ));
     assert_eq!(count(&f.pool, "tasks").await, 0);
 }
 
@@ -379,7 +382,7 @@ async fn formal_preparation(
         comfy.clone(),
         lifecycle.clone(),
         f.services.queue.clone(),
-        f._owned.path().join("logs"),
+        Arc::new(Vec::new),
         LoggingStatus {
             available: false,
             retention_days: 7,

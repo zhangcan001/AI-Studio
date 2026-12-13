@@ -40,3 +40,10 @@ src-tauri/tests/fixtures/workflow_recognition_v3/** -text
 src-tauri/tests/fixtures/workflow_recognition_v3/real/*/provenance.json -diff
 src-tauri/tests/fixtures/workflow_recognition_v3/real/manifest.json -diff
 src-tauri/tests/fixtures/workflow_recognition_v3/synthetic_registry.json -diff
+
+# SQLx checksums these locally issued migrations byte for byte.
+# Retain the original line endings so existing databases remain compatible.
+/src-tauri/migrations/053_production_batch_history_visibility.sql -text !eol whitespace=cr-at-eol
+/src-tauri/migrations/054_release_finished_folder_import_ownership.sql -text !eol whitespace=cr-at-eol
+/src-tauri/migrations/055_import_operation_source.sql -text !eol whitespace=cr-at-eol
+/src-tauri/migrations/056_project_scoped_associations.sql -text !eol whitespace=cr-at-eol

@@ -4,7 +4,12 @@ use crate::application::ports::{
 };
 use crate::compiler::RecipeParser;
 use crate::domain::{Asset, Task, TaskId};
-use std::{error::Error, fmt, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    error::Error,
+    fmt,
+    sync::Arc,
+};
 
 pub struct TaskQueryService {
     task_repository: Arc<dyn TaskRepository>,
@@ -23,6 +28,42 @@ impl TaskQueryService {
             asset_repository,
             definition_repository,
         }
+    }
+
+    pub(crate) async fn task_exists(
+        &self,
+        project_id: &str,
+        raw: &str,
+    ) -> Result<bool, TaskQueryError> {
+        validate_project_id(project_id)?;
+        let id =
+            TaskId::parse(raw).map_err(|error| TaskQueryError::InvalidTaskId(error.to_string()))?;
+        Ok(self
+            .task_repository
+            .find_by_id(&id)
+            .await?
+            .is_some_and(|task| task.project_id == project_id))
+    }
+
+    pub(crate) async fn run_owns_output(
+        &self,
+        project_id: &str,
+        raw_ids: Vec<String>,
+        asset_id: &str,
+    ) -> Result<bool, TaskQueryError> {
+        let Ok(asset_id) = crate::domain::AssetId::parse(asset_id) else {
+            return Ok(false);
+        };
+        let ids = raw_ids
+            .into_iter()
+            .map(|id| {
+                TaskId::parse(id).map_err(|error| TaskQueryError::InvalidTaskId(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self
+            .asset_repository
+            .run_owns_output(project_id, &ids, &asset_id)
+            .await?)
     }
 
     pub async fn get(
@@ -57,6 +98,126 @@ impl TaskQueryService {
             views.push(self.view(task).await?);
         }
         Ok(views)
+    }
+
+    pub async fn list_recent_with_active(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<TaskView>, TaskQueryError> {
+        validate_project_id(project_id)?;
+        let tasks = self
+            .task_repository
+            .list_recent_with_active(project_id, limit.min(50))
+            .await?;
+        let mut views = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            views.push(self.view(task).await?);
+        }
+        Ok(views)
+    }
+
+    /// Only result IDs are needed by Run summaries. Preserve the precedence of
+    /// valid mapped outputs over legacy source-task assets without projecting
+    /// each TaskView or parsing its Recipe to sort an unordered set.
+    pub(crate) async fn run_output_ids<'a>(
+        &self,
+        project_id: &str,
+        raw_ids: impl Iterator<Item = &'a String>,
+    ) -> Result<Vec<String>, TaskQueryError> {
+        Ok(self
+            .run_outputs_by_task(project_id, raw_ids)
+            .await?
+            .into_values()
+            .flatten()
+            .collect())
+    }
+
+    pub(crate) async fn run_outputs_by_task<'a>(
+        &self,
+        project_id: &str,
+        raw_ids: impl Iterator<Item = &'a String>,
+    ) -> Result<HashMap<String, Vec<String>>, TaskQueryError> {
+        let ids = raw_ids
+            .map(|id| {
+                TaskId::parse(id.clone()).map_err(|e| TaskQueryError::InvalidTaskId(e.to_string()))
+            })
+            .collect::<Result<HashSet<_>, _>>()?
+            .into_iter()
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let owned = self
+            .task_repository
+            .find_many_by_ids(&ids)
+            .await?
+            .into_iter()
+            .filter(|t| t.project_id == project_id)
+            .map(|t| t.id)
+            .collect::<Vec<_>>();
+        if owned.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mappings = self
+            .asset_repository
+            .list_output_mappings_for_tasks(&owned)
+            .await?;
+        let asset_ids = mappings
+            .iter()
+            .map(|m| m.asset_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mapped_assets = if asset_ids.is_empty() {
+            Vec::new()
+        } else {
+            self.asset_repository.find_many_by_ids(&asset_ids).await?
+        };
+        let existing = mapped_assets.iter().map(|a| &a.id).collect::<HashSet<_>>();
+        let with_mappings = mappings
+            .iter()
+            .filter(|m| existing.contains(&m.asset_id))
+            .map(|m| &m.task_id)
+            .collect::<HashSet<_>>();
+        let unmapped = owned
+            .into_iter()
+            .filter(|id| !with_mappings.contains(id))
+            .collect::<Vec<_>>();
+        let legacy = if unmapped.is_empty() {
+            Vec::new()
+        } else {
+            self.asset_repository
+                .list_by_source_tasks(&unmapped)
+                .await?
+        };
+        let project_assets: HashSet<_> = mapped_assets
+            .iter()
+            .filter(|asset| asset.project_id == project_id)
+            .map(|asset| &asset.id)
+            .collect();
+        let mut result: HashMap<String, Vec<String>> = HashMap::new();
+        for mapping in mappings
+            .into_iter()
+            .filter(|m| project_assets.contains(&m.asset_id))
+        {
+            result
+                .entry(mapping.task_id.to_string())
+                .or_default()
+                .push(mapping.asset_id.to_string());
+        }
+        for asset in legacy
+            .into_iter()
+            .filter(|asset| asset.project_id == project_id)
+        {
+            if let Some(task) = &asset.source_task_id {
+                result
+                    .entry(task.to_string())
+                    .or_default()
+                    .push(asset.id.to_string());
+            }
+        }
+        Ok(result)
     }
 
     pub async fn view(&self, task: Task) -> Result<TaskView, TaskQueryError> {

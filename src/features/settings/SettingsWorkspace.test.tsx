@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import type { ComfyPreflightReport } from "../../types/settings";
-const api = vi.hoisted(() => ({ getComfySettings: vi.fn(), getStorageSummary: vi.fn(), cancelPendingDataRootMigration: vi.fn(), listComfyEnvironmentProfiles: vi.fn(), testComfyConnection: vi.fn(), testComfyEnvironmentProfile: vi.fn(), saveComfyEndpoint: vi.fn(), applyComfyEnvironmentProfile: vi.fn(), getComfyPreflight: vi.fn(), summary: vi.fn() }));
+const api = vi.hoisted(() => ({ getComfySettings: vi.fn(), getStorageSummary: vi.fn(), cancelPendingDataRootMigration: vi.fn(), resetDataRoot: vi.fn(), cleanupRejectedVideos: vi.fn(), listComfyEnvironmentProfiles: vi.fn(), testComfyConnection: vi.fn(), testComfyEnvironmentProfile: vi.fn(), saveComfyEndpoint: vi.fn(), applyComfyEnvironmentProfile: vi.fn(), getComfyPreflight: vi.fn(), summary: vi.fn() }));
 vi.mock("../../services/tauriClient", async () => ({ ...await vi.importActual<typeof import("../../services/tauriClient")>("../../services/tauriClient"), ...api }));
 vi.mock("../../services/diagnosticsClient", () => ({ diagnosticsClient: { summary: api.summary } }));
 vi.mock("./DiagnosticsExecutionPanel", () => ({ DiagnosticsExecutionPanel: () => <section aria-label="执行诊断">任务诊断与执行遥测</section> }));
@@ -147,4 +147,31 @@ it("tests a token-free profile by id even when the active endpoint has credentia
   expect(api.testComfyConnection).not.toHaveBeenCalled();
   expect((await card.findByRole("alert")).textContent).toBe("操作失败，请查看技术详情。");
   expect(card.queryByText(/已连接/)).toBeNull();
+});
+
+it("shows both roots and requires confirmation before switching to the existing default database", async () => {
+  api.getStorageSummary.mockResolvedValue({
+    currentDataRoot: "D:/current", defaultDataRoot: "C:/original", defaultDatabaseProjectCount: 2,
+    persistedCustomRoot: "D:/current", envOverrideActive: false, projects: [],
+    databaseBytes: 0, logsBytes: 0, projectsTotalBytes: 0,
+  });
+  api.resetDataRoot.mockResolvedValue(undefined);
+  await page();
+  fireEvent.click(await screen.findByRole("button", { name: "切回默认数据库" }));
+  expect(screen.getByText(/当前：D:\/current.*C:\/original.*2 个已有项目.*不是迁移/)).toBeTruthy();
+  expect(api.resetDataRoot).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "确认切回旧库" }));
+  await waitFor(() => expect(api.resetDataRoot).toHaveBeenCalledOnce());
+});
+
+it("explains why rejected media is kept without claiming it is used by a shot", async () => {
+  api.cleanupRejectedVideos.mockResolvedValue({
+    inspected: 1, deletedCount: 0, skippedInUse: 1, freedBytes: 0,
+    blockedReasons: ["该素材已经形成审核记录。"],
+  });
+  await page({ projectId: "fixture" });
+  fireEvent.click(screen.getByRole("button", { name: "检查已退回视频" }));
+  await screen.findByText(/未删除文件或审核历史。该素材已经形成审核记录/);
+  expect(api.cleanupRejectedVideos).toHaveBeenCalledWith("fixture");
+  expect(screen.queryByText(/仍在镜头引用中/)).toBeNull();
 });

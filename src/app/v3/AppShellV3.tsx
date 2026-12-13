@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { routeProjectId, type AppRoute } from "../routes/types";
 import type { ComfyStatus } from "../../types/comfy";
 import { productClient } from "../../product/client";
-import { subscribeRunInvalidation } from "../../product/runInvalidation";
-import type { CreationShotSummary, ProductRun } from "../../product/types";
+import { useRunActivity } from "../../features/runs/useRunActivity";
+import type { CreationShotSummary } from "../../product/types";
 import { useTaskStore } from "../../stores/taskStore";
 import { onAppEvent } from "../../services/appEvents";
 import { ShellIcon, ShellNavigation, ShellTopbar, type TopbarQueueSummary } from "./ShellChrome";
@@ -60,7 +60,7 @@ export interface AppShellV3Props {
 export function AppShellV3({ route, projectName, projectSelector, runtime, navigate, back, children }: AppShellV3Props) {
   const projectId = routeProjectId(route);
   const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && (window.matchMedia?.("(max-width: 960px)").matches ?? false));
-  const [activeRuns, setActiveRuns] = useState<{ projectId: string; items: ProductRun[] }>();
+  const activity = useRunActivity(projectId);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
@@ -74,10 +74,11 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
   const shortcutsDialog = useRef<HTMLDialogElement>(null);
   const settingsMoreRef = useRef<HTMLDetailsElement>(null);
   const recentTasks = useTaskStore(state => state.recentTasks);
-  const liveTask = useMemo(
-    () => (projectId ? recentTasks.find(t => t.projectId === projectId && ["RUNNING", "COLLECTING", "PREPARING"].includes(t.status)) : undefined),
-    [projectId, recentTasks],
-  );
+  const primaryTaskId = activity?.summary?.primaryTaskId;
+  const liveTask = primaryTaskId
+    ? recentTasks.find(t => t.projectId === projectId && t.id === primaryTaskId
+      && ["RUNNING", "COLLECTING", "PREPARING", "CANCEL_REQUESTED"].includes(t.status))
+    : undefined;
   useEffect(() => {
     if (!liveTask) return;
     setNowTick(Date.now());
@@ -131,45 +132,6 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
     media?.addEventListener("change", resize);
     return () => media?.removeEventListener("change", resize);
   }, []);
-
-  // Read-only active queue/run status projection for global topbar visibility across Library/Overview/Settings.
-  useEffect(() => {
-    setActiveRuns(undefined);
-    const listRuns = productClient.run?.list;
-    if (!projectId || typeof listRuns !== "function") return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const loadActive = () => {
-      void Promise.resolve().then(() => listRuns(projectId, "active", null)).then(page => {
-        if (!alive || !page?.items) return;
-        const owned = page.items.filter(item => item.projectId === projectId && ["QUEUED", "RUNNING", "PAUSED"].includes(item.status));
-        setActiveRuns({ projectId, items: owned });
-      }).catch(() => { /* Topbar pill is strictly opportunistic and never blocks workspace rendering */ });
-    };
-    loadActive();
-    const unsubscribe = subscribeRunInvalidation(changedProject => {
-      if (changedProject !== projectId) return;
-      clearTimeout(timer);
-      timer = setTimeout(loadActive, 250);
-    });
-    return () => { alive = false; clearTimeout(timer); unsubscribe(); };
-  }, [projectId]);
-
-  const hasActiveRuns = Boolean(projectId && activeRuns?.projectId === projectId && activeRuns.items.length > 0);
-  useEffect(() => {
-    const listRuns = productClient.run?.list;
-    if (!projectId || !hasActiveRuns || typeof listRuns !== "function") return;
-    let alive = true;
-    const poll = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
-      void Promise.resolve().then(() => listRuns(projectId, "active", null)).then(page => {
-        if (!alive || !page?.items) return;
-        const owned = page.items.filter(item => item.projectId === projectId && ["QUEUED", "RUNNING", "PAUSED"].includes(item.status));
-        setActiveRuns({ projectId, items: owned });
-      }).catch(() => { /* Topbar pill is strictly opportunistic and never blocks workspace rendering */ });
-    }, 8000);
-    return () => { alive = false; window.clearInterval(poll); };
-  }, [projectId, hasActiveRuns]);
 
   useEffect(() => {
     if (!paletteOpen) return;
@@ -228,27 +190,33 @@ export function AppShellV3({ route, projectName, projectSelector, runtime, navig
   useEffect(() => { document.getElementById("v3-main")?.focus({ preventScroll: true }); }, [route]);
   const settingsReturn = route.kind === "system-settings" ? route.returnTo : route;
 
-  const ownedRuns = projectId && activeRuns?.projectId === projectId ? activeRuns.items : [];
   const queueSummary: TopbarQueueSummary | undefined = useMemo(() => {
-    if (!projectId || (!ownedRuns.length && !liveTask)) return undefined;
-    const running = ownedRuns.filter(r => r.status === "RUNNING");
-    const paused = ownedRuns.filter(r => r.status === "PAUSED");
-    const primary = running[0] ?? paused[0] ?? ownedRuns[0];
-    const done = primary ? primary.progress.succeeded + primary.progress.failed + primary.progress.cancelled : 0;
-    const progressPart = primary && primary.progress.total > 1 ? ` ${done}/${primary.progress.total}` : "";
+    if (!projectId) return undefined;
+    if (activity?.unavailable) return {
+      label: "运行状态待确认",
+      detail: "暂时无法读取运行状态，点击查看运行页。",
+      onOpen: () => navigate({ kind: "runs", projectId, filter: "active" }),
+    };
+    const primary = activity?.summary?.items[0];
+    if (!primary) return undefined;
+    const total = activity?.summary?.total ?? 0;
+    const done = primary.progress.succeeded + primary.progress.failed + primary.progress.cancelled;
+    const progressPart = primary.progress.total > 1 ? ` ${done}/${primary.progress.total}` : "";
     const stepPart = liveTask?.progress.mode === "step" && liveTask.progress.total && liveTask.progress.total > 0
       ? ` · ${liveTask.progress.current ?? 0}/${liveTask.progress.total}步 (${Math.min(100, Math.round(((liveTask.progress.current ?? 0) / liveTask.progress.total) * 100))}%)`
       : "";
     const elapsed = liveTask ? formatElapsedMmSs(liveTask.startedAt ?? liveTask.createdAt, nowTick) : undefined;
     const elapsedPart = elapsed ? ` · ${elapsed}` : "";
-    const statusWord = (running.length || liveTask) ? "生成中" : paused.length ? "队列已暂停" : "队列排队中";
-    const targetRef = primary?.ref ?? (liveTask ? { source: "task" as const, id: liveTask.id } : undefined);
+    const state = primary.integrity === "review" ? "运行状态待核查"
+      : primary.status === "RUNNING" ? "生成中"
+      : primary.status === "PAUSED" ? "队列已暂停"
+      : primary.startDisposition === "ready" ? "待启动" : "队列排队中";
     return {
-      label: `${statusWord}${progressPart}${stepPart}${elapsedPart}${ownedRuns.length > 1 ? ` · ${ownedRuns.length}批` : ""}`,
-      detail: `${primary?.title ?? "当前视频任务"} · 点击查看实时运行进度`,
-      onOpen: () => navigate({ kind: "runs", projectId, filter: "active", run: targetRef }),
+      label: `${state}${progressPart}${stepPart}${elapsedPart}${total > 1 ? ` · ${total}项` : ""}`,
+      detail: `${primary.title} · 点击查看运行详情`,
+      onOpen: () => navigate({ kind: "runs", projectId, filter: "active", run: primary.ref }),
     };
-  }, [projectId, ownedRuns, liveTask, nowTick, navigate]);
+  }, [projectId, activity, liveTask, nowTick, navigate]);
 
   const paletteItems = useMemo(() => {
     const items: { id: string; label: string; group: string; target: AppRoute }[] = [];

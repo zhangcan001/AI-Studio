@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
-    "test:architecture": "node scripts/dev088-architecture-guard.mjs",
+    "test:architecture": "node --test scripts/ipc-parity-guard.check.mjs && node scripts/dev088-architecture-guard.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

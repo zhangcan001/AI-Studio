@@ -1066,7 +1066,7 @@ it('CONTROL unchanged saved row reuses its key after a lost ACK',async()=>{
 it("previews candidates without selecting and exposes per-Shot review separately", async () => {
   const item=shot("review-shot",0);item.status="REVIEW";
   item.candidates=[{id:"candidate-a",name:"A",mediaKind:"video",selected:false},{id:"candidate-b",name:"B",mediaKind:"video",selected:false}];
-  item.run={ref:{source:"task",id:"task-owned"},projectId:"p",title:"Owned",status:"SUCCEEDED",phase:"DONE",createdAt:"",updatedAt:"",progress:{total:1,succeeded:1,failed:0,cancelled:0},recoverability:{retryItemIds:[],reviewRequired:0},resultsSummary:["candidate-a","candidate-b"],errorSummary:null,preferredParent:null,availableActions:[]};
+  item.run={ref:{source:"task",id:"task-owned"},title:"Owned",status:"SUCCEEDED",progress:{total:1,succeeded:1,failed:0,cancelled:0}};
   const review=vi.fn();render(<MediaLightboxScope><StoryboardShotRows {...props()} items={[item]} onReview={review}/></MediaLightboxScope>);
   const control=await screen.findByRole("button",{name:"审核与选用"});await waitFor(()=>expect(control).toHaveProperty("disabled",false));
   fireEvent.click(screen.getByRole("button",{name:"预览候选 A"}));await screen.findByRole("dialog");expect(api.selectResult).not.toHaveBeenCalled();expect(api.generate).not.toHaveBeenCalled();

@@ -658,7 +658,15 @@ impl ShotRepository for SqliteShotRepository {
         shot_id: &str,
         asset_id: &str,
     ) -> Result<(), RepositoryError> {
-        select_asset(&self.pool, project_id, shot_id, asset_id, "image", true).await
+        select_asset(
+            &self.pool,
+            project_id,
+            shot_id,
+            asset_id,
+            ShotStage::Image,
+            false,
+        )
+        .await
     }
 
     async fn select_video(
@@ -667,7 +675,34 @@ impl ShotRepository for SqliteShotRepository {
         shot_id: &str,
         asset_id: &str,
     ) -> Result<(), RepositoryError> {
-        select_asset(&self.pool, project_id, shot_id, asset_id, "video", false).await
+        select_asset(
+            &self.pool,
+            project_id,
+            shot_id,
+            asset_id,
+            ShotStage::Video,
+            false,
+        )
+        .await
+    }
+
+    async fn select_result_checked(
+        &self,
+        project_id: &str,
+        shot_id: &str,
+        stage: ShotStage,
+        asset_id: &str,
+        require_source: bool,
+    ) -> Result<(), RepositoryError> {
+        select_asset(
+            &self.pool,
+            project_id,
+            shot_id,
+            asset_id,
+            stage,
+            require_source,
+        )
+        .await
     }
 
     async fn link_generation(
@@ -815,6 +850,7 @@ impl ShotBulkRepository for SqliteShotRepository {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
+        let entered = super::folder_import_journal::enter_author(&mut transaction).await?;
         let mut shot_ids = HashSet::new();
         let existing_names =
             sqlx::query_scalar::<_, String>("SELECT name FROM shots WHERE project_id = ?")
@@ -859,6 +895,7 @@ impl ShotBulkRepository for SqliteShotRepository {
             .map_err(map_sqlx_error)?;
         }
         insert_stage_prompts(&mut transaction, project_id, stage_prompts).await?;
+        super::folder_import_journal::leave_author(&mut transaction, entered).await?;
         transaction.commit().await.map_err(map_sqlx_error)
     }
 
@@ -872,7 +909,9 @@ impl ShotBulkRepository for SqliteShotRepository {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
+        let entered = super::folder_import_journal::enter_author(&mut transaction).await?;
         insert_stage_prompts(&mut transaction, project_id, updates).await?;
+        super::folder_import_journal::leave_author(&mut transaction, entered).await?;
         transaction.commit().await.map_err(map_sqlx_error)
     }
 
@@ -922,6 +961,7 @@ impl ShotBulkRepository for SqliteShotRepository {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
+        let entered = super::folder_import_journal::enter_author(&mut transaction).await?;
         for config in configs {
             let exists = sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM shots WHERE id = ? AND project_id = ?",
@@ -957,11 +997,12 @@ impl ShotBulkRepository for SqliteShotRepository {
             .map_err(map_sqlx_error)?;
         }
         insert_stage_prompts(&mut transaction, project_id, prompt_updates).await?;
+        super::folder_import_journal::leave_author(&mut transaction, entered).await?;
         transaction.commit().await.map_err(map_sqlx_error)
     }
 }
 
-async fn insert_stage_prompts(
+pub(super) async fn insert_stage_prompts(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     project_id: &str,
     prompts: &[ShotStagePromptRecord],
@@ -1012,13 +1053,18 @@ async fn select_asset(
     project_id: &str,
     shot_id: &str,
     asset_id: &str,
-    asset_type: &str,
-    clear_video: bool,
+    stage: ShotStage,
+    require_source: bool,
 ) -> Result<(), RepositoryError> {
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(map_sqlx_error)?;
+    let asset_type = if stage == ShotStage::Image {
+        "image"
+    } else {
+        "video"
+    };
     let shot_exists =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM shots WHERE id = ? AND project_id = ?")
             .bind(shot_id)
@@ -1043,7 +1089,36 @@ async fn select_asset(
             "selected {asset_type} asset is missing or belongs to another project"
         )));
     }
-    if clear_video {
+    let rejected: i64 = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM artifact_reviews
+          WHERE project_id = ? AND artifact_id = ? AND decision = 'REJECTED')",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(map_sqlx_error)?;
+    if rejected != 0 {
+        return Err(RepositoryError::integrity("RESULT_REJECTED"));
+    }
+    if require_source {
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM assets a
+              JOIN shot_generation_links g ON g.task_id = a.source_task_id
+              WHERE a.id = ? AND a.project_id = ? AND g.shot_id = ? AND g.stage = ?)",
+        )
+        .bind(asset_id)
+        .bind(project_id)
+        .bind(shot_id)
+        .bind(stage.as_str())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(map_sqlx_error)?;
+        if linked == 0 {
+            return Err(RepositoryError::integrity("RESULT_SOURCE_CHANGED"));
+        }
+    }
+    if stage == ShotStage::Image {
         sqlx::query(
             "UPDATE shots SET selected_image_asset_id = ?, selected_video_asset_id = NULL
              WHERE id = ? AND project_id = ?",
@@ -1623,6 +1698,71 @@ mod tests {
             )
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn selection_rechecks_current_review_and_exact_source() {
+        let directory = tempdir().unwrap();
+        let pool = initialize(&directory.path().join("app.db")).await.unwrap();
+        test_support::seed_task_dependencies(&pool).await;
+        let repo = SqliteShotRepository::new(pool.clone());
+        repo.insert(&shot("sht-1", "project-1", 0)).await.unwrap();
+        repo.insert(&shot("sht-2", "project-1", 1)).await.unwrap();
+        insert_asset(&pool, "ast-video", "project-1", "video").await;
+        sqlx::query("INSERT INTO tasks (id, project_id, workflow_id, workflow_version_id, recipe_id, status, created_at)
+                     VALUES ('tsk-1', 'project-1', 'workflow-1', 'workflow-version-1', 'recipe-1', 'SUCCEEDED', '2026-01-01T00:00:00Z')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE assets SET source_task_id='tsk-1' WHERE id='ast-video'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        repo.link_generation(
+            "project-1",
+            "sht-1",
+            ShotStage::Video,
+            "tsk-1",
+            None,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO artifact_reviews (id, project_id, artifact_id, decision, created_at, updated_at)
+                     VALUES ('review-1', 'project-1', 'ast-video', 'PENDING', 't0', 't0')")
+            .execute(&pool).await.unwrap();
+        assert!(repo
+            .select_result_checked("project-1", "sht-2", ShotStage::Video, "ast-video", true)
+            .await
+            .is_err());
+        assert!(repo
+            .select_result_checked("project-1", "sht-1", ShotStage::Video, "ast-video", true)
+            .await
+            .is_ok());
+        sqlx::query("UPDATE shots SET selected_video_asset_id=NULL WHERE id='sht-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE artifact_reviews SET decision='REJECTED', revision=1 WHERE id='review-1'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(repo
+            .select_result_checked("project-1", "sht-1", ShotStage::Video, "ast-video", true)
+            .await
+            .is_err());
+        assert!(repo
+            .select_video("project-1", "sht-1", "ast-video")
+            .await
+            .is_err());
+        assert!(repo
+            .find("project-1", "sht-1")
+            .await
+            .unwrap()
+            .unwrap()
+            .shot
+            .selected_video_asset_id
+            .is_none());
     }
 
     #[tokio::test]

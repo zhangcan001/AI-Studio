@@ -137,7 +137,7 @@ pub(super) async fn restore(
     doc: &BackupDocument,
     shot_ids: &HashMap<String, String>,
     asset_ids: &HashMap<String, String>,
-    runtime_ids: &HashMap<String, String>,
+    runtime_ids: &RestoredWorkflowIds,
 ) -> Result<(), RepositoryError> {
     let missing = || RepositoryError::integrity("video input backup identity mapping missing");
     for receipt in &doc.external_asset_imports {
@@ -150,8 +150,9 @@ pub(super) async fn restore(
     }
     for set in &doc.shot_video_input_sets {
         let shot_id = shot_ids.get(&set.scope.shot_id).ok_or_else(missing)?;
-        let wv = resolve_mapped_id(runtime_ids, &set.scope.workflow_version_id);
-        let recipe = resolve_mapped_id(runtime_ids, &set.scope.recipe_id);
+        let wv = runtime_ids.version(&set.scope.workflow_version_id);
+        let recipe = runtime_ids.recipe(&set.scope.workflow_version_id, &set.scope.recipe_id);
+        check_restored_recipe_owner(tx, &wv, &recipe).await?;
         sqlx::query("INSERT INTO shot_video_input_sets (project_id, shot_id, workflow_version_id, recipe_id, instance_id, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(&project.id).bind(shot_id).bind(&wv).bind(&recipe).bind(format!("vin_{}", Uuid::new_v4()))
             .bind(set.token.revision).bind(set.updated_at.to_rfc3339()).execute(&mut **tx).await.map_err(map_sqlx_error)?;

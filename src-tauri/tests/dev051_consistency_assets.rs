@@ -651,7 +651,31 @@ async fn usage_and_deletion_blocker_fixtures_are_project_scoped() {
 
 #[tokio::test]
 async fn asset_usage_does_not_leak_a_shot_from_another_project() {
-    let (_directory, pool) = database().await;
+    let directory = tempdir().expect("temporary legacy fixture");
+    let path = directory.path().join("legacy-dev051.db");
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    let migrations: Vec<_> = sqlx::migrate!()
+        .iter()
+        .take_while(|step| step.version <= 55)
+        .cloned()
+        .collect();
+    sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(migrations),
+        ..sqlx::migrate::Migrator::DEFAULT
+    }
+    .run(&pool)
+    .await
+    .unwrap();
+    insert_project(&pool, PROJECT_ID).await;
     let other_project = "project-dev051-other";
     insert_project(&pool, other_project).await;
     insert_asset(
@@ -675,7 +699,9 @@ async fn asset_usage_does_not_leak_a_shot_from_another_project() {
     .bind(CREATED_AT)
     .execute(&pool)
     .await
-    .expect("cross-project shot fixture should insert");
+    .expect("old schema permits cross-project fixture");
+    pool.close().await;
+    let pool = infrastructure::database::initialize(&path).await.unwrap();
 
     let usage = SqliteAssetUsageRepository::new(pool)
         .asset_usage(

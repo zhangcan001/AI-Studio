@@ -311,6 +311,36 @@ impl ShotVideoInputService {
         Ok(eligible)
     }
 
+    pub(crate) async fn exact_asset_facts(
+        &self,
+        project_id: &str,
+        input_ids: Vec<String>,
+    ) -> Result<BTreeMap<String, (String, String)>, ShotVideoInputError> {
+        let ids = input_ids
+            .into_iter()
+            .map(AssetId::parse)
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(invalid)?;
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let records = self
+            .assets
+            .find_many_by_ids(&ids.into_iter().collect::<Vec<_>>())
+            .await
+            .map_err(invalid)?;
+        Ok(records
+            .into_iter()
+            .filter(|asset| asset.project_id == project_id)
+            .map(|asset| {
+                (
+                    asset.id.to_string(),
+                    (asset.sha256, asset.asset_type.as_str().to_owned()),
+                )
+            })
+            .collect())
+    }
+
     pub async fn save(
         &self,
         scope: &ShotVideoInputScope,
@@ -318,6 +348,22 @@ impl ShotVideoInputService {
         inputs: &[ShotVideoInputAsset],
     ) -> Result<ShotVideoInputSet, ShotVideoInputError> {
         self.ensure_shot(scope).await?;
+        let definition = self.active_video_definition(scope).await?;
+        self.validate_media_for_definition(scope, &definition, inputs)
+            .await?;
+        // Save may be incomplete (e.g. first frame before last). Readiness/compile
+        // owns required slots, overall reference count and audio-only denial.
+        self.repository
+            .replace(scope, expected, inputs, self.clock.now())
+            .await
+            .map_err(invalid)?
+            .ok_or(ShotVideoInputError::Conflict)
+    }
+
+    pub(crate) async fn active_video_definition(
+        &self,
+        scope: &ShotVideoInputScope,
+    ) -> Result<crate::application::ports::GenerationDefinition, ShotVideoInputError> {
         if !self
             .admission
             .is_available_for_new_generation(&scope.workflow_version_id, &scope.recipe_id)
@@ -328,12 +374,19 @@ impl ShotVideoInputService {
                 crate::application::minimax_video_product_policy::REQUIRED,
             ));
         }
-        let definition = self
-            .definitions
+        self.definitions
             .find(&scope.workflow_version_id, &scope.recipe_id)
             .await
             .map_err(invalid)?
-            .ok_or_else(|| invalid("生成器不可用"))?;
+            .ok_or_else(|| invalid("生成器不可用"))
+    }
+
+    pub(crate) async fn validate_media_for_definition(
+        &self,
+        scope: &ShotVideoInputScope,
+        definition: &crate::application::ports::GenerationDefinition,
+        inputs: &[ShotVideoInputAsset],
+    ) -> Result<(), ShotVideoInputError> {
         let recipe = RecipeParser::parse(&definition.recipe_yaml).map_err(invalid)?;
         if !recipe
             .outputs
@@ -355,13 +408,7 @@ impl ShotVideoInputService {
             )
             .await
             .map_err(invalid)?;
-        // Save may be incomplete (e.g. first frame before last). Readiness/compile
-        // owns required slots, overall reference count and audio-only denial.
-        self.repository
-            .replace(scope, expected, inputs, self.clock.now())
-            .await
-            .map_err(invalid)?
-            .ok_or(ShotVideoInputError::Conflict)
+        Ok(())
     }
 
     pub async fn values(

@@ -134,6 +134,24 @@ pub trait ProductionOrchestratorRepository: Send + Sync {
         limit: i64,
     ) -> Result<Vec<ProductionRunRecord>, RepositoryError>;
 
+    /// Read only the persisted links, newest parent first, including parents outside the UI limit.
+    async fn list_batch_parents(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, RepositoryError> {
+        let mut parents = Vec::new();
+        for run in self.list_runs(project_id, i64::MAX).await? {
+            if let Some(snapshot) = self.load_run_snapshot(project_id, &run.id).await? {
+                parents.extend(snapshot.stages.into_iter().filter_map(|stage| {
+                    stage
+                        .production_batch_id
+                        .map(|batch| (batch, run.id.clone()))
+                }));
+            }
+        }
+        Ok(parents)
+    }
+
     async fn load_run(
         &self,
         project_id: &str,

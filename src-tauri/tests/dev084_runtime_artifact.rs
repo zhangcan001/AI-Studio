@@ -2585,12 +2585,19 @@ async fn w20_delete_non_current_version_keeps_workflow() {
 async fn w20_delete_version_referenced_by_batch_is_rejected() {
     let (harness, _, older_version_id) = w03_harness_with_older_version("w20_delete_in_use").await;
     let now = "2026-01-01T00:00:00Z";
-    // Recipe rows are irrelevant for the in-use check; bypass FKs on one connection.
     let mut conn = harness.pool.acquire().await.unwrap();
-    sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO projects (id,name,root_path,created_at,updated_at)
+                VALUES ('prj_default','Test project','owned-fixture-only',?,?)",
+    )
+    .bind(now)
+    .bind(now)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO recipes (id,workflow_version_id,version,schema_version,recipe_yaml,recipe_sha256,created_at)
+                VALUES ('w20-recipe',?,'1',1,'','fixture',?)")
+        .bind(&older_version_id).bind(now).execute(&mut *conn).await.unwrap();
     sqlx::query(
         "INSERT INTO production_batches (id, project_id, name, status, created_at, updated_at)
          VALUES ('w20-batch', 'prj_default', 'W20', 'COMPLETED', ?, ?)",
@@ -2612,10 +2619,6 @@ async fn w20_delete_version_referenced_by_batch_is_rejected() {
     .execute(&mut *conn)
     .await
     .unwrap();
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
     drop(conn);
     let error = lifecycle_coordinator_for(&harness)
         .delete_workflow_version(&harness.workflow_id, &older_version_id)

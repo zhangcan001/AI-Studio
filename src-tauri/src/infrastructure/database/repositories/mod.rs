@@ -4,10 +4,12 @@ mod asset_browse;
 mod asset_deletion;
 mod asset_usage;
 mod asset_video_prompt;
+mod board;
 mod consistency_profile;
 mod consistency_scope;
 mod database_health;
 mod external_production_handoff;
+pub(crate) mod folder_import_journal;
 mod generation_definition;
 mod generation_snapshot;
 mod model;
@@ -20,6 +22,7 @@ mod production_structure;
 mod project;
 mod project_backup;
 mod project_command_center;
+mod project_integrity;
 mod project_manifest;
 mod project_workflow_binding;
 mod prompt_library;
@@ -28,6 +31,7 @@ mod recipe_history_query;
 mod reference_anchor;
 mod reference_set;
 mod repair_job;
+mod run_summary;
 mod shot;
 mod shot_consistency;
 mod shot_video_input;
@@ -50,6 +54,7 @@ pub use asset_browse::SqliteAssetBrowseRepository;
 pub use asset_deletion::SqliteAssetDeletionRepository;
 pub use asset_usage::SqliteAssetUsageRepository;
 pub use asset_video_prompt::SqliteAssetVideoPromptRepository;
+pub use board::SqliteBoardRepository;
 pub use consistency_profile::SqliteConsistencyProfileRepository;
 pub use consistency_scope::SqliteConsistencyScopeRepository;
 pub use database_health::SqliteDatabaseHealthProbe;
@@ -70,6 +75,7 @@ pub(crate) use project_backup::{
     assemble_reference_anchor_backups, DbReferenceAnchor, DbReferenceAnchorAsset,
 };
 pub use project_command_center::SqliteProjectCommandCenterRepository;
+pub use project_integrity::SqliteProjectIntegrityRepository;
 pub use project_manifest::SqliteProjectManifestRepository;
 pub use project_workflow_binding::SqliteProjectWorkflowBindingRepository;
 pub use prompt_library::SqlitePromptLibraryRepository;
@@ -78,6 +84,7 @@ pub use recipe_history_query::SqliteRecipeHistoryQueryRepository;
 pub use reference_anchor::SqliteReferenceAnchorRepository;
 pub use reference_set::SqliteReferenceSetRepository;
 pub use repair_job::SqliteRepairJobRepository;
+pub use run_summary::SqliteRunSummaryRepository;
 pub use shot::SqliteShotRepository;
 pub use shot_consistency::SqliteShotConsistencyRepository;
 pub use shot_video_input::SqliteShotVideoInputRepository;
@@ -569,6 +576,7 @@ pub mod story_entity {
                 return Err(RepositoryError::integrity("镜头行保存不能为空"));
             }
             let mut tx = super::begin_immediate(&self.pool).await?;
+            let entered = super::folder_import_journal::enter_author(&mut tx).await?;
             let exists: i64 = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM shots WHERE id = ? AND project_id = ?)",
             )
@@ -634,6 +642,7 @@ pub mod story_entity {
                     .bind(id).fetch_all(&mut *tx).await.map_err(db)?;
                 entities.push(SqliteStoryEntityRepository::map_row(&row, images)?);
             }
+            super::folder_import_journal::leave_author(&mut tx, entered).await?;
             tx.commit().await.map_err(db)?;
             Ok(entities)
         }
@@ -704,15 +713,27 @@ pub mod story_entity {
             kind: StoryEntityKind,
             input: StoryEntityUpsert,
         ) -> Result<StoryEntity, RepositoryError> {
+            self.create_with_id(project_id, kind, input, Uuid::new_v4())
+                .await
+        }
+
+        async fn create_with_id(
+            &self,
+            project_id: &str,
+            kind: StoryEntityKind,
+            input: StoryEntityUpsert,
+            id: Uuid,
+        ) -> Result<StoryEntity, RepositoryError> {
             let name = input.name.trim();
             if name.is_empty() {
                 return Err(RepositoryError::Integrity {
                     message: "名称不能为空".into(),
                 });
             }
-            let id = Uuid::new_v4().to_string();
+            let id = id.to_string();
             let now = chrono::Utc::now().to_rfc3339();
             let mut tx = super::begin_immediate(&self.pool).await?;
+            let entered = super::folder_import_journal::enter_author(&mut tx).await?;
             Self::validate_images(&mut tx, project_id, &input).await?;
             sqlx::query(
                 "INSERT INTO story_entities (id, project_id, kind, name, description, cover_asset_id, created_at, updated_at)
@@ -738,6 +759,7 @@ pub mod story_entity {
             })?;
             self.replace_images(&mut tx, &id, &input.image_asset_ids, &now)
                 .await?;
+            super::folder_import_journal::leave_author(&mut tx, entered).await?;
             tx.commit().await.map_err(|e| RepositoryError::Database {
                 message: e.to_string(),
             })?;
@@ -993,6 +1015,8 @@ pub mod story_entity {
         ) -> Result<crate::domain::story_entity::ShotPromptSections, RepositoryError> {
             let s = sections.clone().normalized();
             let now = chrono::Utc::now().to_rfc3339();
+            let mut tx = super::begin_immediate(&self.pool).await?;
+            let entered = super::folder_import_journal::enter_author(&mut tx).await?;
             let done = sqlx::query(
                 "UPDATE shots SET prompt_style = ?, prompt_summary = ?, prompt_soundscape = ?,
                      prompt_music = ?, updated_at = ?
@@ -1005,12 +1029,14 @@ pub mod story_entity {
             .bind(&now)
             .bind(shot_id)
             .bind(project_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| RepositoryError::database(e.to_string()))?;
             if done.rows_affected() == 0 {
                 return Err(RepositoryError::integrity("镜头不存在或不属于当前项目"));
             }
+            super::folder_import_journal::leave_author(&mut tx, entered).await?;
+            tx.commit().await.map_err(super::map_sqlx_error)?;
             self.prompt_sections_for_shot(project_id, shot_id).await
         }
     }

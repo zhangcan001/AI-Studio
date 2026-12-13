@@ -1,3 +1,10 @@
+mod failure;
+use failure::{
+    history_error, task_error_from_adapter, task_error_from_input_prepare, task_error_from_output,
+    task_error_from_submission_failure,
+};
+mod reference_manifest;
+mod result_collection;
 use crate::application::asset_import_service::{AssetImportError, AssetImportService};
 use crate::application::build_info;
 use crate::application::comfy_execution_failure::execution_error_code;
@@ -31,6 +38,8 @@ use crate::domain::{
     RuntimeProvenance, SeedValue, Task, TaskDomainError, TaskError, TaskStateMachine, TaskStatus,
     TaskTelemetryPatch, ToolInstanceId, ToolVersionId,
 };
+pub(crate) use failure::SUBMISSION_OUTCOME_UNKNOWN;
+pub(crate) use reference_manifest::validate_reference_manifest;
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -1379,6 +1388,10 @@ impl GenerationService {
             return Ok(task);
         }
 
+        tracing::debug!(
+            attempt_count = 1,
+            "sending generation prompt to configured engine"
+        );
         let submission = match self
             .comfy_adapter
             .submit_workflow(&client_id, &prompt_id, compile_result.workflow)
@@ -1831,160 +1844,6 @@ impl GenerationService {
         }
     }
 
-    async fn complete_success(
-        &self,
-        task: &mut Task,
-        recipe: &crate::domain::Recipe,
-        project_id: &str,
-        prompt_id: &str,
-        history: Option<&ComfyHistory>,
-        provenance_context: &GenerationProvenanceContext,
-    ) -> Result<Task, GenerationServiceError> {
-        if task.status == TaskStatus::CancelRequested {
-            let event = task.record_cancel_not_effective(self.clock.now())?;
-            self.task_repository
-                .persist_runtime_update(task, &event)
-                .await?;
-            self.task_update_sink.publish(task);
-        }
-        if task.status != TaskStatus::Collecting {
-            if let Err(error) = self
-                .transition_and_persist(task, TaskStatus::Collecting)
-                .await
-            {
-                match error {
-                    GenerationServiceError::Repository(repo_error) => {
-                        self.reload_if_cancel_requested(task, repo_error).await?;
-                        let event = task.record_cancel_not_effective(self.clock.now())?;
-                        self.task_repository
-                            .persist_runtime_update(task, &event)
-                            .await?;
-                        self.task_update_sink.publish(task);
-                        self.transition_and_persist(task, TaskStatus::Collecting)
-                            .await?;
-                    }
-                    other => return Err(other),
-                }
-            }
-        }
-
-        let existing_mappings = self
-            .asset_repository
-            .list_output_mappings(&task.id)
-            .await
-            .map_err(GenerationServiceError::Repository)?;
-        let existing_outputs: HashSet<(String, usize)> = existing_mappings
-            .iter()
-            .map(|mapping| (mapping.output_id.clone(), mapping.ordinal as usize))
-            .collect();
-        let fetched_history;
-        let history = match history {
-            Some(history) => history,
-            None => {
-                fetched_history = match self.comfy_adapter.get_history(prompt_id).await {
-                    Ok(history) if history.prompt_id == prompt_id => history,
-                    Ok(_) => return Err(self.fail_and_preserve(task, TaskError {
-                        code: "OUTPUT_DOWNLOAD_FAILED".to_owned(), message: "history prompt identity mismatch".to_owned(), raw: None,
-                    }, GenerationServiceError::OutputCollection(crate::application::output_collector::OutputCollectorError::Protocol { message: "history prompt identity mismatch".to_owned() })).await),
-                    Err(error) => {
-                        let original = GenerationServiceError::OutputCollection(crate::application::output_collector::map_adapter_error(error));
-                        return Err(self.fail_and_preserve(task, task_error_from_output(&original), original).await);
-                    }
-                };
-                &fetched_history
-            }
-        };
-        let outputs = self
-            .output_collector
-            .collect_outputs_from_history_excluding(recipe, history, &existing_outputs)
-            .await;
-        let outputs = match outputs {
-            Ok(outputs) => outputs,
-            Err(error) => {
-                let original = GenerationServiceError::OutputCollection(error);
-                return Err(self
-                    .fail_and_preserve(task, task_error_from_output(&original), original)
-                    .await);
-            }
-        };
-        if !outputs.is_empty() {
-            if let Err(error) = self
-                .asset_import_service
-                .import_outputs(project_id, &task.id, outputs)
-                .await
-            {
-                let original = GenerationServiceError::AssetImport(error);
-                return Err(self
-                    .fail_and_preserve(task, task_error_from_output(&original), original)
-                    .await);
-            }
-        }
-        let output_keys = self
-            .asset_repository
-            .list_output_mappings(&task.id)
-            .await
-            .map_err(GenerationServiceError::Repository)?
-            .into_iter()
-            .map(|mapping| (mapping.output_id, mapping.ordinal))
-            .collect::<Vec<_>>();
-
-        if let Some(service) = &self.provenance_lineage_service {
-            if let Err(error) = service
-                .capture_successful_generation(
-                    project_id,
-                    task.id.as_str(),
-                    provenance_context,
-                    &output_keys,
-                )
-                .await
-            {
-                let original = GenerationServiceError::ProvenanceCapture(error);
-                return Err(self
-                    .fail_and_preserve(
-                        task,
-                        TaskError {
-                            code: "PROVENANCE_CAPTURE_FAILED".to_owned(),
-                            message: original.to_string(),
-                            raw: None,
-                        },
-                        original,
-                    )
-                    .await);
-            }
-        }
-
-        self.persist_telemetry(
-            task,
-            TaskTelemetryPatch {
-                collection_finished_at: Some(self.clock.now()),
-                ..TaskTelemetryPatch::default()
-            },
-        )
-        .await?;
-
-        let previous_status = task.status;
-        let mut event = task.succeed(self.clock.now())?;
-        let warnings = history.status.parse_warnings();
-        if !warnings.is_empty() {
-            let payload = event.payload.get_or_insert_with(|| serde_json::json!({}));
-            payload["parseWarnings"] = serde_json::json!(warnings);
-        }
-        if let Err(error) = self
-            .task_repository
-            .persist_transition(task, &event, previous_status)
-            .await
-        {
-            tracing::error!(
-                task_id = %task.id,
-                error_type = std::any::type_name_of_val(&error),
-                "assets imported but SUCCEEDED task persistence failed"
-            );
-            return Err(error.into());
-        }
-        self.task_update_sink.publish(task);
-        Ok(task.clone())
-    }
-
     async fn persist_execution_finished(
         &self,
         task: &mut Task,
@@ -2344,41 +2203,6 @@ pub(crate) fn classify_history_status(status: &ComfyHistoryStatus) -> HistoryRes
     HistoryResolution::Unknown
 }
 
-fn history_error(history: &ComfyHistory) -> TaskError {
-    let interrupted = matches!(
-        classify_history_status(&history.status),
-        HistoryResolution::Interrupted
-    );
-    TaskError {
-        code: if interrupted {
-            "EXECUTION_INTERRUPTED".to_owned()
-        } else {
-            execution_error_code(
-                &history
-                    .status
-                    .messages
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-            )
-            .to_owned()
-        },
-        message: history
-            .status
-            .messages
-            .as_ref()
-            .map(|messages| format!("ComfyUI history reported: {messages}"))
-            .unwrap_or_else(|| {
-                if interrupted {
-                    "ComfyUI history reported an interrupted execution".to_owned()
-                } else {
-                    "ComfyUI history reported an execution error".to_owned()
-                }
-            }),
-        raw: history.status.messages.clone(),
-    }
-}
-
 fn build_generation_execution_id(
     task: &Task,
     definition: &crate::application::ports::GenerationDefinition,
@@ -2519,70 +2343,6 @@ fn prepared_media_entries(
     }
 }
 
-fn task_error_from_adapter(error: &ComfyAdapterError) -> TaskError {
-    let (code, message, raw) = match error {
-        ComfyAdapterError::Offline(message) => ("COMFY_OFFLINE", message.clone(), None),
-        ComfyAdapterError::Timeout(message) => ("COMFY_TIMEOUT", message.clone(), None),
-        ComfyAdapterError::Incompatible(message) | ComfyAdapterError::Protocol(message) => {
-            ("COMFY_PROTOCOL_ERROR", message.clone(), None)
-        }
-        ComfyAdapterError::WorkflowValidation {
-            message,
-            node_errors,
-        } => (
-            "WORKFLOW_VALIDATION_FAILED",
-            message.clone(),
-            Some(node_errors.clone()),
-        ),
-        ComfyAdapterError::StreamDisconnected(message) => {
-            ("COMFY_STREAM_DISCONNECTED", message.clone(), None)
-        }
-        ComfyAdapterError::HistoryNotFound(message) => ("HISTORY_NOT_FOUND", message.clone(), None),
-        ComfyAdapterError::OutputDownload(message) => {
-            ("OUTPUT_DOWNLOAD_FAILED", message.clone(), None)
-        }
-        ComfyAdapterError::OutputTooLarge(message) => ("OUTPUT_TOO_LARGE", message.clone(), None),
-        ComfyAdapterError::ImageUpload(message) => {
-            ("COMFY_IMAGE_UPLOAD_FAILED", message.clone(), None)
-        }
-        ComfyAdapterError::InputUpload(message) => {
-            ("COMFY_INPUT_UPLOAD_FAILED", message.clone(), None)
-        }
-        ComfyAdapterError::InputUploadTooLarge(message) => {
-            ("COMFY_INPUT_UPLOAD_TOO_LARGE", message.clone(), None)
-        }
-    };
-    TaskError {
-        code: code.to_owned(),
-        message,
-        raw,
-    }
-}
-
-fn task_error_from_submission_failure(
-    error: &ComfyAdapterError,
-    prompt_id: &str,
-    client_id: &str,
-    generation_execution_id: &str,
-) -> TaskError {
-    if matches!(error, ComfyAdapterError::WorkflowValidation { .. }) {
-        return task_error_from_adapter(error);
-    }
-    TaskError {
-        code: "SUBMISSION_STATE_UNCERTAIN".to_owned(),
-        message: format!(
-            "POST /prompt submission outcome is unknown for execution {generation_execution_id}: {error}"
-        ),
-        raw: Some(serde_json::json!({
-            "submissionState": "SUBMISSION_STATE_UNCERTAIN",
-            "promptId": prompt_id,
-            "clientId": client_id,
-            "generationExecutionId": generation_execution_id,
-            "adapterError": task_error_from_adapter(error).raw,
-        })),
-    }
-}
-
 fn normalize_optional_context_id(
     value: Option<String>,
     field: &str,
@@ -2626,85 +2386,6 @@ fn normalize_tool_version_id(
                 })
         })
         .transpose()
-}
-
-fn task_error_from_output(error: &GenerationServiceError) -> TaskError {
-    let (code, message) = match error {
-        GenerationServiceError::OutputCollection(error) => (error.code(), error.to_string()),
-        GenerationServiceError::AssetImport(error) => (error.code(), error.to_string()),
-        _ => ("OUTPUT_IMPORT_FAILED", error.to_string()),
-    };
-    TaskError {
-        code: code.to_owned(),
-        message,
-        raw: None,
-    }
-}
-
-fn task_error_from_input_prepare(error: &GenerationInputPrepareError) -> TaskError {
-    TaskError {
-        code: error.code().to_owned(),
-        message: error.to_string(),
-        raw: match error {
-            GenerationInputPrepareError::ReferenceMappingIncomplete {
-                input_key,
-                expected_asset_ids,
-                actual_asset_ids,
-            } => Some(serde_json::json!({
-                "inputKey": input_key,
-                "expectedAssetIds": expected_asset_ids,
-                "actualAssetIds": actual_asset_ids,
-            })),
-            GenerationInputPrepareError::DuplicateFirstLastAsset { asset_id } => {
-                Some(serde_json::json!({
-                    "phase": "input_validation",
-                    "inputKeys": ["first_frame", "last_frame"],
-                    "assetId": asset_id,
-                }))
-            }
-            GenerationInputPrepareError::Upload {
-                input_key,
-                asset_id,
-                error,
-            } => Some(serde_json::json!({
-                "phase": "upload",
-                "inputKey": input_key,
-                "assetId": asset_id,
-                "errorKind": error.kind(),
-            })),
-            _ => None,
-        },
-    }
-}
-
-pub(crate) fn validate_reference_manifest(
-    values: &BTreeMap<String, GenerationInputValue>,
-    manifest: Option<&ReferenceManifest>,
-) -> Result<(), GenerationInputPrepareError> {
-    let Some(manifest) = manifest else {
-        return Ok(());
-    };
-    let actual_asset_ids = match values.get(&manifest.input_key) {
-        Some(GenerationInputValue::ImageAsset(asset_id)) => vec![asset_id.as_str().to_owned()],
-        Some(GenerationInputValue::ImageAssets(asset_ids)) => asset_ids
-            .iter()
-            .map(|asset_id| asset_id.as_str().to_owned())
-            .collect(),
-        _ => Vec::new(),
-    };
-    let expected_asset_ids = manifest
-        .asset_ids
-        .iter()
-        .map(|asset_id| asset_id.as_str().to_owned())
-        .collect::<Vec<_>>();
-    if actual_asset_ids != expected_asset_ids {
-        return Err(GenerationInputPrepareError::ReferenceMappingIncomplete {
-            input_key: manifest.input_key.clone(),
-            expected_asset_ids,
-            actual_asset_ids,
-        });
-    }
-    Ok(())
 }
 
 fn capability_node_errors(capability: &CapabilityCheckView) -> Value {

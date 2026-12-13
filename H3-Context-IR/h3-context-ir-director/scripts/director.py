@@ -144,10 +144,25 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
         f"Reference limits exceeded: {clip_id}")
     require(len({assets[asset]["sha256"] for asset in refs}) == len(refs),
             f"Duplicate reference bytes could change numbering during import: {clip_id}")
+    event_driven = clip["continuity"].get("event_driven", False)
+    require(not (event_driven and clip["continuity"].get("render_handoffs")),
+            f"Event-driven shots must write the visible handoff into the first action: {clip_id}")
+    source_only = {asset for asset, ref in refs.items() if ref.get("subject_source_only")}
+    require(all(assets[asset]["media"] == "image" for asset in source_only),
+            f"Subject-only source must be an image: {clip_id}")
+    previous = clip["continuity"].get("from_previous")
+    handoffs = {
+        shot["id"]: shot["before_state"].strip()
+        for index, shot in enumerate(shots.values())
+        if clip["continuity"].get("render_handoffs") and (index or previous)
+    }
     subject_ids = clip.get("subjects", [])
     require(all(subject in entities for subject in subject_ids), f"Unknown subject: {clip_id}")
     depicted = " ".join([clip["summary"], clip["style"], clip["soundscape"], clip["music"],
-                        *(shot[field] for shot in shots.values() for field in ("description", "camera"))])
+                        *(shot[field] for shot in shots.values() for field in ("description", "camera")),
+                        *handoffs.values(),
+                        *(event["action"] for event in events.values() if event_driven)])
+    shot_events = {shot: [] for shot in shots}
     mentioned = {key for kind, key in TOKEN.findall(depicted) if kind == "subject"}
     mentioned.update(line["speaker"] for line in clip["dialogue"])
     labelled_subjects = {
@@ -163,6 +178,8 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
             lookup = bindings if match.group(1) == "asset" else subject_labels
             key = match.group(2)
             require(key in lookup, f"Unbound reference {key} in {clip_id}")
+            require(match.group(1) != "asset" or key not in source_only,
+                    f"Subject-only image must be used through a subject label: {clip_id}/{key}")
             return lookup[key]
         rendered = TOKEN.sub(substitute, text)
         require("{{" not in rendered and "}}" not in rendered, f"Malformed binding token in {clip_id}")
@@ -177,16 +194,17 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
     state = None
     for shot in shots.values():
         require(last == shot["start_ms"] < shot["end_ms"], f"Invalid cut or time gap: {clip_id}")
-        require(state is None or state == shot["before_state"], f"Discontinuous shot state: {clip_id}")
+        require(state is None or state == shot["before_state"],
+                f"Discontinuous shot state: {clip_id}/{shot['id']}")
         last, state = shot["end_ms"], shot["after_state"]
     require(last == duration * 1000, f"Shots do not cover declared duration: {clip_id}")
-    previous = clip["continuity"].get("from_previous")
     if previous:
         require(prior is not None and previous == prior["id"] and
                 prior["shots"][-1]["after_state"] == clip["shots"][0]["before_state"],
-                f"Discontinuous clip state: {clip_id}")
+                f"Discontinuous clip state: {previous} -> {clip_id}/{clip['shots'][0]['id']}")
     for event in events.values():
         interval(event)
+        shot_events[event["shot"]].append(event)
         require(all(event[key] in entities for key in ("actor", "target", "instrument") if key in event),
                 f"Unknown event entity: {clip_id}/{event['id']}")
         for relation in ("cause", "effect"):
@@ -195,6 +213,9 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
                 require(linked and linked != event, f"Unknown or self-linked event: {clip_id}/{event['id']}")
                 before, after = (linked, event) if relation == "cause" else (event, linked)
                 require(before["start_ms"] < after["start_ms"], f"Invalid event causality: {clip_id}")
+                if event_driven:
+                    require(before["end_ms"] <= after["start_ms"],
+                            f"Cause overlaps its effect in event-driven output: {clip_id}/{event['id']}")
         require(set(event.get("reference_binding", [])) <= set(refs) | set(anchors.values()),
                 f"Unbound event media: {clip_id}")
     require({event["shot"] for event in events.values()} == set(shots), f"Shot is missing an event: {clip_id}")
@@ -220,7 +241,26 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
         cut = f" At {clock(shot['start_ms'])}," if index > 1 else ""
         style = f"{render(clip['style'])} " if index == 1 and mode != "Ref2VA" else ""
         words = " ".join(dialogue[shot["id"]])
-        shot_lines.append(f"[Shot {index}]{cut} {style}{render(shot['camera'])} {render(shot['description'])} {words}".rstrip())
+        handoff = ""
+        if shot["id"] in handoffs:
+            state = handoffs[shot["id"]]
+            require(state, f"Empty opening state: {clip_id}/{shot['id']}")
+            rendered = render(state)
+            punctuation = "" if rendered.endswith((".", "!", "?", "。", "！", "？")) else "."
+            handoff = f"Opening state: {rendered}{punctuation} "
+        actions = ""
+        if event_driven:
+            ordered = sorted(shot_events[shot["id"]], key=lambda event: event["start_ms"])
+            require(len({event["start_ms"] for event in ordered}) == len(ordered),
+                    f"Ambiguous event order: {clip_id}/{shot['id']}")
+            clauses = [render(event["action"]).strip() for event in ordered]
+            require(all(clause.endswith((".", "!", "?")) for clause in clauses),
+                    f"Event-driven actions must be complete sentences: {clip_id}/{shot['id']}")
+            actions = " ".join(clauses) + " "
+        shot_lines.append(
+            f"[Shot {index}]{cut} {style}{render(shot['camera'])} {handoff}"
+            f"{actions}{render(shot['description'])} {words}".rstrip()
+        )
     body = "\n".join(shot_lines)
     soundscape = render(clip["soundscape"])
     music = render(clip["music"])
@@ -246,6 +286,11 @@ def compile_clip(clip, assets, media, entities, locked, consumed, prior):
                 line = shot_lines[ordinals[shot] - 1]
                 require(audio_track or label in line or any(subject_label in line for subject_label in linked),
                         f"Reference {asset} absent from {clip_id}/{shot}")
+            if asset in source_only:
+                require(linked and all(any(subject_label in shot_lines[ordinals[shot] - 1]
+                                           for subject_label in linked) for shot in reference["shots"]),
+                        f"Subject-only image is not carried by a subject in its declared shots: {clip_id}/{asset}")
+                continue
             definitions.append(f"{label} is {render(reference['definition'])}")
             appearance = ", ".join(f"[Shot {ordinals[shot]}]" for shot in reference["shots"])
             target = label if assets[asset]["media"] == "audio" else f"{label} (appears in {appearance})"
@@ -337,6 +382,7 @@ def plan_package(doc, entities, media, profile, clips):
         return kept[asset_id]
 
     manifest = {"format": "ai-studio-shot-batch", "version": 1, "name": doc["project"]["name"],
+                "shotOrder": "manifest",
                 "generators": {}, "characters": [], "shots": [], "queue": {"create": True, "autoStart": False}}
     declarations = {}
     for clip in clips:

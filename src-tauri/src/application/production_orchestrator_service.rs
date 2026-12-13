@@ -395,28 +395,22 @@ impl ProductionOrchestratorService {
         batch_id: &str,
     ) -> Result<Option<String>, ProductionOrchestratorError> {
         validate_project_id(project_id)?;
-        let runs = self
-            .repository
-            .list_runs(project_id, i64::MAX)
+        Ok(self
+            .list_batch_parents(project_id)
+            .await?
+            .into_iter()
+            .find_map(|(batch, run)| (batch == batch_id).then_some(run)))
+    }
+
+    pub(crate) async fn list_batch_parents(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, ProductionOrchestratorError> {
+        validate_project_id(project_id)?;
+        self.repository
+            .list_batch_parents(project_id)
             .await
-            .map_err(repo_error)?;
-        for run in runs {
-            if let Some(snapshot) = self
-                .repository
-                .load_run_snapshot(project_id, &run.id)
-                .await
-                .map_err(repo_error)?
-            {
-                if snapshot
-                    .stages
-                    .iter()
-                    .any(|stage| stage.production_batch_id.as_deref() == Some(batch_id))
-                {
-                    return Ok(Some(run.id));
-                }
-            }
-        }
-        Ok(None)
+            .map_err(repo_error)
     }
 
     async fn load_run(

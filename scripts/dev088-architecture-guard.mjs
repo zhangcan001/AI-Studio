@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import ts from "typescript";
 import { backendBoundary } from "./backend-boundary-guard.mjs";
+import { verifyIpc } from "./ipc-parity-guard.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(fileURLToPath(import.meta.url), "..", "..");
@@ -181,23 +182,6 @@ for (const source of ["import { invokeCommand } from '../../services/ipc';", "ex
 console.log("PRODUCT_FACADE_BOUNDARY=PASS");
 export const productBoundaryVerified = true;
 
-// The product transport uses a generic invoke wrapper: literal-call scans alone
-// do not cover its command map. Verify the actual typed command keys as well.
-const productTransportAst = ts.createSourceFile("transport.ts", readFileSync(join(root, "src/product/transport.ts"), "utf8"), ts.ScriptTarget.Latest, true);
-const productCommandMap = productTransportAst.statements.find((node) => ts.isInterfaceDeclaration(node) && node.name.text === "ProductCommands");
-if (!productCommandMap || !productCommandMap.members.length) throw new Error("PRODUCT_COMMAND_PARITY failed: command map missing");
-const registeredProductCommands = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
-const productCommandDir = join(root, "src-tauri/src/commands/product");
-const productCommandDefinitions = existsSync(productCommandDir)
-  ? readdirSync(productCommandDir).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(productCommandDir, f), "utf8")).join("\n")
-  : readFileSync(join(root, "src-tauri/src/commands/product.rs"), "utf8");
-for (const member of productCommandMap.members) {
-  if (!ts.isPropertySignature(member) || !member.name || !ts.isIdentifier(member.name)) throw new Error("PRODUCT_COMMAND_PARITY failed: nonliteral command key");
-  const command = member.name.text;
-  if (!registeredProductCommands.includes(`commands::product::${command},`) || !new RegExp(`pub async fn ${command}\\s*\\(`).test(productCommandDefinitions)) throw new Error(`PRODUCT_COMMAND_PARITY failed: ${command} not registered/defined`);
-}
-console.log(`PRODUCT_COMMAND_PARITY=PASS (${productCommandMap.members.length} commands)`);
-
 // Canonical location has exactly one hook owner; adapters cannot own domain effects.
 const routeSources = productionFrontendFiles.filter((path) => relative(root, path).replaceAll("\\", "/").startsWith("src/app/routes/"));
 const ownerCalls = productionFrontendFiles.reduce((count, path) => {
@@ -227,27 +211,9 @@ if (rawInvokeImports.length) {
   throw new Error(`FRONTEND_NO_RAW_INVOKE failed:\n${rawInvokeImports.join("\n")}`);
 }
 
-const serviceClientFiles = productionFrontendFiles.filter((path) => {
-  const rel = relative(root, path).replaceAll("\\", "/");
-  return rel.startsWith("src/services/") && rel.endsWith(".ts");
-});
-const transportSources = [
-  readFileSync(join(root, "src/product/client.ts"), "utf8").replaceAll("productRequest", "invokeCommand"),
-  ...serviceClientFiles.map((path) => readFileSync(path, "utf8")),
-].join("\n");
-const frontendCommands = new Set(
-  [...transportSources.matchAll(/\binvoke(?:Command)?\s*(?:<[\s\S]*?>)?\s*\(\s*["']([^"']+)["']/g)].map((match) => match[1]),
-);
-
 const libSource = readFileSync(join(root, "src-tauri/src/lib.rs"), "utf8");
-const handlerBlock = libSource.match(/generate_handler!\[([\s\S]*?)\]\)/)?.[1] ?? "";
-const backendCommands = new Set(
-  [...handlerBlock.matchAll(/commands::(?:[A-Za-z0-9_]+::)?([A-Za-z0-9_]+)/g)].map((match) => match[1]),
-);
-const missingCommands = [...frontendCommands].filter((command) => !backendCommands.has(command));
-if (missingCommands.length) {
-  throw new Error(`RPC_PARITY failed:\n${missingCommands.join("\n")}`);
-}
+const verifiedIpc = verifyIpc(root, productionFrontendFiles);
+console.log("PRODUCT_COMMAND_PARITY=PASS (" + verifiedIpc.typed + " commands)");
 
 const retiredLegacyWorkspaces = [
   "src/features/studio/GenerationStudio.tsx",
@@ -476,4 +442,4 @@ console.log(`HANDOFF_EXAMPLE_VALID=PASS`);
 console.log(`HANDOFF_TOOLING_PROVIDER_NEUTRAL=PASS`);
 console.log(`FRONTEND_NO_RAW_INVOKE=PASS`);
 console.log(`RAW_INVOKE_OUTSIDE_TRANSPORT=0`);
-console.log(`RPC_PARITY=PASS (${frontendCommands.size} frontend commands checked)`);
+console.log(`RPC_PARITY=PASS (${verifiedIpc.commands} frontend commands checked)`);

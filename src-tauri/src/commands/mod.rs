@@ -297,6 +297,37 @@ pub mod folder_batch_import {
             .await
             .map_err(map_error)
     }
+    #[tauri::command(rename_all = "camelCase")]
+    pub async fn folder_batch_import_acknowledge(
+        state: State<'_, AppState>,
+        project_id: String,
+        operation_id: String,
+    ) -> Result<(), AppError> {
+        super::validate_project_id(&project_id)?;
+        state
+            .shots
+            .folder_import
+            .acknowledge_interrupted(&project_id, &operation_id)
+            .await
+            .map_err(map_error)
+    }
+
+    #[tauri::command(rename_all = "camelCase")]
+    pub async fn folder_batch_import_unfinished(
+        state: State<'_, AppState>,
+        project_id: String,
+        after_id: Option<String>,
+        manifest_sha256: Option<String>,
+    ) -> Result<Vec<crate::application::folder_import_journal::UnfinishedFolderImport>, AppError>
+    {
+        state
+            .shots
+            .folder_import
+            .unfinished_imports(&project_id, after_id.as_deref(), manifest_sha256.as_deref())
+            .await
+            .map_err(map_error)
+    }
+
     fn map_error(error: ImportFailure) -> AppError {
         let mut mapped = AppError::invalid_input(error.message);
         mapped.details = Some(serde_json::json!({"code":error.code,"stage":error.stage}));

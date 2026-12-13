@@ -1,99 +1,27 @@
 import { emitToast } from "../../services/appEvents";
 import { requestConfirm } from "../../services/confirmDialog";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppRoute } from "../../app/routes/types";
 import { productClient } from "../../product/client";
 import { normalizeProductError } from "../../product/errors";
-import { subscribeRunInvalidation } from "../../product/runInvalidation";
+import { useRunReads } from "./useRunReads";
 import { runRecoveryPresentation } from "./runRecoveryPresentation";
-import type { ProductRun, RunInput, RunList, RunResult } from "../../product/types";
+import type { RunInput, RunResult } from "../../product/types";
 import { useStudioStore } from "../../stores/studioStore";
 import { filterFor, type RunsRoute } from "./runsModel";
 export interface RunsProps { route: RunsRoute; navigate: (route: AppRoute) => unknown }
-export function useRunsController({ route, navigate }: RunsProps) {
-  const [list, setList] = useState<RunList>();
-  const [detail, setDetail] = useState<ProductRun>();
-  const [results, setResults] = useState<RunResult[]>([]);
-  const [error, setError] = useState<string>();
+export function useRunsController({ route, navigate }: RunsProps, keyword = "") {
   const [actionError, setActionError] = useState<string>();
-  const [missing, setMissing] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const epoch = useRef(0); const actionLock = useRef(false);
+  const actionLock = useRef(false);
   const mounted = useRef(false);
-  const prevListScope = useRef("");
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  // Single-flight per scope: a slow IPC round trip (> poll interval) must not be superseded forever by polls.
-  const inflight = useRef<number | undefined>(undefined); const queued = useRef(false); const rerun = useRef<(() => Promise<void>) | undefined>(undefined);
   const filter = filterFor(route);
-  const listScope = `${route.projectId}:${filter}`;
-  const scope = `${route.projectId}:${route.run?.source ?? ""}:${route.run?.id ?? ""}:${filter}`;
+  const scope = useMemo(() => ({}), [route.projectId, route.run?.source, route.run?.id]);
   const liveScope = useRef(scope); liveScope.current = scope;
-  const refresh = useCallback(async () => {
-    if (inflight.current === epoch.current) { queued.current = true; return; }
-    const token = ++epoch.current; inflight.current = token; queued.current = false;
-    try {
-      const issues: string[] = [];
-      // Recent history and a directly addressed Run are independent reads.
-      // A broken list must not suppress the selected Run's authoritative state.
-      await Promise.all([
-        (async () => {
-          try {
-            const page = await productClient.run.list(route.projectId, filter, null);
-            if (token === epoch.current) setList(page);
-          } catch (cause) { issues.push(normalizeProductError(cause).message); }
-        })(),
-        (async () => {
-          if (!route.run) return;
-          try {
-            const run = await productClient.run.get(route.projectId, route.run);
-            if (token !== epoch.current) return;
-            // Commit known state before fetching optional results: never retain
-            // stale READY actions when resultsGet fails after a RUNNING read.
-            setDetail(run); setMissing(false);
-            const outputs = await productClient.run.resultsGet(route.projectId, route.run);
-            if (token === epoch.current) setResults(outputs);
-          } catch (cause) {
-            if (token !== epoch.current) return;
-            const issue = normalizeProductError(cause);
-            setResults([]);
-            if (issue.code === "RUN_NOT_FOUND" || issue.code === "PROJECT_SCOPE_VIOLATION") {
-              setMissing(true); setDetail(undefined);
-            } else { issues.push(issue.message); }
-          }
-        })(),
-      ]);
-      if (token === epoch.current) setError(issues.length ? issues.join("；") : undefined);
-    }
-    finally {
-      if (token === epoch.current) {
-        setLoading(false); setDetailLoading(false); inflight.current = undefined;
-        if (queued.current) { queued.current = false; void rerun.current?.(); }
-      }
-    }
-  }, [route.projectId, route.run?.source, route.run?.id, filter]);
-  rerun.current = refresh;
-  useEffect(() => {
-    const listChanged = prevListScope.current !== listScope;
-    prevListScope.current = listScope;
-    if (listChanged) {
-      setList(undefined);
-      setLoading(true);
-    }
-    setDetail(undefined); setResults([]); setMissing(false); setError(undefined); setActionError(undefined);
-    setDetailLoading(Boolean(route.run));
-    void refresh();
-    let notification: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = subscribeRunInvalidation(projectId => {
-      if (projectId !== route.projectId) return;
-      clearTimeout(notification);
-      notification = setTimeout(() => void refresh(), 200);
-    });
-    // Fallback for authorities without their own batch/review event channel.
-    const timer = setInterval(() => { if (document.visibilityState !== "hidden") void refresh(); }, 5000);
-    return () => { ++epoch.current; unsubscribe(); clearTimeout(notification); clearInterval(timer); };
-  }, [refresh, listScope]);
+  useEffect(() => setActionError(undefined), [scope]);
+  const reads = useRunReads(route.projectId, filter, keyword, route.run);
+  const { detail, results, refresh } = reads;
   async function mutate(action: () => Promise<unknown>) {
     if (actionLock.current) return false;
     actionLock.current = true; setBusy(true); setActionError(undefined); const owner = scope;
@@ -114,17 +42,23 @@ export function useRunsController({ route, navigate }: RunsProps) {
         await navigate({ ...route, run: prepared.ref });
       }
     } else {
-      await productClient.run[kind === "START" ? "start" : kind === "PAUSE" ? "pause" : "cancel"](route.projectId, detail.ref);
-      if (kind === "START") emitToast(detail.status === "PAUSED" ? "已继续运行" : "已启动运行", "success");
+      const updated = await productClient.run[kind === "START" ? "start" : kind === "PAUSE" ? "pause" : "cancel"](route.projectId, detail.ref);
+      if (kind === "START") emitToast(updated?.status === "QUEUED" && !updated.availableActions.includes("START") ? "已加入生产队列，等待前序任务完成" : detail.status === "PAUSED" ? "已继续运行" : "已启动运行", "success");
       else if (kind === "PAUSE") emitToast("已请求暂停（当前推理完成后生效）", "info");
       else emitToast("已取消运行", "info");
     }
   });
   const remove = () => mutate(async () => {
     if (!detail || !["SUCCEEDED", "FAILED", "PARTIAL", "CANCELLED"].includes(detail.status) || detail.ref.source === "production-run") return;
-    if (!(await requestConfirm({ title: "删除运行记录", message: "确定删除这条运行记录吗？已生成的视频和素材会保留。", confirmLabel: "确认删除", tone: "danger" }))) return;
-    await productClient.run.delete(route.projectId, detail.ref);
-    emitToast("已删除运行记录", "info");
+    if (!(await requestConfirm({ title: "从运行列表移除", message: "仅从列表移除。任务、审核记录和已生成的素材都会保留。", confirmLabel: "确认移除" }))) return;
+    try {
+      await productClient.run.delete(route.projectId, detail.ref);
+    } catch (cause) {
+      if (["RUN_DELETE_ACTIVE", "RUN_DELETE_CONFLICT"].includes(normalizeProductError(cause).code)
+        && scope === liveScope.current) void refresh();
+      throw cause;
+    }
+    emitToast("已从运行列表移除", "info");
     if (mounted.current && scope === liveScope.current) navigate({ ...route, run: undefined });
   });
   const retryAndStart = () => mutate(async () => {
@@ -263,7 +197,7 @@ export function useRunsController({ route, navigate }: RunsProps) {
     await productClient.run.resultReviewReset(route.projectId, detail.ref, result.assetId, result.reviewRevision);
     emitToast("已重新打开审核", "info");
   });
-  return { reopenReview, list, detail, results, error: actionError ?? error, missing, loading, detailLoading, busy, filter, action, retryAndStart, remove, retryInput, retryInputAndStart, openShot, reuse, review, selectForShot, selectBatchResults, approveAndSelectForShot, refresh };
+  return { ...reads, reopenReview, list: reads.page, error: actionError, busy, filter, action, retryAndStart, remove, retryInput, retryInputAndStart, openShot, reuse, review, selectForShot, selectBatchResults, approveAndSelectForShot, refresh };
 }
 export type RunsController = ReturnType<typeof useRunsController>;
 

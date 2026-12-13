@@ -2,14 +2,16 @@ import type { CreationAsset, CreationContext, CreationShot, ProductRun } from ".
 
 /** Read model for the storyboard workbench. Derived only from product facade state; never invents shots. */
 export type StoryboardShotStatus = "COMPLETED" | "GENERATING" | "QUEUED" | "PAUSED" | "REVIEW" | "FAILED" | "TODO";
+export type StoryboardRun = Pick<ProductRun, "ref" | "title" | "progress"> & { status: ProductRun["status"] | null };
 export interface StoryboardShot {
   id: string;
   name: string;
   ordinal: number;
   shot: CreationShot | null;
   candidates: CreationAsset[];
-  run: ProductRun | null;
+  run: StoryboardRun | null;
   status: StoryboardShotStatus;
+  startBlocked?: boolean;
   error?: string;
 }
 export const storyboardStatusLabels: Record<StoryboardShotStatus, string> = { COMPLETED: "已选用", GENERATING: "生成中", QUEUED: "排队中", PAUSED: "已暂停", REVIEW: "待选用", FAILED: "失败", TODO: "待制作" };
@@ -19,14 +21,15 @@ export function selectedResultRejected(item: Pick<StoryboardShot, "shot" | "cand
 }
 export function storyboardStatusText(item: StoryboardShot) {
   if (item.error) return "读取失败";
+  if (item.status === "PAUSED" && item.startBlocked) return "已暂停（请检查启动原因）";
   return item.status === "COMPLETED" && selectedResultRejected(item) ? "已选用（已退回）" : storyboardStatusLabels[item.status];
 }
-export function deriveStoryboardStatus(shot: CreationShot | null, candidates: CreationAsset[], run: ProductRun | null, taskStatus?: string|null): StoryboardShotStatus {
+export function deriveStoryboardStatus(shot: CreationShot | null, candidates: CreationAsset[], run: StoryboardRun | null, taskStatus?: string|null): StoryboardShotStatus {
   if (run?.status === "QUEUED") return "QUEUED";
   if (run?.status === "PAUSED") return "PAUSED";
   if (run?.status === "RUNNING") return "GENERATING";
   if (run?.status === "FAILED") return "FAILED";
-  if (!run) {
+  if (!run?.status) {
     if (taskStatus === "FAILED") return "FAILED";
     if (["RUNNING","CANCEL_REQUESTED","COLLECTING"].includes(taskStatus ?? "")) return "GENERATING";
     if (["CREATED","VALIDATING","PREPARING","QUEUED"].includes(taskStatus ?? "")) return "QUEUED";
@@ -35,11 +38,11 @@ export function deriveStoryboardStatus(shot: CreationShot | null, candidates: Cr
   if (candidates.length) return "REVIEW";
   return "TODO";
 }
-export function runPercent(run: ProductRun | null): number | null {
+export function runPercent(run: StoryboardRun | null): number | null {
   if (!run || !run.progress.total) return null;
   return Math.round(((run.progress.succeeded + run.progress.failed + run.progress.cancelled) / run.progress.total) * 100);
 }
-export function runProgressText(run: ProductRun | null) { return run ? `已处理 ${run.progress.succeeded+run.progress.failed+run.progress.cancelled}/${run.progress.total} 项` : "暂无任务进度"; }
+export function runProgressText(run: StoryboardRun | null) { return run ? `已处理 ${run.progress.succeeded+run.progress.failed+run.progress.cancelled}/${run.progress.total} 项` : "暂无任务进度"; }
 export function coverAsset(item: Pick<StoryboardShot, "candidates">): CreationAsset | undefined {
   return item.candidates.find(asset => asset.selected) ?? item.candidates.find(asset => asset.thumbnailBytes?.length) ?? item.candidates[0];
 }

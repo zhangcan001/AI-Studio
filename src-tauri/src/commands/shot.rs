@@ -382,6 +382,7 @@ fn map_shot_error(error: ShotServiceError) -> AppError {
     match error {
         ShotServiceError::InvalidInput(message) => AppError::invalid_input(message),
         ShotServiceError::NotFound(id) => AppError::database(format!("shot {id} was not found")),
+        ShotServiceError::ResultRejected => AppError::invalid_input("此结果已退回，不能选用"),
         ShotServiceError::Repository(error) => map_repository_error(&error),
         ShotServiceError::TaskView(message) => AppError::internal(message),
     }

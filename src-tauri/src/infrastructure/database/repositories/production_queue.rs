@@ -10,6 +10,7 @@ use crate::application::ports::{
 use crate::application::production_batch_runbook_service::{
     ProductionBatchRunbookRepository, ProductionBatchRunbookSourceRow,
 };
+use crate::application::production_queue_service::set_retry_identity;
 use crate::domain::{
     PreparationSnapshotRecord, PreparedShotBatchRecord, ProductionBatch, ProductionBatchDetail,
     ProductionBatchId, ProductionBatchItem, ProductionBatchItemId, ProductionBatchItemStatus,
@@ -113,7 +114,9 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
              SELECT id, project_id, 'WAITING', NULL, ?, ?
              FROM production_batches
              WHERE id = ? AND project_id = ? AND status = 'READY' AND archived_at IS NULL
-             ON CONFLICT(batch_id) DO NOTHING",
+             ON CONFLICT(batch_id) DO UPDATE SET state = 'WAITING', last_error = NULL,
+                 requested_at = excluded.requested_at, updated_at = excluded.updated_at
+             WHERE production_deferred_starts.state = 'BLOCKED'",
         )
         .bind(format_datetime(at))
         .bind(format_datetime(at))
@@ -240,7 +243,8 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
                state = 'BLOCKED',
                last_error = excluded.last_error,
                updated_at = excluded.updated_at
-             WHERE production_deferred_starts.project_id = excluded.project_id",
+             WHERE production_deferred_starts.project_id = excluded.project_id
+                 AND production_deferred_starts.state = 'BLOCKED'",
         )
         .bind(&detail)
         .bind(format_datetime(at))
@@ -334,6 +338,96 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         rows.into_iter().map(BatchRow::try_into_domain).collect()
     }
 
+    async fn list_run_details(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ProductionBatchDetail>, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let batches = sqlx::query_as::<_, BatchRow>(
+            "SELECT id, project_id, name, status, continue_on_failure, archived_at, created_at, updated_at
+             FROM production_batches WHERE project_id=? AND archived_at IS NULL ORDER BY updated_at DESC, id ASC",
+        ).bind(project_id).fetch_all(&mut *tx).await.map_err(map_sqlx_error)?;
+        let items = sqlx::query_as::<_, ItemRow>(
+            "SELECT i.id, i.batch_id, i.ordinal, i.workflow_version_id, i.recipe_id, i.values_json, i.status,
+                    i.task_id, i.retry_of_item_id, i.error_code, i.error_message, i.created_at, i.updated_at
+             FROM production_batches b JOIN production_batch_items i ON i.batch_id=b.id
+             WHERE b.project_id=? AND b.archived_at IS NULL ORDER BY i.batch_id, i.ordinal",
+        ).bind(project_id).fetch_all(&mut *tx).await.map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        let mut grouped = std::collections::HashMap::<String, Vec<ProductionBatchItem>>::new();
+        for item in items {
+            grouped
+                .entry(item.batch_id.clone())
+                .or_default()
+                .push(item.try_into_domain()?);
+        }
+        batches
+            .into_iter()
+            .map(|batch| {
+                let items = grouped.remove(&batch.id).unwrap_or_default();
+                Ok(ProductionBatchDetail {
+                    batch: batch.try_into_domain()?,
+                    items,
+                })
+            })
+            .collect()
+    }
+
+    async fn run_deferred_states(
+        &self,
+        project_id: &str,
+        _batches: &[ProductionBatchDetail],
+    ) -> Result<Vec<(String, String, Option<String>)>, RepositoryError> {
+        sqlx::query_as(
+            "SELECT d.batch_id, d.state, d.last_error
+             FROM production_deferred_starts d JOIN production_batches b ON b.id=d.batch_id
+             WHERE b.project_id=? AND d.project_id=b.project_id AND b.archived_at IS NULL",
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)
+    }
+
+    async fn run_task_parents(
+        &self,
+        project_id: &str,
+        task_ids: &[String],
+    ) -> Result<
+        Vec<crate::application::ports::production_queue_repository::ProjectTaskParent>,
+        RepositoryError,
+    > {
+        use crate::application::ports::production_queue_repository::ProjectTaskParent;
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::to_string(task_ids).map_err(|error| {
+            RepositoryError::serialization("run parent tasks", error.to_string())
+        })?;
+        let rows = sqlx::query_as::<_, (String, String, String, bool)>(
+            "SELECT i.task_id, b.id, i.id, b.history_hidden_at IS NOT NULL
+             FROM production_batch_items i JOIN production_batches b ON b.id=i.batch_id
+             WHERE i.task_id IN (SELECT value FROM json_each(?)) AND b.project_id=?
+             ORDER BY b.updated_at DESC, b.id ASC, i.ordinal ASC",
+        )
+        .bind(ids)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(task_id, batch_id, item_id, history_hidden)| ProjectTaskParent {
+                    task_id,
+                    batch_id,
+                    item_id,
+                    history_hidden,
+                },
+            )
+            .collect())
+    }
+
     async fn list_running(&self) -> Result<Vec<ProductionBatch>, RepositoryError> {
         let rows = sqlx::query_as::<_, BatchRow>(
             "SELECT id, project_id, name, status, continue_on_failure, archived_at, created_at, updated_at
@@ -395,6 +489,57 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
             .collect()
     }
 
+    async fn active_count_for_memory_release(
+        &self,
+        ignore_pending_batch: Option<&str>,
+    ) -> Result<usize, RepositoryError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM production_batch_items
+             WHERE (status NOT IN ('SUCCEEDED','FAILED','CANCELLED','SKIPPED') OR
+                    (status = 'FAILED' AND (
+                        error_code IN ('SUBMISSION_STATE_UNCERTAIN','QUEUE_DISPATCH_UNCERTAIN','COMFY_STREAM_DISCONNECTED')
+                        OR (error_code = 'COMFY_OFFLINE' AND
+                            error_message LIKE 'POST /prompt submission outcome is unknown for execution %')
+                    )))
+               AND (?1 IS NULL OR batch_id <> ?1 OR status <> 'PENDING' OR task_id IS NOT NULL)",
+        )
+        .bind(ignore_pending_batch)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    }
+
+    async fn memory_release_checkpoint(
+        &self,
+        project_id: &str,
+        batch_id: &ProductionBatchId,
+        item_id: &ProductionBatchItemId,
+    ) -> Result<
+        Option<crate::application::ports::production_queue_repository::MemoryReleaseCheckpoint>,
+        RepositoryError,
+    > {
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT b.status, b.updated_at, i.updated_at
+             FROM production_batches b JOIN production_batch_items i ON i.batch_id = b.id
+             WHERE b.project_id = ? AND b.id = ? AND i.id = ? AND b.archived_at IS NULL
+               AND i.status IN ('SUCCEEDED','FAILED','CANCELLED','SKIPPED')",
+        )
+        .bind(project_id)
+        .bind(batch_id.as_str())
+        .bind(item_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        Ok(row.map(|(batch_status, batch_revision, item_revision)| {
+            crate::application::ports::production_queue_repository::MemoryReleaseCheckpoint {
+                batch_status,
+                batch_revision,
+                item_revision,
+            }
+        }))
+    }
+
     async fn find_detail(
         &self,
         project_id: &str,
@@ -404,41 +549,10 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
         // item transitions settle the batch status in the same write
         // transaction, so two independent reads could otherwise observe a
         // torn state (old batch status next to newly terminal items).
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(map_sqlx_error)?;
-        let batch = sqlx::query_as::<_, BatchRow>(
-            "SELECT id, project_id, name, status, continue_on_failure, archived_at, created_at, updated_at
-             FROM production_batches WHERE project_id = ? AND id = ?",
-        )
-        .bind(project_id)
-        .bind(batch_id.as_str())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(map_sqlx_error)?;
-        let Some(batch) = batch else {
-            transaction.commit().await.map_err(map_sqlx_error)?;
-            return Ok(None);
-        };
-        let items = sqlx::query_as::<_, ItemRow>(
-            "SELECT id, batch_id, ordinal, workflow_version_id, recipe_id, values_json, status,
-                    task_id, retry_of_item_id, error_code, error_message, created_at, updated_at
-             FROM production_batch_items WHERE batch_id = ? ORDER BY ordinal ASC",
-        )
-        .bind(batch_id.as_str())
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(map_sqlx_error)?;
+        let mut transaction = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let detail = load_batch_detail(&mut transaction, project_id, batch_id).await?;
         transaction.commit().await.map_err(map_sqlx_error)?;
-        Ok(Some(ProductionBatchDetail {
-            batch: batch.try_into_domain()?,
-            items: items
-                .into_iter()
-                .map(ItemRow::try_into_domain)
-                .collect::<Result<Vec<_>, _>>()?,
-        }))
+        Ok(detail)
     }
 
     async fn set_batch_status(
@@ -841,7 +955,9 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
             .await
             .map_err(map_sqlx_error)?;
         let result = sqlx::query(
-            "UPDATE production_batches SET archived_at = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+            "UPDATE production_batches SET archived_at = ?1, updated_at = ?2,
+             history_hidden_at = CASE WHEN ?1 IS NULL THEN NULL ELSE history_hidden_at END
+             WHERE project_id = ?3 AND id = ?4",
         )
         .bind(archived_at.map(format_datetime))
         .bind(format_datetime(updated_at))
@@ -861,16 +977,82 @@ impl ProductionQueueRepository for SqliteProductionQueueRepository {
 
     async fn delete_batch(
         &self,
-        project_id: &str,
-        batch_id: &ProductionBatchId,
+        expected: &ProductionBatchDetail,
+        policy: crate::application::ports::production_queue_repository::BatchDeletePolicy,
     ) -> Result<bool, RepositoryError> {
-        let result = sqlx::query("DELETE FROM production_batches WHERE project_id = ? AND id = ?")
-            .bind(project_id)
-            .bind(batch_id.as_str())
-            .execute(&self.pool)
+        use crate::application::ports::production_queue_repository::BatchDeletePolicy::*;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
-        Ok(result.rows_affected() > 0)
+        let project = &expected.batch.project_id;
+        let id = &expected.batch.id;
+        let current = load_batch_detail(&mut tx, project, id).await?;
+        let admissible = current.as_ref().is_some_and(|current| {
+            current == expected
+                && current.batch.status != ProductionBatchStatus::Running
+                && !current.items.iter().any(|item| {
+                    matches!(
+                        item.status,
+                        ProductionBatchItemStatus::Dispatching
+                            | ProductionBatchItemStatus::Dispatched
+                    )
+                })
+                && match policy {
+                    Archived => current.batch.archived_at.is_some(),
+                    TerminalHistory | HideTerminalHistory => {
+                        current.items.iter().all(|item| item.status.is_terminal())
+                    }
+                    UnstartedImport => {
+                        current.batch.archived_at.is_none()
+                            && current.batch.status == ProductionBatchStatus::Ready
+                            && current.items.iter().all(|item| {
+                                item.status == ProductionBatchItemStatus::Pending
+                                    && item.task_id.is_none()
+                                    && item.retry_of_item_id.is_none()
+                            })
+                    }
+                }
+        });
+        if !admissible {
+            tx.rollback().await.map_err(map_sqlx_error)?;
+            return Ok(false);
+        }
+        if matches!(policy, UnstartedImport) {
+            let deferred: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM production_deferred_starts WHERE project_id = ? AND batch_id = ?)",
+            ).bind(project).bind(id.as_str()).fetch_one(&mut *tx).await.map_err(map_sqlx_error)?;
+            if deferred != 0 {
+                tx.rollback().await.map_err(map_sqlx_error)?;
+                return Ok(false);
+            }
+        }
+        if matches!(policy, HideTerminalHistory) {
+            let changed = sqlx::query(
+                "UPDATE production_batches SET archived_at=COALESCE(archived_at, ?1),
+                 history_hidden_at=COALESCE(history_hidden_at, ?1)
+                 WHERE project_id=?2 AND id=?3",
+            )
+            .bind(format_datetime(chrono::Utc::now()))
+            .bind(project)
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?
+            .rows_affected();
+            delete_deferred_start(&mut tx, project, id).await?;
+            tx.commit().await.map_err(map_sqlx_error)?;
+            return Ok(changed == 1);
+        }
+        let result = sqlx::query("DELETE FROM production_batches WHERE project_id = ? AND id = ?")
+            .bind(project)
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn recover_uncertain_dispatches(
@@ -1334,6 +1516,7 @@ impl ShotBatchRepository for SqliteProductionQueueRepository {
         frozen_item.workflow_version_id = source_item.1;
         frozen_item.recipe_id = source_item.2;
         frozen_item.values_json = source_values;
+        set_retry_identity(&mut frozen_item.values_json, &frozen_item.id);
         let (_, shot_id, stage) = &link[0];
         let stage = ShotStage::try_from_str(stage)
             .map_err(|error| map_domain_error("Shot generation stage", error))?;
@@ -1461,6 +1644,7 @@ impl ShotBatchRepository for SqliteProductionQueueRepository {
             frozen_item.workflow_version_id = source.1;
             frozen_item.recipe_id = source.2;
             frozen_item.values_json = source_values;
+            set_retry_identity(&mut frozen_item.values_json, &frozen_item.id);
             insert_requeue_item_record(&mut transaction, &frozen_item).await?;
 
             if let Some((shot_id, stage)) = links.first() {
@@ -2390,10 +2574,28 @@ mod tests {
                 .unwrap(),
             ("BLOCKED".to_owned(), Some("runtime unavailable".to_owned()))
         );
+        // BLOCKED stays outside the worker's automatic drain. Only an
+        // explicit Start from the owner may re-arm it at the tail.
         assert!(!restarted
-            .enqueue_deferred_start("deferred-owner-a", &a, now)
+            .enqueue_deferred_start("deferred-owner-b", &a, now + chrono::Duration::seconds(2))
             .await
             .unwrap());
+        assert_eq!(restarted.list_deferred_starts().await.unwrap().len(), 1);
+        assert!(restarted
+            .enqueue_deferred_start("deferred-owner-a", &a, now + chrono::Duration::seconds(2))
+            .await
+            .unwrap());
+        let retried = restarted.list_deferred_starts().await.unwrap();
+        assert_eq!(retried.len(), 2);
+        assert_eq!(retried[0].batch_id, b.as_str());
+        assert_eq!(retried[1].batch_id, a.as_str());
+        assert_eq!(
+            restarted
+                .deferred_start_state("deferred-owner-a", &a)
+                .await
+                .unwrap(),
+            Some(("WAITING".to_owned(), None))
+        );
         restarted
             .finish_deferred_start("deferred-owner-a", &a)
             .await
@@ -2465,6 +2667,39 @@ mod tests {
                 "BLOCKED".to_owned(),
                 Some("admission denied: runtime offline".to_owned())
             )
+        );
+        assert!(restarted
+            .enqueue_deferred_start("blocked-owner", &batch, now)
+            .await
+            .unwrap());
+        restarted
+            .enqueue_blocked_deferred_start("blocked-owner", &batch, "old failure", now)
+            .await
+            .unwrap();
+        assert_eq!(
+            restarted
+                .deferred_start_state("blocked-owner", &batch)
+                .await
+                .unwrap(),
+            Some(("WAITING".to_owned(), None)),
+            "an older failure must not replace new intent"
+        );
+
+        let writer = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let detail = tokio::time::timeout(
+            std::time::Duration::from_millis(900),
+            restarted.find_detail("blocked-owner", &batch),
+        )
+        .await;
+        writer.rollback().await.unwrap();
+        assert_eq!(
+            detail
+                .expect("WAL detail reads must not wait for a writer")
+                .unwrap()
+                .expect("batch exists")
+                .batch
+                .id,
+            batch
         );
         pool.close().await;
     }
@@ -2652,19 +2887,84 @@ mod tests {
                 .len(),
             2
         );
-        assert!(reopened.delete_batch("project-1", &batch_id).await.unwrap());
-        assert_eq!(
-            reopened
-                .list_package_bindings("project-1")
+        use crate::application::ports::production_queue_repository::BatchDeletePolicy;
+        for id in [&batch_id, &second_batch_id] {
+            let archived_at = Utc::now();
+            assert!(reopened
+                .set_archived_at("project-1", id, Some(archived_at), archived_at)
+                .await
+                .unwrap());
+            let old = reopened
+                .find_detail("project-1", id)
                 .await
                 .unwrap()
-                .len(),
-            1
-        );
-        assert!(reopened
-            .delete_batch("project-1", &second_batch_id)
-            .await
-            .unwrap());
+                .unwrap();
+            assert!(reopened
+                .set_archived_at(
+                    "project-1",
+                    id,
+                    None,
+                    archived_at + chrono::Duration::seconds(1)
+                )
+                .await
+                .unwrap());
+            assert!(!reopened
+                .delete_batch(&old, BatchDeletePolicy::Archived)
+                .await
+                .unwrap());
+            sqlx::query("UPDATE production_batches SET status='RUNNING' WHERE id=?")
+                .bind(id.as_str())
+                .execute(&reopened_pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE production_batch_items SET status='DISPATCHING' WHERE batch_id=?")
+                .bind(id.as_str())
+                .execute(&reopened_pool)
+                .await
+                .unwrap();
+            assert!(!reopened
+                .delete_batch(&old, BatchDeletePolicy::Archived)
+                .await
+                .unwrap());
+            let live = reopened
+                .find_detail("project-1", id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!reopened
+                .delete_batch(&live, BatchDeletePolicy::UnstartedImport)
+                .await
+                .unwrap());
+            assert_eq!(live.items[0].status, ProductionBatchItemStatus::Dispatching);
+            sqlx::query("UPDATE production_batches SET status='READY' WHERE id=?")
+                .bind(id.as_str())
+                .execute(&reopened_pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE production_batch_items SET status='PENDING' WHERE batch_id=?")
+                .bind(id.as_str())
+                .execute(&reopened_pool)
+                .await
+                .unwrap();
+            let newer = archived_at + chrono::Duration::seconds(2);
+            assert!(reopened
+                .set_archived_at("project-1", id, Some(newer), newer)
+                .await
+                .unwrap());
+            assert!(!reopened
+                .delete_batch(&old, BatchDeletePolicy::Archived)
+                .await
+                .unwrap());
+            let current = reopened
+                .find_detail("project-1", id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(reopened
+                .delete_batch(&current, BatchDeletePolicy::Archived)
+                .await
+                .unwrap());
+        }
         assert!(reopened
             .list_package_bindings("project-1")
             .await
@@ -4516,4 +4816,39 @@ mod tests {
             updated_at: Utc.with_ymd_and_hms(2026, 8, 17, 1, 0, 0).unwrap(),
         }
     }
+}
+
+async fn load_batch_detail(
+    connection: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    batch_id: &ProductionBatchId,
+) -> Result<Option<ProductionBatchDetail>, RepositoryError> {
+    let batch = sqlx::query_as::<_, BatchRow>(
+            "SELECT id, project_id, name, status, continue_on_failure, archived_at, created_at, updated_at
+             FROM production_batches WHERE project_id = ? AND id = ?",
+        )
+        .bind(project_id)
+        .bind(batch_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(map_sqlx_error)?;
+    let Some(batch) = batch else {
+        return Ok(None);
+    };
+    let items = sqlx::query_as::<_, ItemRow>(
+        "SELECT id, batch_id, ordinal, workflow_version_id, recipe_id, values_json, status,
+                    task_id, retry_of_item_id, error_code, error_message, created_at, updated_at
+             FROM production_batch_items WHERE batch_id = ? ORDER BY ordinal ASC",
+    )
+    .bind(batch_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(Some(ProductionBatchDetail {
+        batch: batch.try_into_domain()?,
+        items: items
+            .into_iter()
+            .map(ItemRow::try_into_domain)
+            .collect::<Result<Vec<_>, _>>()?,
+    }))
 }

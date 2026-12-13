@@ -99,6 +99,7 @@ def make_document(assets):
 
             beat(1, 0, cut, action, before, after, camera)
             if group == "continuity":
+                clip["continuity"]["render_handoffs"] = True
                 if index == 3:
                     beat(2, cut, 6000, "The window swings open.", after, "Window open at dawn.",
                          "Cut to the matching closer angle.")
@@ -281,7 +282,7 @@ class Regressions(unittest.TestCase):
     def test_chunk_by_serialized_size_preserves_order_and_unicode(self):
         doc, entities, media = self.compile(lambda doc: None)
         template = doc["clips"][0]
-        doc["clips"] = [dict(template, id=f"clip-{i}", name=f"Scene {i}", final_prompt="镜" * 8000)
+        doc["clips"] = [dict(template, id=f"clip-{i}", name=f"S1-{101 - i:03}", final_prompt="镜" * 8000)
                         for i in range(101)]
         profile = {"text": {"workflowVersionId": "wfv-test", "recipeId": "rcp-test"}}
         out = self.root / "split"
@@ -291,10 +292,13 @@ class Regressions(unittest.TestCase):
         for folder in folders:
             path = out / folder / "manifest.json"
             self.assertLessEqual(path.stat().st_size, 1024 * 1024)
-            chunk = director.load(path)["shots"]
+            manifest = director.load(path)
+            self.assertEqual(manifest["shotOrder"], "manifest")
+            chunk = manifest["shots"]
             self.assertLessEqual(len(chunk), 100)
             rows.extend(chunk)
         self.assertEqual([r["id"] for r in rows], [clip["id"] for clip in doc["clips"]])
+        self.assertEqual([r["name"] for r in rows], [clip["name"] for clip in doc["clips"]])
         self.assertTrue(all(r["prompt"] == "镜" * 8000 for r in rows))
 
     def test_installed_profile_requires_active_exact_product_pairs(self):
@@ -384,6 +388,75 @@ class Regressions(unittest.TestCase):
         wrong.write_text("hash matches this plain text", encoding="utf-8")
         with self.assertRaises((ValueError, subprocess.SubprocessError)):
             self.compile(lambda doc: doc["assets"][0].update(path=wrong.name, sha256=director.file_hash(wrong)))
+
+
+class HandoffRegressions(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.doc = make_document(make_assets(self.root))
+        self.doc["clips"] = [c for c in self.doc["clips"] if c["id"] == "continuity-01"]
+        self.doc["user_intent"]["locked_dialogue"] = []
+        self.clip = self.doc["clips"][0]
+
+    def linked(self, state="The cup rests in her left hand."):
+        next_clip = copy.deepcopy(self.clip)
+        next_clip.update(id="next", name="Next")
+        next_clip["continuity"]["from_previous"] = self.clip["id"]
+        self.clip["shots"][-1]["after_state"] = state
+        next_clip["shots"][0]["before_state"] = state
+        self.doc["clips"].append(next_clip)
+        return next_clip
+
+    def prompts(self):
+        return [c["final_prompt"] for c in director.compile_document(self.doc, self.root)[0]["clips"]]
+
+    def test_intra_clip_cue_is_at_cut_only(self):
+        expected = self.clip["shots"][1]["before_state"]
+        first, second = [line for line in self.prompts()[0].splitlines() if "[Shot " in line]
+        self.assertNotIn("Opening state:", first)
+        self.assertIn("[Shot 2] At 00:04.000,", second)
+        self.assertIn("Opening state: " + expected, second)
+
+    def test_linked_opening_preserves_the_prop_and_its_holder(self):
+        self.linked()
+        first, next_prompt = self.prompts()
+        self.assertNotIn("The cup rests in her left hand.", first)
+        self.assertIn("Opening state: The cup rests in her left hand.", next_prompt.splitlines()[0])
+        self.assertNotIn("left hand..", next_prompt)
+
+    def test_conflicting_handoff_names_its_exact_boundary(self):
+        self.linked()["shots"][0]["before_state"] = "The cup is on the table."
+        with self.assertRaisesRegex(ValueError, "continuity-01 -> next/s1"):
+            self.prompts()
+
+    def test_opt_out_keeps_existing_prompt_byte_for_byte(self):
+        self.clip["continuity"].pop("render_handoffs")
+        original = self.prompts()[0]
+        self.assertNotIn("Opening state:", original)
+        self.clip["continuity"]["render_handoffs"] = False
+        self.assertEqual(self.prompts()[0], original)
+
+    def test_material_placeholder_cannot_leak_across_clip_boundary(self):
+        self.linked("The cup rests beside {{asset:missing}}.")
+        with self.assertRaisesRegex(ValueError, "Unbound reference missing in next"):
+            self.prompts()
+
+    def test_handoff_only_subject_gets_correct_label_after_reference_reordering(self):
+        assets = make_assets(self.root)
+        doc = make_document(assets)
+        clips = [c for c in doc["clips"] if c["id"] in ("reference-01", "reference-02")]
+        doc["clips"] = clips
+        doc["user_intent"]["locked_dialogue"] = []
+        state = "{{subject:Blue}} stands at frame left."
+        clips[0]["shots"][-1]["after_state"] = state
+        clips[1]["shots"][0]["before_state"] = state
+        clips[1]["continuity"].update(from_previous=clips[0]["id"], render_handoffs=True)
+        clips[1]["shots"][0]["description"] = "{{subject:Amber}} steps forward."
+        compiled = director.compile_document(doc, self.root)[0]["clips"][1]["final_prompt"]
+        self.assertIn("drawing appearance from <Picture 2>", compiled)
+        self.assertIn("Opening state: <Subject 1> stands at frame left.", compiled)
 
 
 if __name__ == "__main__":

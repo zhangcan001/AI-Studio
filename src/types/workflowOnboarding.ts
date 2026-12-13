@@ -394,7 +394,41 @@ export interface WorkflowOnboardingValidationView {
   issues: string[];
 }
 
+export interface WorkflowReuseCandidateView {
+  workflowId: string;
+  workflowVersionId: string;
+  recipeId: string;
+  name: string;
+  workflowVersion: string;
+  recipeVersion: string;
+  category: string;
+  mode: string;
+}
+
+export interface WorkflowReuseResultView {
+  candidate: WorkflowReuseCandidateView;
+  runnable: boolean;
+  capability: CapabilityCheckView;
+}
+
+export interface WorkflowPackageInstallView {
+  status: "INSTALLED" | "ALREADY_INSTALLED";
+  name: string;
+  category: string;
+  workflowVersionId: string;
+  recipeId: string;
+  workflowVersion: string;
+  recipeVersion: string;
+  enabled: boolean;
+  runnable: boolean;
+  canRecheck: boolean;
+  isCurrent: boolean;
+  capability: string;
+  issues: CapabilityIssueView[];
+}
+
 export interface WorkflowOnboardingDraftView {
+  reuseCandidates?: WorkflowReuseCandidateView[];
   draftId: string;
   workflowSha256: string;
   rawSha256?: string;

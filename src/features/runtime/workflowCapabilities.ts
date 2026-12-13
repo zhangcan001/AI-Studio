@@ -1,14 +1,7 @@
 import type { DraftValue, GenerationValues, RecipeField, RecipeViewModel } from "../../types/generation";
-import { h3ModeSupported, h3RecipeContract } from "../assets/assetVideoBatch";
+import { h3ModeSupported, h3RecipeContract, type H3GenerationMode } from "./h3RecipeContract";
 
-export type H3CompatibleMode =
-  | "FL2VA_TEXT_TO_VIDEO"
-  | "FL2VA_IMAGE_TO_VIDEO"
-  | "FL2VA_FIRST_LAST"
-  | "REF2VA_IMAGE"
-  | "REF2VA_AUDIO"
-  | "REF2VA_IMAGE_AUDIO"
-  | "REF2VA_VIDEO_IMAGE";
+export type H3CompatibleMode = H3GenerationMode;
 
 export type VideoCompatibleMode = H3CompatibleMode | "CUSTOM_VIDEO";
 

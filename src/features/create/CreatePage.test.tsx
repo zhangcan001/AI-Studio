@@ -17,7 +17,15 @@ import { fromLegacyLocation, toLegacyLocation } from "../../app/routes/legacyAda
 import { resolveCreateReadinessAction, focusCreateInput } from "./createReadinessAction";
 import { promptText, setPrompt } from "./composerTestUtils";
 const api = vi.hoisted(() => ({ get: vi.fn(), workbench: vi.fn(), generatorsList: vi.fn(), createShot: vi.fn(), referencesSet: vi.fn(), selectResult: vi.fn(), readinessGet: vi.fn(), generate: vi.fn(), runGet: vi.fn(), retry: vi.fn(), libraryGet: vi.fn(), bindingSet: vi.fn(), runList: vi.fn(), resultsGet: vi.fn() }));
-vi.mock("../../product/client", () => ({ productClient: {storyEntities:{list:vi.fn(async()=>[]),listForShot:vi.fn(async()=>[]),bindShot:vi.fn(async()=>[]),create:vi.fn(),update:vi.fn(),delete:vi.fn(),get:vi.fn()}, creation: { ...api, mediaUrl: (_p: string, _id: string) => "http://fixture.invalid/video" }, run: { get: api.runGet, retry: api.retry, list: api.runList, resultsGet: api.resultsGet }, library: {get: api.libraryGet, imageGet: vi.fn(async () => [137, 80, 78, 71]), list: vi.fn(async () => ({ items: [], nextCursor: null, coverage: "complete-category", coverageMessage: "" })), tagsList: vi.fn(async () => [])}, project: { generatorBindingSet: api.bindingSet } } }));
+vi.mock("../../product/client", () => ({ productClient: {storyEntities:{list:vi.fn(async()=>[]),listForShot:vi.fn(async()=>[]),bindShot:vi.fn(async()=>[]),create:vi.fn(),update:vi.fn(),delete:vi.fn(),get:vi.fn()}, creation: { ...api, mediaUrl: (_p: string, _id: string) => "http://fixture.invalid/video" }, run: { get: api.runGet, retry: api.retry, list: api.runList, resultsGet: api.resultsGet,
+  page: async (request: import("../../product/types").RunPageRequest) => {
+    const page = await api.runList(request.projectId,request.filter,request.cursor);
+    return {...page,items:page.items.map((item:ProductRun)=>({...item,resultCount:item.resultsSummary.length,startDisposition:null,integrity:"ok"}))};
+  },
+  shotStates: async (projectId:string, ids:string[]) => ({projectId,unlocatedActiveCount:0,items:ids.map(shotId=>({
+    shotId, runRef:null,taskId:null,state:null,resultRevision:"fixture",title:"",progress:{total:0,succeeded:0,failed:0,cancelled:0}
+  }))})
+}, library: {get: api.libraryGet, imageGet: vi.fn(async () => [137, 80, 78, 71]), list: vi.fn(async () => ({ items: [], nextCursor: null, coverage: "complete-category", coverageMessage: "" })), tagsList: vi.fn(async () => [])}, project: { generatorBindingSet: api.bindingSet } } }));
 const prompt = { type: "textarea", key: "prompt", label: "Prompt", required: true, default: "" } as const;
 const negative = { ...prompt, key: "negative_prompt", label: "Negative prompt", required: false };
 const params = [{ type: "integer", key: "width", label: "Width", required: true, default: 640, min: 64, max: 1920, step: 8 }, { type: "integer", key: "height", label: "Height", required: true, default: 480 }, { type: "integer", key: "duration_seconds", label: "Duration", required: true, default: 5, min: 1, max: 10 }, { type: "number", key: "cfg", label: "CFG", required: false, default: 1.5 }, { type: "seed", key: "seed", label: "Seed", defaultMode: "random" }] satisfies GeneratorOption["fields"];
@@ -771,4 +779,80 @@ it.each(["existing","new"])("R28: StrictMode preserves picker intent until expli
  await act(async()=>{if(kind==="existing")await h.result.current.selectShot("shot1");else await h.result.current.createShot();});
  const target=kind==="existing"?"shot1":"new-shot";expect(useStudioStore.getState().pendingRunIntent?.target?.shotId).toBe(target);expect(navigate).toHaveBeenCalledWith(expect.objectContaining({shotId:target}));
  await act(async()=>h.unmount());expect(useStudioStore.getState().pendingRunIntent?.target?.shotId).toBe(target);
+});
+
+describe("A1 · reopen the same shot after a storyboard save", () => {
+  const alternate = option("alternate-opaque", [prompt, ...params]);
+  const official = (text: string, duration: number, selectionRef: string) => {
+    const next = context("video");
+    Object.assign(next.selectedShot!, {
+      prompt: text, selectionRef, values: { duration_seconds: { type: "integer", value: duration } },
+    });
+    api.get.mockResolvedValue(next);
+    api.generatorsList.mockResolvedValue([videos[0], alternate]);
+  };
+
+  it("uses the current official prompt, duration and generator for display and the real Generate button", async () => {
+    official("Formal A", 5, "t2v-opaque");
+    const view = render(<Host />);
+    await loaded();
+    expect(promptText()).toBe("Formal A");
+    view.unmount();
+    official("Formal B", 8, "alternate-opaque");
+    render(<Host />);
+    await loaded();
+    expect(promptText()).toBe("Formal B");
+    expect(screen.getByLabelText("选择生成器")).toHaveProperty("value", "alternate-opaque");
+    expect(useStudioStore.getState().values.duration_seconds).toEqual({ type: "integer", value: 8 });
+    await readyToGenerate();
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+    await waitFor(() => expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({
+      selectionRef: "alternate-opaque", values: expect.objectContaining({
+        prompt: { type: "string", value: "Formal B" }, duration_seconds: { type: "integer", value: 8 },
+      }),
+    })));
+  });
+
+  it("keeps a late acceptance as a receipt without replacing edits made on a subsequent visit", async () => {
+    let finish!: (ack: CreationAccepted) => void;
+    api.generate.mockImplementationOnce(() => new Promise<CreationAccepted>(resolve => { finish = resolve; }));
+    official("Formal A", 5, "t2v-opaque");
+    const first = render(<Host />);
+    await readyToGenerate();
+    fireEvent.click(screen.getByRole("button", { name: "生成" }));
+    await waitFor(() => expect(api.generate).toHaveBeenCalledTimes(1));
+    first.unmount();
+    official("Formal B", 8, "alternate-opaque");
+    render(<Host />);
+    await loaded();
+    expect(promptText()).toBe("Formal B");
+    setPrompt("Unsent C");
+    await act(async () => finish({ accepted: true, runRef: { source: "queue-batch", id: "original" }, startOutcome: "STARTED", startIssue: null }));
+    expect(promptText()).toBe("Unsent C");
+    expect(useStudioStore.getState().draftDirty).toBe(true);
+    expect(useStudioStore.getState().creationReceipts[JSON.stringify(["project", "shot1", "video"])].runRef.id).toBe("original");
+  });
+
+  it("retains a real edit, exposes the changed official version and allows cancelling generation", async () => {
+    official("Formal A", 5, "t2v-opaque");
+    const first = render(<Host />);
+    await loaded();
+    setPrompt("Unsent draft");
+    first.unmount();
+    official("Formal B", 8, "alternate-opaque");
+    render(<Host />);
+    await loaded();
+    expect(promptText()).toBe("Unsent draft");
+    expect(screen.getByText(/正式分镜已更新/)).toBeTruthy();
+    expect(screen.getByText("正式提示词：Formal B")).toBeTruthy();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      await readyToGenerate();
+      fireEvent.click(screen.getByRole("button", { name: "生成" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(api.generate).not.toHaveBeenCalled();
+      expect(promptText()).toBe("Unsent draft");
+      expect(useStudioStore.getState().draftDirty).toBe(true);
+    } finally { confirm.mockRestore(); }
+  });
 });

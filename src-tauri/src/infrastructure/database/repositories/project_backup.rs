@@ -7,6 +7,7 @@ use crate::application::ports::{
     RepositoryError,
 };
 use crate::application::project_backup_service::*;
+use crate::infrastructure::database::repositories::map_sqlx_error;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -59,7 +60,7 @@ impl ProjectBackupRepository for SqliteProjectBackupRepository {
              prompt_id, queue_number, progress_mode, progress_current, progress_total,
              current_node_id, error_code, error_message, raw_error_json, created_at,
              queued_at, started_at, finished_at, submission_idempotency_key, submission_attempt,
-             parent_task_id FROM tasks WHERE project_id = ? ORDER BY created_at, id",
+             parent_task_id, hidden_at FROM tasks WHERE project_id = ? ORDER BY created_at, id",
         )
         .bind(project_id)
         .fetch_all(&mut *transaction)
@@ -100,16 +101,28 @@ impl ProjectBackupRepository for SqliteProjectBackupRepository {
             .filter(|task| included_task_ids.contains(&task.id))
             .map(BackupTask::try_from)
             .collect::<Result<Vec<_>, _>>()?;
-        let task_events = query_task_events(&mut transaction, &included_task_ids).await?;
-        let snapshots = query_snapshots(&mut transaction, &included_task_ids).await?;
-        let mappings = query_mappings(&mut transaction, &included_task_ids).await?;
+        let task_ids_json = serde_json::to_string(&included_task_ids)
+            .map_err(|error| RepositoryError::integrity(error.to_string()))?;
+        let task_events = query_task_events(&mut transaction, &task_ids_json).await?;
+        let snapshots = query_snapshots(&mut transaction, &task_ids_json).await?;
+        let mappings = query_mappings(&mut transaction, &task_ids_json).await?;
         let presets = query_presets(&mut transaction, project_id).await?;
         let prompt_entries = query_prompt_entries(&mut transaction, project_id).await?;
         let prompt_versions = query_prompt_versions(&mut transaction, project_id).await?;
         let batches = query_batches(&mut transaction, project_id).await?;
         let production_package_batch_bindings =
             query_production_package_batch_bindings(&mut transaction, project_id).await?;
-        let items = query_batch_items(&mut transaction, &batches).await?;
+        let items = query_batch_items(&mut transaction, project_id).await?;
+        tracing::debug!(
+            task_count = included_task_ids.len(),
+            batch_count = batches.len(),
+            event_count = task_events.len(),
+            snapshot_count = snapshots.len(),
+            output_count = mappings.len(),
+            item_count = items.len(),
+            relation_query_groups = 4,
+            "project backup snapshot related records"
+        );
         let preparation_snapshots =
             query_production_preparation_snapshots(&mut transaction, project_id).await?;
         let benchmark_experiments =
@@ -254,6 +267,13 @@ impl ProjectBackupRepository for SqliteProjectBackupRepository {
         let shot_profile_bindings =
             query_shot_profile_bindings(&mut transaction, project_id).await?;
         let story_entities = query_story_entities(&mut transaction, project_id).await?;
+        let missing_images = missing_story_images(&story_entities, &included_asset_ids);
+        if !missing_images.is_empty() {
+            return Err(RepositoryError::integrity(format!(
+                "未导出归档，以下角色或场景的图片不会被完整备份：{}。请等待相关任务完成；若图片已缺失，请先修复引用。",
+                missing_images.join("；")
+            )));
+        }
         let shot_story_entity_bindings =
             query_shot_story_entity_bindings(&mut transaction, project_id).await?;
         let shot_reference_set_bindings =
@@ -670,6 +690,7 @@ struct DbTask {
     submission_idempotency_key: Option<String>,
     submission_attempt: Option<i64>,
     parent_task_id: Option<String>,
+    hidden_at: Option<String>,
     workflow_id: String,
     workflow_version_id: String,
     recipe_id: String,
@@ -717,6 +738,7 @@ impl TryFrom<DbTask> for BackupTask {
             submission_idempotency_key: task.submission_idempotency_key,
             submission_attempt: task.submission_attempt,
             parent_task_id: task.parent_task_id,
+            hidden_at: task.hidden_at,
             workflow_id: task.workflow_id,
             workflow_version_id: task.workflow_version_id,
             recipe_id: task.recipe_id,
@@ -933,6 +955,7 @@ struct DbBatch {
     status: String,
     continue_on_failure: i64,
     archived_at: Option<String>,
+    history_hidden_at: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -1226,8 +1249,27 @@ fn parse_string_array(value: Option<&str>, label: &str) -> Result<Vec<String>, R
         .collect()
 }
 
-fn resolve_mapped_id(map: &HashMap<String, String>, id: &str) -> String {
-    map.get(id).cloned().unwrap_or_else(|| id.to_owned())
+#[derive(Default)]
+struct RestoredWorkflowIds {
+    versions: HashMap<String, String>,
+    recipes: HashMap<String, HashMap<String, String>>,
+}
+
+impl RestoredWorkflowIds {
+    fn version(&self, id: &str) -> String {
+        self.versions
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    fn recipe(&self, source_version: &str, id: &str) -> String {
+        self.recipes
+            .get(source_version)
+            .and_then(|recipes| recipes.get(id))
+            .cloned()
+            .unwrap_or_else(|| id.to_owned())
+    }
 }
 
 fn remap_exact_string_ids(value: &mut Value, ids: &HashMap<String, String>) {
@@ -1652,46 +1694,48 @@ fn collect_workflow_refs(tasks: &[BackupTask]) -> Vec<WorkflowReference> {
 
 async fn query_task_events(
     transaction: &mut Transaction<'_, Sqlite>,
-    task_ids: &HashSet<String>,
+    task_ids_json: &str,
 ) -> Result<Vec<BackupTaskEvent>, RepositoryError> {
-    let mut result = Vec::new();
-    for task_id in task_ids {
-        let rows = sqlx::query_as::<_, DbTaskEvent>(
-            "SELECT id, task_id, sequence, event_type, payload_json, created_at FROM task_events WHERE task_id = ? ORDER BY sequence",
-        )
-        .bind(task_id)
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
-        for row in rows {
-            result.push(BackupTaskEvent {
+    let rows = sqlx::query_as::<_, DbTaskEvent>(
+        "SELECT id, task_id, sequence, event_type, payload_json, created_at
+         FROM task_events WHERE task_id IN (SELECT value FROM json_each(?))
+         ORDER BY task_id, sequence, id",
+    )
+    .bind(task_ids_json)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|error| RepositoryError::database(error.to_string()))?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(BackupTaskEvent {
                 id: row.id,
                 task_id: row.task_id,
                 sequence: row.sequence,
                 event_type: row.event_type,
                 payload: parse_optional_value(row.payload_json.as_deref(), "任务事件")?,
                 created_at: row.created_at,
-            });
-        }
-    }
-    Ok(result)
+            })
+        })
+        .collect()
 }
 
 async fn query_snapshots(
     transaction: &mut Transaction<'_, Sqlite>,
-    task_ids: &HashSet<String>,
+    task_ids_json: &str,
 ) -> Result<Vec<BackupSnapshot>, RepositoryError> {
-    let mut result = Vec::new();
-    for task_id in task_ids {
-        let row = sqlx::query_as::<_, DbSnapshot>(
-            "SELECT id, task_id, workflow_json, recipe_yaml, user_inputs_json, resolved_inputs_json, model_version_id, prompt_version_id, created_at FROM generation_snapshots WHERE task_id = ?",
-        )
-        .bind(task_id)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
-        if let Some(row) = row {
-            result.push(BackupSnapshot {
+    let rows = sqlx::query_as::<_, DbSnapshot>(
+        "SELECT id, task_id, workflow_json, recipe_yaml, user_inputs_json, resolved_inputs_json,
+                model_version_id, prompt_version_id, created_at
+         FROM generation_snapshots WHERE task_id IN (SELECT value FROM json_each(?))
+         ORDER BY task_id, id",
+    )
+    .bind(task_ids_json)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|error| RepositoryError::database(error.to_string()))?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(BackupSnapshot {
                 id: row.id,
                 task_id: row.task_id,
                 workflow: parse_value(Some(&row.workflow_json), "工作流快照")?,
@@ -1701,34 +1745,34 @@ async fn query_snapshots(
                 model_version_id: row.model_version_id,
                 prompt_version_id: row.prompt_version_id,
                 created_at: row.created_at,
-            });
-        }
-    }
-    Ok(result)
+            })
+        })
+        .collect()
 }
 
 async fn query_mappings(
     transaction: &mut Transaction<'_, Sqlite>,
-    task_ids: &HashSet<String>,
+    task_ids_json: &str,
 ) -> Result<Vec<BackupMapping>, RepositoryError> {
-    let mut result = Vec::new();
-    for task_id in task_ids {
-        let rows = sqlx::query_as::<_, DbMapping>(
-            "SELECT task_id, output_id, ordinal, asset_id, created_at FROM task_output_assets WHERE task_id = ? ORDER BY output_id, ordinal",
-        )
-        .bind(task_id)
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
-        result.extend(rows.into_iter().map(|row| BackupMapping {
+    let rows = sqlx::query_as::<_, DbMapping>(
+        "SELECT task_id, output_id, ordinal, asset_id, created_at
+         FROM task_output_assets WHERE task_id IN (SELECT value FROM json_each(?))
+         ORDER BY task_id, output_id, ordinal",
+    )
+    .bind(task_ids_json)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|error| RepositoryError::database(error.to_string()))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| BackupMapping {
             task_id: row.task_id,
             output_id: row.output_id,
             ordinal: row.ordinal,
             asset_id: row.asset_id,
             created_at: row.created_at,
-        }));
-    }
-    Ok(result)
+        })
+        .collect())
 }
 
 async fn query_presets(
@@ -1821,7 +1865,7 @@ async fn query_batches(
     project_id: &str,
 ) -> Result<Vec<BackupBatch>, RepositoryError> {
     let rows = sqlx::query_as::<_, DbBatch>(
-        "SELECT id, project_id, name, status, continue_on_failure, archived_at, created_at, updated_at FROM production_batches WHERE project_id = ? ORDER BY created_at, id",
+        "SELECT id, project_id, name, status, continue_on_failure, archived_at, history_hidden_at, created_at, updated_at FROM production_batches WHERE project_id = ? ORDER BY created_at, id",
     )
     .bind(project_id)
     .fetch_all(&mut **transaction)
@@ -1835,6 +1879,7 @@ async fn query_batches(
             status: row.status,
             continue_on_failure: row.continue_on_failure,
             archived_at: row.archived_at,
+            history_hidden_at: row.history_hidden_at,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -1843,19 +1888,18 @@ async fn query_batches(
 
 async fn query_batch_items(
     transaction: &mut Transaction<'_, Sqlite>,
-    batches: &[BackupBatch],
+    project_id: &str,
 ) -> Result<Vec<BackupBatchItem>, RepositoryError> {
-    let mut result = Vec::new();
-    for batch in batches {
-        let rows = sqlx::query_as::<_, DbBatchItem>(
-            "SELECT i.id, i.batch_id, i.ordinal, i.workflow_version_id, i.recipe_id, i.values_json, i.status, i.task_id, i.retry_of_item_id, i.error_code, i.error_message, i.created_at, i.updated_at, COALESCE(i.project_id,b.project_id) AS project_id, i.execution_type, i.submission_idempotency_key FROM production_batch_items i JOIN production_batches b ON b.id=i.batch_id WHERE i.batch_id = ? ORDER BY i.ordinal",
+    let rows = sqlx::query_as::<_, DbBatchItem>(
+            "SELECT i.id, i.batch_id, i.ordinal, i.workflow_version_id, i.recipe_id, i.values_json, i.status, i.task_id, i.retry_of_item_id, i.error_code, i.error_message, i.created_at, i.updated_at, COALESCE(i.project_id,b.project_id) AS project_id, i.execution_type, i.submission_idempotency_key FROM production_batch_items i JOIN production_batches b ON b.id=i.batch_id WHERE b.project_id = ? ORDER BY b.created_at, b.id, i.ordinal, i.id",
         )
-        .bind(&batch.id)
+        .bind(project_id)
         .fetch_all(&mut **transaction)
         .await
         .map_err(|error| RepositoryError::database(error.to_string()))?;
-        for row in rows {
-            result.push(BackupBatchItem {
+    rows.into_iter()
+        .map(|row| {
+            Ok(BackupBatchItem {
                 id: row.id,
                 batch_id: row.batch_id,
                 project_id: row.project_id,
@@ -1881,10 +1925,9 @@ async fn query_batch_items(
                 error_message: row.error_message,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
-            });
-        }
-    }
-    Ok(result)
+            })
+        })
+        .collect()
 }
 
 async fn query_production_preparation_snapshots(
@@ -2968,10 +3011,10 @@ async fn restore_rows_in_transaction(
     .await
     .map_err(|error| RepositoryError::database(error.to_string()))?;
 
-    let workflow_version_id_map = if let Some(registry) = &document.workflow_registry {
+    let workflow_ids = if let Some(registry) = &document.workflow_registry {
         restore_workflow_registry(transaction, registry).await?
     } else {
-        HashMap::new()
+        RestoredWorkflowIds::default()
     };
 
     let (model_version_map, unresolved_model_version_ids) =
@@ -2993,14 +3036,8 @@ async fn restore_rows_in_transaction(
         .bind(&project.id)
         .bind(&binding.stage)
         .bind(&binding.mode)
-        .bind(resolve_mapped_id(
-            &workflow_version_id_map,
-            &binding.workflow_version_id,
-        ))
-        .bind(resolve_mapped_id(
-            &workflow_version_id_map,
-            &binding.recipe_id,
-        ))
+        .bind(workflow_ids.version(&binding.workflow_version_id))
+        .bind(workflow_ids.recipe(&binding.workflow_version_id, &binding.recipe_id))
         .bind(format!("bnd_{}", Uuid::new_v4().simple()))
         .bind(&binding.created_at)
         .bind(&binding.updated_at)
@@ -3062,11 +3099,8 @@ async fn restore_rows_in_transaction(
     for reference in &document.workflow_refs {
         let reference = WorkflowReference {
             workflow_id: reference.workflow_id.clone(),
-            workflow_version_id: resolve_mapped_id(
-                &workflow_version_id_map,
-                &reference.workflow_version_id,
-            ),
-            recipe_id: resolve_mapped_id(&workflow_version_id_map, &reference.recipe_id),
+            workflow_version_id: workflow_ids.version(&reference.workflow_version_id),
+            recipe_id: workflow_ids.recipe(&reference.workflow_version_id, &reference.recipe_id),
         };
         ensure_workflow_dependency(transaction, &reference).await?;
     }
@@ -3074,6 +3108,9 @@ async fn restore_rows_in_transaction(
         let new_task_id = task_ids
             .get(&task.id)
             .ok_or_else(|| RepositoryError::integrity("任务 ID 映射缺失"))?;
+        let version_id = workflow_ids.version(&task.workflow_version_id);
+        let recipe_id = workflow_ids.recipe(&task.workflow_version_id, &task.recipe_id);
+        check_restored_recipe_owner(transaction, &version_id, &recipe_id).await?;
         let terminal = task.is_terminal();
         let status = if terminal {
             task.status.clone()
@@ -3100,14 +3137,14 @@ async fn restore_rows_in_transaction(
              app_version, build_commit, workflow_version, workflow_sha256, recipe_version,
              recipe_sha256, package_name, package_source_path, dynamic_binding_targets_json, status,
              prompt_id, queue_number, progress_mode, progress_current, progress_total, current_node_id,
-             error_code, error_message, raw_error_json, created_at, queued_at, started_at, finished_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+             error_code, error_message, raw_error_json, created_at, queued_at, started_at, finished_at, hidden_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         .bind(new_task_id)
         .bind(&project.id)
         .bind(&task.workflow_id)
-        .bind(resolve_mapped_id(&workflow_version_id_map, &task.workflow_version_id))
-        .bind(resolve_mapped_id(&workflow_version_id_map, &task.recipe_id))
+        .bind(version_id)
+        .bind(recipe_id)
         .bind(&task.app_version)
         .bind(&task.build_commit)
         .bind(&task.workflow_version)
@@ -3135,6 +3172,7 @@ async fn restore_rows_in_transaction(
         .bind(&task.queued_at)
         .bind(&task.started_at)
         .bind(finished_at)
+        .bind(if terminal { task.hidden_at.as_deref() } else { None })
         .execute(&mut **transaction)
         .await
         .map_err(|error| RepositoryError::database(error.to_string()))?;
@@ -3658,12 +3696,12 @@ async fn restore_rows_in_transaction(
         };
         ensure_version_recipe_dependency(
             transaction,
-            &resolve_mapped_id(&workflow_version_id_map, &preset.workflow_version_id),
-            &resolve_mapped_id(&workflow_version_id_map, &preset.recipe_id),
+            &workflow_ids.version(&preset.workflow_version_id),
+            &workflow_ids.recipe(&preset.workflow_version_id, &preset.recipe_id),
         )
         .await?;
         sqlx::query("INSERT INTO presets (id, project_id, workflow_version_id, recipe_id, name, values_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(preset_id).bind(&project.id).bind(resolve_mapped_id(&workflow_version_id_map, &preset.workflow_version_id)).bind(resolve_mapped_id(&workflow_version_id_map, &preset.recipe_id)).bind(&preset.name).bind(preset.values.to_string()).bind(&preset.created_at).bind(&preset.updated_at)
+            .bind(preset_id).bind(&project.id).bind(workflow_ids.version(&preset.workflow_version_id)).bind(workflow_ids.recipe(&preset.workflow_version_id, &preset.recipe_id)).bind(&preset.name).bind(preset.values.to_string()).bind(&preset.created_at).bind(&preset.updated_at)
             .execute(&mut **transaction).await.map_err(|error| RepositoryError::database(error.to_string()))?;
     }
     for batch in &document.batches {
@@ -3675,11 +3713,15 @@ async fn restore_rows_in_transaction(
         } else {
             &batch.status
         };
-        sqlx::query("INSERT INTO production_batches (id, project_id, name, status, continue_on_failure, created_at, updated_at, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(batch_id).bind(&project.id).bind(&batch.name).bind(status).bind(batch.continue_on_failure).bind(&batch.created_at).bind(&batch.updated_at).bind(&batch.archived_at)
+        sqlx::query("INSERT INTO production_batches (id, project_id, name, status, continue_on_failure, created_at, updated_at, archived_at, history_hidden_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(batch_id).bind(&project.id).bind(&batch.name).bind(status).bind(batch.continue_on_failure).bind(&batch.created_at).bind(&batch.updated_at).bind(&batch.archived_at).bind(&batch.history_hidden_at)
             .execute(&mut **transaction).await.map_err(|error| RepositoryError::database(error.to_string()))?;
     }
-    for item in &document.items {
+    // Historical packs need not store the JSON array in parent-first order.
+    // The relational retry chain is ordered by the formal per-batch ordinal.
+    let mut items = document.items.iter().collect::<Vec<_>>();
+    items.sort_by(|a, b| (&a.batch_id, a.ordinal, &a.id).cmp(&(&b.batch_id, b.ordinal, &b.id)));
+    for item in items {
         let (Some(item_id), Some(batch_id)) =
             (item_ids.get(&item.id), batch_ids.get(&item.batch_id))
         else {
@@ -3687,8 +3729,8 @@ async fn restore_rows_in_transaction(
         };
         ensure_version_recipe_dependency(
             transaction,
-            &resolve_mapped_id(&workflow_version_id_map, &item.workflow_version_id),
-            &resolve_mapped_id(&workflow_version_id_map, &item.recipe_id),
+            &workflow_ids.version(&item.workflow_version_id),
+            &workflow_ids.recipe(&item.workflow_version_id, &item.recipe_id),
         )
         .await?;
         let linked_task = item.task_id.as_ref().and_then(|id| task_ids.get(id));
@@ -3715,10 +3757,30 @@ async fn restore_rows_in_transaction(
             queue_metadata::restore_values(item, asset_ids, shot_ids, task_ids, prompt_version_ids)
                 .map_err(RepositoryError::integrity)?;
         sqlx::query("INSERT INTO production_batch_items (id, batch_id, ordinal, workflow_version_id, recipe_id, values_json, status, task_id, error_code, error_message, created_at, updated_at, retry_of_item_id, project_id, execution_type, submission_idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(item_id).bind(batch_id).bind(item.ordinal).bind(resolve_mapped_id(&workflow_version_id_map, &item.workflow_version_id)).bind(resolve_mapped_id(&workflow_version_id_map, &item.recipe_id)).bind(values.to_string()).bind(status).bind(linked_task).bind(error_code).bind(error_message).bind(&item.created_at).bind(&item.updated_at).bind(item.retry_of_item_id.as_ref().and_then(|id| item_ids.get(id)))
+            .bind(item_id).bind(batch_id).bind(item.ordinal).bind(workflow_ids.version(&item.workflow_version_id)).bind(workflow_ids.recipe(&item.workflow_version_id, &item.recipe_id)).bind(values.to_string()).bind(status).bind(linked_task).bind(error_code).bind(error_message).bind(&item.created_at).bind(&item.updated_at).bind(item.retry_of_item_id.as_ref().and_then(|id| item_ids.get(id)))
             .bind(&project.id).bind(item.execution_type.map(|value| value.as_str())).bind(&item.submission_idempotency_key)
             .execute(&mut **transaction).await.map_err(|error| RepositoryError::database(error.to_string()))?;
     }
+    // Restoration never resumes dispatch. Settle the freshly inserted project
+    // here, after ID remapping and retry-chain reconstruction, not on first read.
+    // COMPLETED means no more work; the leaf outcomes still determine success.
+    sqlx::query(
+        "UPDATE production_batches AS b SET status = 'COMPLETED'
+         WHERE b.project_id = ? AND b.status IN ('READY','RUNNING','PAUSED')
+           AND NOT EXISTS (
+               SELECT 1 FROM production_batch_items i
+               WHERE i.batch_id = b.id
+                 AND i.status NOT IN ('SUCCEEDED','FAILED','CANCELLED','SKIPPED')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM production_batch_items child
+                     WHERE child.batch_id = b.id AND child.retry_of_item_id = i.id
+                 )
+           )",
+    )
+    .bind(&project.id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(map_sqlx_error)?;
     for binding in &document.production_package_batch_bindings {
         let Some(batch_id) = batch_ids.get(&binding.batch_id) else {
             continue;
@@ -3739,16 +3801,16 @@ async fn restore_rows_in_transaction(
             template.krea2_workflow_version_id.as_ref(),
             template.krea2_recipe_id.as_deref(),
         ) {
-            let remapped = resolve_mapped_id(&workflow_version_id_map, workflow_version_id);
-            let remapped_recipe = resolve_mapped_id(&workflow_version_id_map, recipe_id);
+            let remapped = workflow_ids.version(workflow_version_id);
+            let remapped_recipe = workflow_ids.recipe(workflow_version_id, recipe_id);
             ensure_version_recipe_dependency(transaction, &remapped, &remapped_recipe).await?;
         }
         if let (Some(workflow_version_id), Some(recipe_id)) = (
             template.h3_workflow_version_id.as_ref(),
             template.h3_recipe_id.as_deref(),
         ) {
-            let remapped = resolve_mapped_id(&workflow_version_id_map, workflow_version_id);
-            let remapped_recipe = resolve_mapped_id(&workflow_version_id_map, recipe_id);
+            let remapped = workflow_ids.version(workflow_version_id);
+            let remapped_recipe = workflow_ids.recipe(workflow_version_id, recipe_id);
             ensure_version_recipe_dependency(transaction, &remapped, &remapped_recipe).await?;
         }
         sqlx::query(
@@ -3764,15 +3826,18 @@ async fn restore_rows_in_transaction(
         .bind(
             template
                 .krea2_workflow_version_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
+                .as_deref()
+                .map(|id| workflow_ids.version(id)),
         )
-        .bind(
-            template
-                .krea2_recipe_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
-        )
+        .bind(template.krea2_recipe_id.as_deref().map(|id| {
+            workflow_ids.recipe(
+                template
+                    .krea2_workflow_version_id
+                    .as_deref()
+                    .unwrap_or_default(),
+                id,
+            )
+        }))
         .bind(
             template
                 .krea2_preset_id
@@ -3783,15 +3848,18 @@ async fn restore_rows_in_transaction(
         .bind(
             template
                 .h3_workflow_version_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
+                .as_deref()
+                .map(|id| workflow_ids.version(id)),
         )
-        .bind(
-            template
-                .h3_recipe_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
-        )
+        .bind(template.h3_recipe_id.as_deref().map(|id| {
+            workflow_ids.recipe(
+                template
+                    .h3_workflow_version_id
+                    .as_deref()
+                    .unwrap_or_default(),
+                id,
+            )
+        }))
         .bind(&template.h3_profile)
         .bind(template.default_duration_seconds)
         .bind(template.default_width)
@@ -3846,8 +3914,8 @@ async fn restore_rows_in_transaction(
             stage.workflow_version_id.as_ref(),
             stage.recipe_id.as_deref(),
         ) {
-            let remapped = resolve_mapped_id(&workflow_version_id_map, workflow_version_id);
-            let remapped_recipe = resolve_mapped_id(&workflow_version_id_map, recipe_id);
+            let remapped = workflow_ids.version(workflow_version_id);
+            let remapped_recipe = workflow_ids.recipe(workflow_version_id, recipe_id);
             ensure_version_recipe_dependency(transaction, &remapped, &remapped_recipe).await?;
         }
         let status = if stage.status == "RUNNING" {
@@ -3872,15 +3940,12 @@ async fn restore_rows_in_transaction(
         .bind(
             stage
                 .workflow_version_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
+                .as_deref()
+                .map(|id| workflow_ids.version(id)),
         )
-        .bind(
-            stage
-                .recipe_id
-                .as_ref()
-                .map(|id| resolve_mapped_id(&workflow_version_id_map, id)),
-        )
+        .bind(stage.recipe_id.as_deref().map(|id| {
+            workflow_ids.recipe(stage.workflow_version_id.as_deref().unwrap_or_default(), id)
+        }))
         .bind(
             stage
                 .production_batch_id
@@ -4060,8 +4125,8 @@ async fn restore_rows_in_transaction(
             .ok_or_else(|| RepositoryError::integrity("Benchmark 候选缺少实验映射"))?;
         ensure_version_recipe_dependency(
             transaction,
-            &resolve_mapped_id(&workflow_version_id_map, &candidate.workflow_version_id),
-            &resolve_mapped_id(&workflow_version_id_map, &candidate.recipe_id),
+            &workflow_ids.version(&candidate.workflow_version_id),
+            &workflow_ids.recipe(&candidate.workflow_version_id, &candidate.recipe_id),
         )
         .await?;
         let mut values = candidate.values.clone();
@@ -4082,14 +4147,8 @@ async fn restore_rows_in_transaction(
         .bind(candidate_id)
         .bind(experiment_id)
         .bind(candidate.position)
-        .bind(resolve_mapped_id(
-            &workflow_version_id_map,
-            &candidate.workflow_version_id,
-        ))
-        .bind(resolve_mapped_id(
-            &workflow_version_id_map,
-            &candidate.recipe_id,
-        ))
+        .bind(workflow_ids.version(&candidate.workflow_version_id))
+        .bind(workflow_ids.recipe(&candidate.workflow_version_id, &candidate.recipe_id))
         .bind(
             candidate
                 .preset_id
@@ -4703,14 +4762,13 @@ async fn restore_rows_in_transaction(
         let shot_id = shot_ids
             .get(&config.shot_id)
             .ok_or_else(|| RepositoryError::integrity("镜头阶段配置缺少镜头映射"))?;
-        let config_workflow_version_id =
-            resolve_mapped_id(&workflow_version_id_map, &config.workflow_version_id);
+        let config_workflow_version_id = workflow_ids.version(&config.workflow_version_id);
         ensure_workflow_dependency(
             transaction,
             &WorkflowReference {
                 workflow_id: config.workflow_id.clone(),
                 workflow_version_id: config_workflow_version_id.clone(),
-                recipe_id: resolve_mapped_id(&workflow_version_id_map, &config.recipe_id),
+                recipe_id: workflow_ids.recipe(&config.workflow_version_id, &config.recipe_id),
             },
         )
         .await?;
@@ -4722,10 +4780,7 @@ async fn restore_rows_in_transaction(
         .bind(shot_id)
         .bind(&config.stage)
         .bind(&config_workflow_version_id)
-        .bind(resolve_mapped_id(
-            &workflow_version_id_map,
-            &config.recipe_id,
-        ))
+        .bind(workflow_ids.recipe(&config.workflow_version_id, &config.recipe_id))
         .bind(config.scalar_values.to_string())
         .bind(&config.updated_at)
         .execute(&mut **transaction)
@@ -4786,7 +4841,7 @@ async fn restore_rows_in_transaction(
         document,
         shot_ids,
         asset_ids,
-        &workflow_version_id_map,
+        &workflow_ids,
     )
     .await?;
     for link in &document.shot_generation_links {
@@ -5052,9 +5107,9 @@ async fn ensure_workflow_dependency(
 async fn restore_workflow_registry(
     transaction: &mut Transaction<'_, Sqlite>,
     snapshot: &BackupWorkflowRegistry,
-) -> Result<HashMap<String, String>, RepositoryError> {
-    // Maps backup workflow-version ids and recipe ids to local ids.
-    let mut version_id_map = HashMap::new();
+) -> Result<RestoredWorkflowIds, RepositoryError> {
+    let mut ids = RestoredWorkflowIds::default();
+    let version_id_map = &mut ids.versions;
 
     for workflow in &snapshot.workflows {
         let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM workflows WHERE id = ?")
@@ -5178,80 +5233,74 @@ async fn restore_workflow_registry(
         }
     }
 
+    let source_recipe_ids = snapshot
+        .recipes
+        .iter()
+        .map(|recipe| recipe.id.as_str())
+        .collect::<HashSet<_>>();
+    let mut mapped_recipes = HashSet::new();
+    let package_by_recipe = snapshot
+        .runtime_artifacts
+        .iter()
+        .map(|artifact| (artifact.recipe_id.as_str(), artifact))
+        .collect::<HashMap<_, _>>();
     for recipe in &snapshot.recipes {
-        let workflow_version_id = version_id_map
-            .get(&recipe.workflow_version_id)
-            .cloned()
-            .unwrap_or_else(|| recipe.workflow_version_id.clone());
-        let existing = sqlx::query_as::<_, (String, String)>(
-            "SELECT id, recipe_sha256 FROM recipes
-             WHERE workflow_version_id = ? AND version = ?",
+        let workflow_version_id = ids.version(&recipe.workflow_version_id);
+        let insert_id = restore_registry_recipe(
+            transaction,
+            recipe,
+            &workflow_version_id,
+            &source_recipe_ids,
+            package_by_recipe.get(recipe.id.as_str()).copied(),
         )
-        .bind(&workflow_version_id)
-        .bind(&recipe.version)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
-        if let Some((local_id, recipe_sha256)) = existing {
-            if recipe_sha256 != recipe.recipe_sha256 {
-                return Err(RepositoryError::integrity(format!(
-                    "Recipe {} 的不可变身份与当前数据库冲突",
-                    recipe.id
-                )));
-            }
-            version_id_map.insert(recipe.id.clone(), local_id);
-            continue;
-        }
-        let insert_id = if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM recipes WHERE id = ?")
-            .bind(&recipe.id)
-            .fetch_one(&mut **transaction)
-            .await
-            .map_err(|error| RepositoryError::database(error.to_string()))?
-            == 0
+        .await?;
+        let by_version = ids
+            .recipes
+            .entry(recipe.workflow_version_id.clone())
+            .or_default();
+        if !mapped_recipes.insert(insert_id.clone())
+            || by_version.insert(recipe.id.clone(), insert_id).is_some()
         {
-            recipe.id.clone()
-        } else {
-            format!("rcp_{}", Uuid::new_v4())
-        };
-        version_id_map.insert(recipe.id.clone(), insert_id.clone());
-        sqlx::query(
-            "INSERT INTO recipes
-             (id, workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256,
-              created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&insert_id)
-        .bind(&workflow_version_id)
-        .bind(&recipe.version)
-        .bind(recipe.schema_version)
-        .bind(&recipe.recipe_yaml)
-        .bind(&recipe.recipe_sha256)
-        .bind(&recipe.created_at)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
+            return Err(RepositoryError::integrity(
+                "不同备份 Recipe 不能映射到同一个本地身份。",
+            ));
+        }
     }
 
     for artifact in &snapshot.runtime_artifacts {
-        let workflow_version_id = version_id_map
-            .get(&artifact.workflow_version_id)
-            .cloned()
-            .unwrap_or_else(|| artifact.workflow_version_id.clone());
-        // W-04: match artifacts by package_name + content hashes, not by local id.
+        let workflow_version_id = ids.version(&artifact.workflow_version_id);
+        let recipe_id = ids.recipe(&artifact.workflow_version_id, &artifact.recipe_id);
+        check_restored_recipe_owner(transaction, &workflow_version_id, &recipe_id).await?;
+        // A package name and a workflow/recipe pair are independently unique.
+        // Neither an equal hash nor an equal package name may silently reassign a runtime.
         let existing = sqlx::query_as::<_, BackupWorkflowRuntimeArtifact>(
             "SELECT id, workflow_version_id, recipe_id, package_name, source_kind,
                     package_source_path, workflow_sha256, recipe_sha256, created_at
              FROM workflow_runtime_artifacts
-             WHERE package_name = ? AND workflow_sha256 = ? AND recipe_sha256 = ?",
+             WHERE (workflow_version_id = ? AND recipe_id = ?) OR package_name = ?",
         )
+        .bind(&workflow_version_id)
+        .bind(&recipe_id)
         .bind(&artifact.package_name)
-        .bind(&artifact.workflow_sha256)
-        .bind(&artifact.recipe_sha256)
-        .fetch_optional(&mut **transaction)
+        .fetch_all(&mut **transaction)
         .await
         .map_err(|error| RepositoryError::database(error.to_string()))?;
-        if existing.is_some() {
-            continue;
+        if let [local] = existing.as_slice() {
+            if local.workflow_version_id == workflow_version_id
+                && local.recipe_id == recipe_id
+                && local.package_name == artifact.package_name
+                && local.workflow_sha256 == artifact.workflow_sha256
+                && local.recipe_sha256 == artifact.recipe_sha256
+                && local.source_kind == artifact.source_kind
+            {
+                continue;
+            }
+        }
+        if !existing.is_empty() {
+            return Err(RepositoryError::integrity(format!(
+                "运行包 {} 的名称或工作流版本 / Recipe 配对与当前库冲突。",
+                artifact.package_name
+            )));
         }
         let insert_id = if sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM workflow_runtime_artifacts WHERE id = ?",
@@ -5274,7 +5323,7 @@ async fn restore_workflow_registry(
         )
         .bind(&insert_id)
         .bind(&workflow_version_id)
-        .bind(resolve_mapped_id(&version_id_map, &artifact.recipe_id))
+        .bind(&recipe_id)
         .bind(&artifact.package_name)
         .bind(&artifact.source_kind)
         .bind(&artifact.package_source_path)
@@ -5285,7 +5334,147 @@ async fn restore_workflow_registry(
         .await
         .map_err(|error| RepositoryError::database(error.to_string()))?;
     }
-    Ok(version_id_map)
+    Ok(ids)
+}
+
+async fn restore_registry_recipe(
+    transaction: &mut Transaction<'_, Sqlite>,
+    recipe: &BackupWorkflowRecipe,
+    local_version: &str,
+    source_recipe_ids: &HashSet<&str>,
+    package: Option<&BackupWorkflowRuntimeArtifact>,
+) -> Result<String, RepositoryError> {
+    // Source identity, not the display version or recipe hash, names a collision alias.
+    // The same backup restored repeatedly therefore keeps pointing to the same Recipe.
+    let collision_key = serde_json::json!([
+        recipe.workflow_version_id,
+        recipe.id,
+        local_version,
+        recipe.version,
+        recipe.schema_version,
+        recipe.recipe_sha256
+    ]);
+    let alias = format!(
+        "rcp_restore_{}",
+        hash_bytes(collision_key.to_string().as_bytes())
+    );
+    let exact = registry_recipe_content(transaction, &recipe.id).await?;
+    let matches_content = |row: &(String, String, i64, String, String)| {
+        row.0 == local_version
+            && row.1 == recipe.version
+            && row.2 == recipe.schema_version
+            && row.3 == recipe.recipe_yaml
+            && row.4 == recipe.recipe_sha256
+    };
+    if exact.as_ref().is_some_and(matches_content) {
+        return Ok(recipe.id.clone());
+    }
+    // Cross-install aliases are allowed only with independent canonical package
+    // evidence. A local ID reserved by another source Recipe cannot be reused.
+    if let Some(package) = package {
+        let installed = sqlx::query_as::<_, (String, String, String, String, String)>(
+            "SELECT workflow_version_id, recipe_id, workflow_sha256, recipe_sha256, source_kind
+             FROM workflow_runtime_artifacts WHERE package_name = ?",
+        )
+        .bind(&package.package_name)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(map_sqlx_error)?;
+        if let Some((version, id, workflow_sha, recipe_sha, kind)) = installed {
+            if version == local_version
+                && id != recipe.id
+                && !source_recipe_ids.contains(id.as_str())
+                && workflow_sha == package.workflow_sha256
+                && recipe_sha == package.recipe_sha256
+                && kind == package.source_kind
+                && registry_recipe_content(transaction, &id)
+                    .await?
+                    .as_ref()
+                    .is_some_and(matches_content)
+            {
+                return Ok(id);
+            }
+            return Err(RepositoryError::integrity(format!(
+                "运行包 {} 无法确认为同一个工作流版本 / Recipe。",
+                package.package_name
+            )));
+        }
+    }
+    let candidates = [recipe.id.as_str(), alias.as_str()];
+    for id in candidates {
+        if id != recipe.id && source_recipe_ids.contains(id) {
+            break;
+        }
+        let existing = if id == recipe.id {
+            exact.clone()
+        } else {
+            registry_recipe_content(transaction, id).await?
+        };
+        if let Some(row) = existing {
+            if matches_content(&row) {
+                return Ok(id.to_owned());
+            }
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO recipes
+             (id, workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(local_version)
+        .bind(&recipe.version)
+        .bind(recipe.schema_version)
+        .bind(&recipe.recipe_yaml)
+        .bind(&recipe.recipe_sha256)
+        .bind(&recipe.created_at)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|error| RepositoryError::database(error.to_string()))?;
+        return Ok(id.to_owned());
+    }
+    Err(RepositoryError::integrity(format!(
+        "无法为备份 Recipe {} 分配唯一身份；恢复未写入此项目。",
+        recipe.id
+    )))
+}
+
+async fn registry_recipe_content(
+    transaction: &mut Transaction<'_, Sqlite>,
+    id: &str,
+) -> Result<Option<(String, String, i64, String, String)>, RepositoryError> {
+    sqlx::query_as(
+        "SELECT workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256
+         FROM recipes WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(map_sqlx_error)
+}
+
+// Historical task provenance may refer to a missing catalog. An installed recipe
+// with a different owner is never a valid fallback for any restored reference.
+async fn check_restored_recipe_owner(
+    transaction: &mut Transaction<'_, Sqlite>,
+    workflow_version_id: &str,
+    recipe_id: &str,
+) -> Result<Option<String>, RepositoryError> {
+    let owner =
+        sqlx::query_scalar::<_, String>("SELECT workflow_version_id FROM recipes WHERE id = ?")
+            .bind(recipe_id)
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|error| RepositoryError::database(error.to_string()))?;
+    if owner
+        .as_deref()
+        .is_some_and(|owner| owner != workflow_version_id)
+    {
+        return Err(RepositoryError::integrity(format!(
+            "备份中的 Recipe {recipe_id} 不属于工作流版本 {workflow_version_id}。"
+        )));
+    }
+    Ok(owner)
 }
 
 async fn ensure_version_recipe_dependency(
@@ -5309,12 +5498,10 @@ async fn ensure_version_recipe_dependency(
             .bind(workflow_version_id).bind(&workflow_id).bind("restored").bind("{}").bind(hash_bytes(b"{}")).bind(Utc::now().to_rfc3339())
             .execute(&mut **transaction).await.map_err(|error| RepositoryError::database(error.to_string()))?;
     }
-    let recipe_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM recipes WHERE id = ?")
-        .bind(recipe_id)
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(|error| RepositoryError::database(error.to_string()))?;
-    if recipe_exists == 0 {
+    if check_restored_recipe_owner(transaction, workflow_version_id, recipe_id)
+        .await?
+        .is_none()
+    {
         sqlx::query("INSERT INTO recipes (id, workflow_version_id, version, schema_version, recipe_yaml, recipe_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(recipe_id).bind(workflow_version_id).bind("restored").bind(1_i64).bind("schema_version: 1\ninputs: {}\n").bind(hash_bytes(b"schema_version: 1\ninputs: {}\n")).bind(Utc::now().to_rfc3339())
             .execute(&mut **transaction).await.map_err(|error| RepositoryError::database(error.to_string()))?;
@@ -6611,4 +6798,37 @@ async fn query_production_package_batch_bindings(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod restore_pair_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn old_backup_cannot_pair_an_installed_recipe_with_an_unrelated_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = crate::infrastructure::database::initialize(&temp.path().join("pair.db"))
+            .await
+            .unwrap();
+        crate::infrastructure::database::repositories::test_support::seed_task_dependencies(&pool)
+            .await;
+        let mut tx = pool.begin().await.unwrap();
+        ensure_version_recipe_dependency(&mut tx, "workflow-version-1", "recipe-1")
+            .await
+            .unwrap();
+        let error = ensure_version_recipe_dependency(&mut tx, "other-version", "recipe-1")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("recipe-1"));
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM workflow_versions WHERE id='other-version'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+    }
 }

@@ -7,6 +7,14 @@ export interface FolderImportRow {
   firstFrame: string | null; lastFrame: string | null; referenceCount: number; entityNames: string[]; openingComposition?: string | null; endingComposition?: string | null;
   errors: FolderImportIssue[]; warnings: FolderImportIssue[];
 }
+export interface FolderImportUnfinished {
+  id: string; manifestSha256: string; stage: string; status: "writing" | "partial";
+  shots: Array<{id: string; name: string}>;
+  entities: Array<{id: string; name: string}>;
+  assets: Array<{id: string; name: string}>;
+  batch: {id: string; name: string} | null;
+  unverifiedFiles: boolean;
+}
 export interface FolderImportPreview {
   sessionId: string; previewVersion: number; nameSuffix: string | null; displayRootName: string;
   manifestSha256: string; formatSource: "manifest" | "h3-batch" | "h3-omni-batch" | "folder-auto";
@@ -14,6 +22,7 @@ export interface FolderImportPreview {
   shotCount: number; validCount: number; errorCount: number; warningCount: number; maxQueueItems: number; createQueueDefault: boolean;
   characters: Array<{ name: string; kind: string; action: "reuse" | "create"; imageCount: number; existingEntityId: string | null }>;
   rows: FolderImportRow[]; errors: FolderImportIssue[]; warnings: string[];
+  unfinishedImports?: FolderImportUnfinished[];
 }
 
 export interface FolderImportCommitRequest {
@@ -26,7 +35,7 @@ export interface FolderImportResult {
  compensationErrors:{target:string;id:string;message:string}[];
  createdRows:{rowKey:string;shotId:string;name:string}[];
  createdShotIds:string[];reusedEntityIds:string[];createdEntityIds:string[];importedAssetIds:string[];
- batchId:string|null;itemCount:number;autoStarted:boolean;
+ batchId:string|null;itemCount:number;autoStarted:boolean;autoQueued?:boolean;
  residual:{unverifiedFileCleanup:boolean;shotIds:string[];entityIds:string[];assetIds:string[];batchId:string|null};warnings:string[];
 }
 

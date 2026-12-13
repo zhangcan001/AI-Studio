@@ -36,4 +36,16 @@ pub trait WorkflowLibraryRepository: Send + Sync {
         &self,
         package: &WorkflowPackageRecord,
     ) -> Result<WorkflowPackageRegistration, RepositoryError>;
+
+    /// Direct installs register a single already checked USER package. A new
+    /// version and its initial enabled state must become visible atomically.
+    async fn install_package(
+        &self,
+        _package: &WorkflowPackageRecord,
+        _ready: bool,
+    ) -> Result<WorkflowPackageRegistration, RepositoryError> {
+        Err(RepositoryError::database(
+            "direct workflow installation is unavailable",
+        ))
+    }
 }

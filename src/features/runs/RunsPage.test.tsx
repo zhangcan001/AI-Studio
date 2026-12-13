@@ -15,7 +15,12 @@ import { useStudioStore } from "../../stores/studioStore";
 import type { AppRoute } from "../../app/routes/types";
 import type { ProductRun, GeneratorOption, CreationContext, RunResult } from "../../product/types";
 const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), resultsGet: vi.fn(), start: vi.fn(), pause: vi.fn(), cancel: vi.fn(), retry: vi.fn(), resultReview: vi.fn(), selectResult: vi.fn(), creationGet: vi.fn(), generatorsList: vi.fn(), readinessGet: vi.fn(), generate: vi.fn(), delete: vi.fn() }));
-vi.mock("../../product/client", () => ({ productClient: { run: { ...api, resultReview: async (projectId: string, request: import("../../product/types").RunResultReviewRequest) => { const result = await api.resultReview(projectId, request); publishProductChange("product_run_result_review", {projectId, request}, result); return result; } }, creation: { get: api.creationGet, selectResult: api.selectResult, generatorsList: api.generatorsList, readinessGet: api.readinessGet, generate: api.generate, mediaUrl: () => "http://fixture.invalid/video" } } }));
+vi.mock("../../product/client", () => ({ productClient: { run: { ...api, page: async (request: import("../../product/types").RunPageRequest) => {
+  const page = await api.list(request.projectId, request.filter, request.cursor);
+  const keyword = (request.keyword ?? "").trim().toLowerCase();
+  return { ...page, items: page.items.filter((r: ProductRun) => !keyword || (r.title + " " + (r.errorSummary ?? "")).toLowerCase().includes(keyword)).map((r: ProductRun) =>
+    ({ ...r, resultCount: r.resultsSummary.length, startDisposition: r.availableActions.includes("START") ? "ready" : null, integrity: "ok" })) };
+}, resultReview: async (projectId: string, request: import("../../product/types").RunResultReviewRequest) => { const result = await api.resultReview(projectId, request); publishProductChange("product_run_result_review", {projectId, request}, result); return result; } }, creation: { get: api.creationGet, selectResult: api.selectResult, generatorsList: api.generatorsList, readinessGet: api.readinessGet, generate: api.generate, mediaUrl: () => "http://fixture.invalid/video" } } }));
 const ref = { source: "task", id: "task-secret" } as const;
 const run: ProductRun = { ref, projectId: "project-a", title: "生成视频", status: "FAILED", phase: "FAILED", createdAt: "2026-10-02T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z", progress: { total: 1, succeeded: 0, failed: 1, cancelled: 0 }, recoverability: { retryItemIds: [], reviewRequired: 1 }, resultsSummary: [], errorSummary: "请修改输入", preferredParent: null, availableActions: ["EDIT_INPUT"], detail: { sources: [{ id: "shot-a", name: "镜头一", stage: "video" }], inputs: [{ taskId: "task-secret", generatorName: "H3 高质量", selectionRef: "exact-pair", values: { prompt: { type: "string", value: "原始提示词" }, duration_seconds: { type: "integer", value: 5 } }, errorMessage: "时长超出范围", reuseUnavailableReason: null }] } };
 const generator: GeneratorOption = { selectionRef: "exact-pair", name: "H3 高质量", mode: "T2V", mediaKind: "video", version: "1", availability: true, availabilityReason: null, recommended: true, fields: [{ key: "prompt", type: "textarea", label: "提示词", default: "", required: true }, { key: "duration_seconds", type: "integer", label: "时长（秒）", default: 1, required: true }] };
@@ -28,6 +33,27 @@ beforeEach(() => {
   useStudioStore.getState().resetDraft();useStudioStore.setState({reviewComments:{}});
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it("R06 paginates without re-reading selected detail and retains older pages when dirty", async () => {
+  const overview = { ...run, ref: { source: "task", id: "page-one" }, title: "第一页" };
+  const last = { ...run, ref: { source: "task", id: "page-two" }, title: "第二页" };
+  api.list.mockImplementation(async (_project, _filter, cursor) => cursor
+    ? { items: [overview, last], nextCursor: null, coverage: "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES_V1" }
+    : { items: [overview], nextCursor: "fixture-next", coverage: "RECENT_50_TASKS_AND_PRODUCTION_WITH_UNARCHIVED_QUEUES_V1" });
+  render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: ref }} navigate={vi.fn()} />);
+  await screen.findByRole("heading", { name: "生成视频" }); // not in the list
+  fireEvent.click(await screen.findByRole("button", { name: "加载更多运行" }));
+  await screen.findByRole("button", { name: /第二页/ });
+  expect(screen.getAllByRole("button", { name: /第一页/ })).toHaveLength(1);
+  expect(api.get).toHaveBeenCalledOnce();
+  act(() => invalidateRuns("project-a", { kind: "progress" }));
+  expect(screen.queryByText(/列表有变动/)).toBeNull();
+  act(() => invalidateRuns("project-a", { kind: "membership" }));
+  await screen.findByText(/列表有变动/);
+  expect(screen.getByRole("button", { name: /第二页/ })).toBeTruthy();
+  expect(api.list).toHaveBeenCalledTimes(2);
+});
+
 it("phase4_target_9 edit input creates only a scoped Create intent", async () => {
   const navigate = vi.fn(); render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: ref }} navigate={navigate} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑这些输入并创建新运行" }));
@@ -313,7 +339,7 @@ it("a delayed deletion does not navigate away from the next Run in the same proj
     api.delete.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
     const navigate = vi.fn();
     const page = render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: a.ref }} navigate={navigate} />);
-    fireEvent.click(await screen.findByRole("button", { name: "删除记录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "从列表移除" }));
     await waitFor(() => expect(api.delete).toHaveBeenCalledWith("project-a", a.ref));
     page.rerender(<RunsPage route={{ kind: "runs", projectId: "project-a", run: b.ref }} navigate={navigate} />);
     await screen.findByRole("heading", { name: "运行B" });
@@ -330,7 +356,7 @@ it("a delayed deletion does not navigate after leaving Runs", async () => {
     api.get.mockResolvedValue({ ...run, status: "SUCCEEDED", availableActions: [] });
     const navigate = vi.fn();
     const page = render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: ref }} navigate={navigate} />);
-    fireEvent.click(await screen.findByRole("button", { name: "删除记录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "从列表移除" }));
     await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
     page.unmount();
     await act(async () => { finish(); });
@@ -345,7 +371,7 @@ it("a confirmed deletion still navigates to the list when its scope is current",
     api.get.mockResolvedValue({ ...run, status: "SUCCEEDED", availableActions: [] });
     const navigate = vi.fn();
     render(<RunsPage route={{ kind: "runs", projectId: "project-a", run: ref }} navigate={navigate} />);
-    fireEvent.click(await screen.findByRole("button", { name: "删除记录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "从列表移除" }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: "runs", projectId: "project-a", run: undefined }));
     expect(api.delete).toHaveBeenCalledWith("project-a", ref);
   } finally { confirm.mockRestore(); }
@@ -483,7 +509,7 @@ it("U04: single-shot retryInputAndStart explicitly warns when a paused batch has
   }
 });
 
-it("approves and selects a single-shot video result via explicit distinct review and select calls, and filters run list instantly", async () => {
+it("approves and selects a single-shot video result via explicit distinct review and select calls, and searches the server range", async () => {
   const b = { ...run, ref: { source: "task" as const, id: "task-b" }, title: "批次B特写", errorSummary: "显存不足" };
   api.list.mockResolvedValue({ items: [run, b], nextCursor: null, coverage: "FINITE" });
   api.resultReview.mockResolvedValue(undefined);
@@ -499,8 +525,9 @@ it("approves and selects a single-shot video result via explicit distinct review
     expectedRevision: 0,
   });
   fireEvent.change(screen.getByLabelText("筛选运行记录"), { target: { value: "显存不足" } });
-  expect(screen.getByRole("button", { name: /批次B特写/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /批次B特写/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: /生成视频/ })).toBeNull();
+  expect(api.list).toHaveBeenLastCalledWith("project-a", "all", null);
 });
 
 it("offers shot selection only on the results formally linked to a shot in a mixed batch", async () => {

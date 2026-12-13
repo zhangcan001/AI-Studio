@@ -1,5 +1,5 @@
 use crate::application::comfy_service::{ComfyConnectionStatus, ComfyService};
-use crate::application::ports::DeferredProductionStart;
+use crate::application::ports::{DeferredProductionStart, DiskCapacityProbe};
 use crate::application::production_queue_service::{
     ProductionBatchPreflightIssue, ProductionQueueError, ProductionQueueService,
 };
@@ -104,11 +104,18 @@ impl Error for ProductionStartAdmissionError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProductionStartDisposition {
+    Started,
+    Queued,
+}
+
 pub struct ProductionStartAdmissionService {
     queue: Arc<ProductionQueueService>,
     comfy: Arc<ComfyService>,
     lifecycle: Arc<WorkflowLifecycleService>,
     data_root: Option<std::path::PathBuf>,
+    disk_capacity: Arc<DiskCapacityProbe>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,11 +212,20 @@ impl ProductionStartAdmissionService {
             comfy,
             lifecycle,
             data_root: None,
+            disk_capacity: Arc::new(|_| None),
         }
     }
 
     pub fn with_data_root(mut self, data_root: std::path::PathBuf) -> Self {
         self.data_root = Some(data_root);
+        self
+    }
+
+    pub(crate) fn with_disk_capacity(
+        mut self,
+        probe: impl Fn(&std::path::Path) -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.disk_capacity = Arc::new(probe);
         self
     }
 
@@ -305,12 +321,52 @@ impl ProductionStartAdmissionService {
         Ok(())
     }
 
+    /// Product start requests for prepared batches may wait in the existing FIFO.
+    /// The deferred worker uses the same admission checks with an additional intent guard.
+    pub async fn request_start(
+        &self,
+        project_id: &str,
+        batch_id: &str,
+    ) -> Result<ProductionStartDisposition, ProductionStartAdmissionError> {
+        let detail = self.queue.get(project_id, batch_id).await?;
+        let can_wait = detail.batch.status == ProductionBatchStatus::Ready
+            && detail.batch.archived_at.is_none()
+            && detail
+                .items
+                .iter()
+                .any(|item| item.status == ProductionBatchItemStatus::Pending);
+        if can_wait && self.queue.has_deferred_starts().await? {
+            self.queue.defer_start(project_id, batch_id).await?;
+            return Ok(ProductionStartDisposition::Queued);
+        }
+        match self.start(project_id, batch_id).await {
+            Ok(()) => Ok(ProductionStartDisposition::Started),
+            Err(ProductionStartAdmissionError::Queue(ProductionQueueError::Busy(_)))
+                if can_wait =>
+            {
+                self.queue.defer_start(project_id, batch_id).await?;
+                Ok(ProductionStartDisposition::Queued)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub async fn start(
         &self,
         project_id: &str,
         batch_id: &str,
     ) -> Result<(), ProductionStartAdmissionError> {
-        self.start_with_intent(project_id, batch_id, None).await
+        let outcome = self.start_with_intent(project_id, batch_id, None).await;
+        if let Err(ProductionStartAdmissionError::Runtime(error)) = &outcome {
+            if let Err(store_error) = self
+                .queue
+                .record_blocked_start(project_id, batch_id, &error.reason)
+                .await
+            {
+                tracing::warn!(%store_error, %project_id, %batch_id, "cannot persist start failure");
+            }
+        }
+        outcome
     }
 
     pub(crate) async fn start_deferred(
@@ -347,9 +403,7 @@ impl ProductionStartAdmissionService {
             let pending_pairs = pending_runtime_pairs(&detail.items);
             if !pending_pairs.is_empty() {
                 if let Some(root) = self.data_root.as_deref() {
-                    if let Some((free_bytes, _)) =
-                        crate::infrastructure::filesystem::disk_space_bytes(root)
-                    {
+                    if let Some(free_bytes) = (self.disk_capacity)(root) {
                         if free_bytes < MIN_QUEUE_START_FREE_BYTES {
                             let free_mb = free_bytes / (1024 * 1024);
                             return Err(ProductionStartAdmissionError::Runtime(

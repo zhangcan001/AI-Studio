@@ -1,4 +1,7 @@
-use super::{error::ProductError, selection_ref::ExactGeneratorSelection};
+use super::{
+    error::ProductError,
+    selection_ref::{ExactGeneratorSelection, GeneratorSelectionSource},
+};
 use crate::application::{
     generation_catalog_service::GenerationCatalogService,
     project_workflow_binding_service::{ProjectWorkflowBindingService, ProjectWorkflowBindingView},
@@ -7,6 +10,8 @@ use crate::application::{
 use serde::Serialize;
 use std::sync::Arc;
 
+mod board;
+pub use board::*;
 mod context;
 pub use context::*;
 mod submission;
@@ -20,6 +25,146 @@ pub struct ProductCreationFacade {
     registry: Arc<crate::application::workflow_registry_service::WorkflowRegistryService>,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorCapabilities {
+    duration_seconds: Option<GeneratorRange>,
+    first_frame: bool,
+    last_frame: bool,
+    media_slots: Vec<GeneratorMediaSlot>,
+    required_keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeneratorRange {
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeneratorMediaSlot {
+    key: String,
+    kind: &'static str,
+    min: usize,
+    max: usize,
+    ordered: bool,
+}
+
+fn capabilities(
+    fields: &[crate::application::generation_catalog_service::FieldViewModel],
+) -> GeneratorCapabilities {
+    use crate::application::generation_catalog_service::FieldViewModel as Field;
+    let mut result = GeneratorCapabilities::default();
+    for field in fields {
+        let single = |key: &str, kind, required| GeneratorMediaSlot {
+            key: key.to_owned(),
+            kind,
+            min: usize::from(required),
+            max: 1,
+            ordered: true,
+        };
+        let plural = |key: &str, kind, min, max| GeneratorMediaSlot {
+            key: key.to_owned(),
+            kind,
+            min,
+            max,
+            ordered: true,
+        };
+        let (key, required, slot) = match field {
+            Field::Textarea { key, required, .. } => (key, required, None),
+            Field::Integer {
+                key,
+                required,
+                min,
+                max,
+                step,
+                ..
+            } => {
+                if key == "duration_seconds" {
+                    result.duration_seconds = Some(GeneratorRange {
+                        min: min.map(|v| v as f64),
+                        max: max.map(|v| v as f64),
+                        step: step.map(|v| v as f64),
+                    });
+                }
+                (key, required, None)
+            }
+            Field::Number {
+                key,
+                required,
+                min,
+                max,
+                step,
+                ..
+            } => {
+                if key == "duration_seconds" {
+                    result.duration_seconds = Some(GeneratorRange {
+                        min: *min,
+                        max: *max,
+                        step: *step,
+                    });
+                }
+                (key, required, None)
+            }
+            Field::Image { key, required, .. } => {
+                (key, required, Some(single(key, "image", *required)))
+            }
+            Field::Video { key, required, .. } => {
+                (key, required, Some(single(key, "video", *required)))
+            }
+            Field::Audio { key, required, .. } => {
+                (key, required, Some(single(key, "audio", *required)))
+            }
+            Field::Images {
+                key,
+                required,
+                min_items,
+                max_items,
+                ..
+            } => (
+                key,
+                required,
+                Some(plural(key, "image", *min_items, *max_items)),
+            ),
+            Field::Videos {
+                key,
+                required,
+                min_items,
+                max_items,
+                ..
+            } => (
+                key,
+                required,
+                Some(plural(key, "video", *min_items, *max_items)),
+            ),
+            Field::Audios {
+                key,
+                required,
+                min_items,
+                max_items,
+                ..
+            } => (
+                key,
+                required,
+                Some(plural(key, "audio", *min_items, *max_items)),
+            ),
+            _ => continue,
+        };
+        if *required {
+            result.required_keys.push(key.clone());
+        }
+        if let Some(slot) = slot {
+            result.first_frame |= slot.kind == "image" && slot.key == "first_frame";
+            result.last_frame |= slot.kind == "image" && slot.key == "last_frame";
+            result.media_slots.push(slot);
+        }
+    }
+    result
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratorOption {
@@ -31,6 +176,9 @@ pub struct GeneratorOption {
     pub availability: bool,
     pub availability_reason: Option<String>,
     pub recommended: bool,
+    pub selection_source: GeneratorSelectionSource,
+    pub needs_confirmation: bool,
+    pub capabilities: GeneratorCapabilities,
     pub fields: Vec<crate::application::generation_catalog_service::FieldViewModel>,
     pub persistent_inputs: bool,
     pub resolution_presets: Vec<super::h3_resolution::VideoResolutionPreset>,
@@ -82,6 +230,17 @@ impl ProductCreationFacade {
             .get(project_id)
             .await
             .map_err(ProductError::binding)?;
+        let default_pair = if stage == "VIDEO" {
+            &config.video_default
+        } else {
+            &config.image_default
+        };
+        let default_pair = default_pair
+            .as_ref()
+            .map(|binding| ExactGeneratorSelection {
+                workflow_version_id: binding.workflow_version_id.clone(),
+                recipe_id: binding.recipe_id.clone(),
+            });
         let mut selected: Vec<ProjectWorkflowBindingView> = config
             .image_default
             .into_iter()
@@ -128,10 +287,23 @@ impl ProductCreationFacade {
             if media_kind != stage.to_ascii_lowercase() {
                 continue;
             }
-            let matching = selected.iter().position(|b| {
-                b.workflow_version_id == generator.workflow_version_id
-                    && b.recipe_id == generator.recipe_id
-            });
+            let pair = ExactGeneratorSelection {
+                workflow_version_id: generator.workflow_version_id.clone(),
+                recipe_id: generator.recipe_id.clone(),
+            };
+            let matching = selected
+                .iter()
+                .position(|binding| pair.matches(&binding.workflow_version_id, &binding.recipe_id));
+            let selection_source =
+                if shot_pair.is_some_and(|(version, recipe)| pair.matches(version, recipe)) {
+                    GeneratorSelectionSource::Shot
+                } else if default_pair.as_ref() == Some(&pair) {
+                    GeneratorSelectionSource::ProjectDefault
+                } else if matching.is_some() {
+                    GeneratorSelectionSource::ProjectMode
+                } else {
+                    GeneratorSelectionSource::Catalog
+                };
             let recommended = if let Some((v, r)) = shot_pair {
                 *v == generator.workflow_version_id && *r == generator.recipe_id
             } else {
@@ -158,11 +330,7 @@ impl ProductCreationFacade {
                 Vec::new()
             };
             options.push(GeneratorOption {
-                selection_ref: ExactGeneratorSelection {
-                    workflow_version_id: generator.workflow_version_id,
-                    recipe_id: generator.recipe_id,
-                }
-                .encode()?,
+                selection_ref: pair.encode()?,
                 name: generator.name,
                 version: generator.recipe_version,
                 mode: generator.mode,
@@ -171,6 +339,9 @@ impl ProductCreationFacade {
                 availability_reason: (!available)
                     .then(|| "生成器当前不可用，请在高级工作流管理中检查。".to_owned()),
                 recommended,
+                selection_source,
+                needs_confirmation: !available,
+                capabilities: capabilities(&generator.fields),
                 fields: generator.fields,
                 persistent_inputs: media_kind == "video" && available,
                 resolution_presets,
@@ -179,6 +350,14 @@ impl ProductCreationFacade {
         // Existing bindings may refer to disabled historical generators absent
         // from the available catalog. Keep them visible without guessing identity.
         for binding in selected {
+            let selection_source = if default_pair
+                .as_ref()
+                .is_some_and(|pair| pair.matches(&binding.workflow_version_id, &binding.recipe_id))
+            {
+                GeneratorSelectionSource::ProjectDefault
+            } else {
+                GeneratorSelectionSource::ProjectMode
+            };
             let details = self
                 .registry
                 .get_saved_version_details(&binding.workflow_version_id)
@@ -202,6 +381,9 @@ impl ProductCreationFacade {
                 availability: false,
                 availability_reason: Some("生成器已停用或不可用，请重新选择。".to_owned()),
                 recommended: false,
+                selection_source,
+                needs_confirmation: true,
+                capabilities: GeneratorCapabilities::default(),
                 fields: Vec::new(),
                 persistent_inputs: false,
                 resolution_presets: Vec::new(),
@@ -236,6 +418,9 @@ impl ProductCreationFacade {
                             "镜头所用的历史生成器当前不可用，请重新选择。".to_owned(),
                         ),
                         recommended: false,
+                        selection_source: GeneratorSelectionSource::Shot,
+                        needs_confirmation: true,
+                        capabilities: GeneratorCapabilities::default(),
                         fields: Vec::new(),
                         persistent_inputs: false,
                         resolution_presets: Vec::new(),

@@ -34,7 +34,6 @@ import type {
   StorageSummaryView,
 } from "../../types/settings";
 import { UiErrorNotice } from "../../i18n/UiErrorNotice";
-import { formatFileSize } from "../../i18n/statusLabels";
 import { formatUiError } from "../../i18n/errorMessages";
 import { ComfyStatus as ComfyStatusCard } from "../comfy/ComfyStatus";
 import { RepairJobsStatusSection } from "./RepairJobsStatusSection";
@@ -91,7 +90,6 @@ export function SettingsWorkspace({
   const [storageSummary, setStorageSummary] = useState<StorageSummaryView>();
   const [storageBusy, setStorageBusy] = useState(false);
   const [deleteProfileTarget, setDeleteProfileTarget] = useState<ComfyEnvironmentProfile>();
-  const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false);
   const [environmentProfiles, setEnvironmentProfiles] = useState<ComfyEnvironmentProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -106,6 +104,7 @@ export function SettingsWorkspace({
   const [profileClearAuthDraft, setProfileClearAuthDraft] = useState(false);
   const [profileProxyDraft, setProfileProxyDraft] = useState(false);
   const [migrateConfirmOpen, setMigrateConfirmOpen] = useState(false);
+  const [resetRootConfirmOpen, setResetRootConfirmOpen] = useState(false);
   const [preflight, setPreflight] = useState<ComfyPreflightReport>();
   const [preflightLoading, setPreflightLoading] = useState(false);
 
@@ -288,11 +287,12 @@ export function SettingsWorkspace({
   }
 
   async function handleResetDataRoot() {
+    setResetRootConfirmOpen(false);
     setStorageBusy(true);
     setError(undefined);
     try {
       await resetDataRoot();
-      setNotice("已恢复默认数据目录配置，重启 AI Studio 后生效。");
+      setNotice("已安排重启后切回默认数据库。当前目录和新增内容均保留在原处，不会迁回。");
       await refreshStorageSummary();
     } catch (resetError: unknown) {
       setError(resetError);
@@ -317,19 +317,14 @@ export function SettingsWorkspace({
 
   async function handleCleanupRejectedVideos() {
     if (!projectId) return;
-    setCleanupConfirmOpen(false);
     setStorageBusy(true);
     setError(undefined);
     try {
       const report = await cleanupRejectedVideos(projectId);
-      setNotice(
-        report.deletedCount > 0
-          ? `已安全清理 ${report.deletedCount} 个已退回废片，释放约 ${formatFileSize(report.freedBytes)}${report.skippedInUse > 0 ? `（另有 ${report.skippedInUse} 个仍在引用中已自动跳过）` : ""}。`
-          : report.skippedInUse > 0
-            ? `已退回的 ${report.skippedInUse} 个视频仍在镜头引用中，已自动保护跳过。`
-            : "当前项目没有可清理的已退回废片视频。",
-      );
-      await refreshStorageSummary();
+      const reasons = report.blockedReasons ?? [];
+      setNotice(report.inspected > 0
+        ? `检查了 ${report.inspected} 个已退回视频，未删除文件或审核历史。${reasons.length ? reasons.join("；") : "暂不支持只释放文件并保留审核历史。"}`
+        : "当前项目没有已退回视频。");
     } catch (cleanupError: unknown) {
       setError(cleanupError);
     } finally {
@@ -684,9 +679,9 @@ export function SettingsWorkspace({
         onOpenDirectory={(target) => void openStorageDirectory(target)}
         onRequestMigrate={() => setMigrateConfirmOpen(true)}
         onCancelPendingMigration={() => void handleCancelPendingMigration()}
-        onResetDataRoot={() => void handleResetDataRoot()}
+        onResetDataRoot={() => setResetRootConfirmOpen(true)}
         onWalCheckpoint={() => void handleWalCheckpoint()}
-        onRequestCleanupRejected={() => setCleanupConfirmOpen(true)}
+        onRequestCleanupRejected={() => void handleCleanupRejectedVideos()}
       />
 
       <div className="settings-grid">
@@ -845,13 +840,14 @@ export function SettingsWorkspace({
         onCancel={() => setMigrateConfirmOpen(false)}
       />
       <ThemedConfirmDialog
-        open={cleanupConfirmOpen}
-        title="清理已退回废片视频"
-        message="将永久删除当前项目中审核状态为「已退回」且未被任何镜头选用的视频文件以释放磁盘空间。正在使用的视频和已选用成片会自动保留。"
-        confirmLabel="确认清理"
-        danger
-        onConfirm={() => void handleCleanupRejectedVideos()}
-        onCancel={() => setCleanupConfirmOpen(false)}
+        open={resetRootConfirmOpen}
+        title="切回默认数据库"
+        message={storageSummary
+          ? `当前：${storageSummary.currentDataRoot}。重启后改用：${storageSummary.defaultDataRoot}（${storageSummary.defaultDatabaseProjectCount ?? "未知数量"} 个已有项目）。这不是迁移：当前目录的新增内容仍保留在原处，不会合并到默认库。`
+          : ""}
+        confirmLabel="确认切回旧库"
+        onConfirm={() => void handleResetDataRoot()}
+        onCancel={() => setResetRootConfirmOpen(false)}
       />
     </section>
   );

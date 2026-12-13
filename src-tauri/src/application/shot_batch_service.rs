@@ -524,6 +524,16 @@ impl ShotBatchService {
         request: CreateShotBatchRequest,
         name: Option<String>,
     ) -> Result<ProductionBatchDetail, ShotBatchServiceError> {
+        self.create_named_with_id(request, name, crate::domain::ProductionBatchId::new())
+            .await
+    }
+
+    pub(crate) async fn create_named_with_id(
+        &self,
+        request: CreateShotBatchRequest,
+        name: Option<String>,
+        batch_id: crate::domain::ProductionBatchId,
+    ) -> Result<ProductionBatchDetail, ShotBatchServiceError> {
         let name = name.map(|s| s.trim().to_owned());
         if name.as_ref().is_some_and(|s| {
             s.is_empty() || s.chars().count() > 120 || s.contains(['\0', '\n', '\r'])
@@ -580,7 +590,6 @@ impl ShotBatchService {
             ShotStage::Image => "镜头关键帧",
             ShotStage::Video => "镜头视频",
         };
-        let batch_id = crate::domain::ProductionBatchId::new();
         let batch = ProductionBatch {
             id: batch_id.clone(),
             project_id: request.project_id.clone(),
@@ -647,9 +656,8 @@ impl ShotBatchService {
         stage: ShotStage,
         shot_ids: Option<&HashSet<String>>,
     ) -> Result<Vec<PlannedShot>, ShotBatchServiceError> {
-        // Task statuses and the strict-serial video guard are evaluated over
-        // the whole project, so a scoped precheck (plan_for_shots) agrees with
-        // create_named, which always plans the full project.
+        // Preparing unrelated shots does not start generation. The queue owns
+        // serial execution; the shot-level active-task guard still applies.
         let all_shots = self.shot_repository.list(project_id).await?;
         let available_definitions = self
             .definition_repository
@@ -689,17 +697,6 @@ impl ShotBatchService {
                 }
             }
         }
-        let active_video_task = stage == ShotStage::Video
-            && all_shots.iter().any(|data| {
-                data.generation_links.iter().any(|link| {
-                    link.stage == ShotStage::Video
-                        && link
-                            .task_id
-                            .as_ref()
-                            .and_then(|id| task_statuses.get(id))
-                            .is_some_and(|status| !status.is_terminal())
-                })
-            });
         let shots = all_shots
             .into_iter()
             .filter(|data| shot_ids.is_none_or(|ids| ids.contains(&data.shot.id)))
@@ -733,7 +730,6 @@ impl ShotBatchService {
                     &task_statuses,
                     &missing_tasks,
                     &available_definitions,
-                    active_video_task,
                     stage_prompt,
                 )
                 .await?,
@@ -751,7 +747,6 @@ impl ShotBatchService {
         task_statuses: &HashMap<String, TaskStatus>,
         missing_tasks: &HashSet<String>,
         available_definitions: &HashMap<(String, String), AvailableGenerationDefinition>,
-        active_video_task: bool,
         stage_prompt: Option<&str>,
     ) -> Result<PlannedShot, ShotBatchServiceError> {
         let config = data
@@ -792,10 +787,6 @@ impl ShotBatchService {
         if has_active_task {
             reasons.push("当前阶段已有任务运行中".to_owned());
         }
-        if stage == ShotStage::Video && active_video_task {
-            reasons.push("视频阶段严格串行：当前项目已有视频任务运行中".to_owned());
-        }
-
         let mut row = ShotBatchPlanRow {
             shot_id: data.shot.id.clone(),
             ordinal: data.shot.ordinal,

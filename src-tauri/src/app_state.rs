@@ -52,6 +52,7 @@ use crate::infrastructure::filesystem::AppDataDirs;
 use std::sync::Arc;
 
 pub struct ProductionServices {
+    pub run_summaries: Arc<dyn crate::application::product::run_facade::RunSummaryRepository>,
     pub orchestrator: Arc<ProductionOrchestratorService>,
     pub queue: Arc<ProductionQueueService>,
     pub admission: Arc<ProductionStartAdmissionService>,
@@ -86,6 +87,8 @@ pub struct AssetServices {
 }
 
 pub struct ProjectServices {
+    pub integrity:
+        Arc<dyn crate::application::project_integrity_service::ProjectIntegrityRepository>,
     pub command_center: Arc<ProjectCommandCenterService>,
     pub project: Arc<ProjectService>,
     pub backup: Arc<ProjectBackupService>,
@@ -94,6 +97,7 @@ pub struct ProjectServices {
 }
 
 pub struct ShotServices {
+    pub board: Arc<dyn crate::application::product::creation_facade::BoardRepository>,
     pub folder_import:
         Arc<crate::application::folder_batch_import_service::FolderBatchImportService>,
     pub shot: Arc<ShotService>,

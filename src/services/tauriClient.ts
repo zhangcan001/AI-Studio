@@ -17,7 +17,8 @@ import type {
   TaskHistoryPage,
   TaskHistoryQuery,
 } from "../types/history";
-import type { TaskView } from "../types/task";
+import type { RecoveryReport, StartupTaskRecovery, TaskView } from "../types/task";
+export type { RecoveryReport, StartupTaskRecovery } from "../types/task";
 import type {
   ProjectBackupExportView,
   ProjectBackupPreview,
@@ -315,12 +316,8 @@ export function listRecentTasks(projectId: string, limit = 10): Promise<TaskView
   return invoke<TaskView[]>("task_list_recent", { projectId, limit });
 }
 
-export interface RecoveryReport {
-  examined: number;
-  succeeded: number;
-  failed: number;
-  deferred: number;
-  unresolved: number;
+export function getStartupTaskRecovery(): Promise<StartupTaskRecovery> {
+  return invoke<StartupTaskRecovery>("task_startup_recovery_status");
 }
 
 export function reconcileActiveTasks(): Promise<RecoveryReport> {
@@ -394,4 +391,12 @@ export function folderBatchImportDiscard(sessionId: string): Promise<void> {
 
 export function folderBatchImportCommit(request:import("../types/folderBatchImport").FolderImportCommitRequest):Promise<import("../types/folderBatchImport").FolderImportResult>{
   return invoke("folder_batch_import_commit",{request});
+}
+
+export function folderBatchImportAcknowledge(projectId: string, operationId: string): Promise<void> {
+  return invoke("folder_batch_import_acknowledge", { projectId, operationId });
+}
+
+export function folderBatchImportUnfinished(projectId: string, afterId?: string, manifestSha256?: string): Promise<import("../types/folderBatchImport").FolderImportUnfinished[]> {
+  return invoke("folder_batch_import_unfinished", { projectId, afterId, manifestSha256 });
 }

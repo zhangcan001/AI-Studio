@@ -1,3 +1,4 @@
+import { normalizeProductError } from "./errors";
 import type { GeneratorOption } from "./types";
 import type { RecipeField } from "../types/generation";
 
@@ -57,4 +58,19 @@ export function currentWorkflowRuntime(item: import("../features/workflows/workf
   const versionId = item.registry.currentVersionId;
   const recipeId = item.registry.currentRecipe?.recipeId;
   return item.runtime.find(row => row.workflowVersionId === versionId && row.recipeId === recipeId);
+}
+
+export function workflowActionError(cause: unknown): string {
+  const code = cause instanceof Error ? cause.message.match(/^([A-Z][A-Z_0-9]+):/)?.[1] ?? "" : "";
+  if (code === "WORKFLOW_REUSE_STALE") return "所选配方已变更或停用，请重新导入原 JSON 后选择。";
+  if (code === "PACKAGE_ID_CONFLICT" || code === "RECIPE_VERSION_CONFLICT") return "库里有同版本但内容不同的工作流或配方，未覆盖。请核对来源，或用新版本重新导出。";
+  if (code === "RECIPE_DEPENDENCIES_NOT_READY") return "新配方依赖检查未通过，现有版本未改动。请确认 ComfyUI 在线并补齐依赖后重新安装。";
+  if (code === "PACKAGE_HASH_MISMATCH") return "工作流包内容与校验值不一致，请从原软件重新导出。";
+  if (code.startsWith("PACKAGE_ARCHIVE_") || ["WORKFLOW_PACKAGE_INVALID", "MANIFEST_INVALID", "RECIPE_INVALID", "BINDING_INVALID", "WORKFLOW_NOT_API_FORMAT"].includes(code)) {
+    return "无法读取有效的 AI Studio 工作流包，请选择软件导出的 .aistudio-workflow.zip 文件。";
+  }
+  if (["WORKFLOW_VERSION_NOT_FOUND", "RECIPE_NOT_FOUND", "RUNTIME_PACKAGE_MISSING", "RUNTIME_ARTIFACT_HASH_MISMATCH", "WORKFLOW_RUNTIME_HASH_MISMATCH", "RECIPE_RUNTIME_HASH_MISMATCH"].includes(code)) {
+    return "所选配方的本地文件缺失或已变更。请刷新列表，必要时用原始工作流包修复。";
+  }
+  return normalizeProductError(cause).message;
 }

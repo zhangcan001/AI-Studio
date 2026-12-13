@@ -5,12 +5,13 @@ import { afterEach, expect, it, vi, beforeEach } from "vitest";
 import type { CreationContext, ProductRun } from "../../product/types";
 import { ShotReviewDialog } from "./ShotReviewDialog";
 import { StoryboardWorkbench } from "./StoryboardWorkbench";
+import { FolderBatchImportDialog } from "../shots/FolderBatchImportPanel";
 import { deriveStoryboardStatus, runPercent, storyboardStats } from "./storyboardModel";
 import { useStudioStore } from "../../stores/studioStore";
 import { STORY_ENTITIES_CHANGED } from "../../types/storyEntity";
 
-const api = vi.hoisted(() => ({ get: vi.fn(), workbench: vi.fn(), createShot: vi.fn(), cloneShot: vi.fn(), updateShot: vi.fn(), inputsGet: vi.fn(), inputsSave: vi.fn(), runGet: vi.fn(), generate: vi.fn(), resultsGet: vi.fn(), resultReview: vi.fn(), selectResult: vi.fn(), runList: vi.fn(), generatorsList: vi.fn(), readinessGet: vi.fn(), shotsList: vi.fn(), shotsReorder: vi.fn(), exportSelected:vi.fn() }));
-vi.mock("../../product/client", () => ({ productClient: { creation: { exportSelected:api.exportSelected,shotsList:api.shotsList,shotsReorder:api.shotsReorder,mediaUrl: (p: string, id: string) => `media://${p}/${id}`, get: api.get, workbench: api.workbench, createShot: api.createShot, cloneShot: api.cloneShot, updateShot: api.updateShot, inputsGet: api.inputsGet, inputsSave: api.inputsSave, generate: api.generate, selectResult: api.selectResult, generatorsList: api.generatorsList, readinessGet: api.readinessGet }, run: { list: api.runList, get: api.runGet, resultsGet: api.resultsGet, resultReview: api.resultReview }, storyEntities: { promptSections: vi.fn(async () => ({ style: null, summary: null, soundscape: null, music: null })), list: vi.fn(async () => []), listForShot: vi.fn(async () => []), bindShot: vi.fn(async () => []) } } }));
+const api = vi.hoisted(() => ({ get: vi.fn(), workbench: vi.fn(), createShot: vi.fn(), cloneShot: vi.fn(), updateShot: vi.fn(), inputsGet: vi.fn(), inputsSave: vi.fn(), runGet: vi.fn(), generate: vi.fn(), resultsGet: vi.fn(), resultReview: vi.fn(), selectResult: vi.fn(), runList: vi.fn(), shotStates: vi.fn(), generatorsList: vi.fn(), readinessGet: vi.fn(), shotsList: vi.fn(), shotsReorder: vi.fn(), exportSelected:vi.fn(), folderPick:vi.fn(), folderCommit:vi.fn(), folderDiscard:vi.fn() }));
+vi.mock("../../product/client", () => ({ productClient: { folderImport: { pick: api.folderPick, commit: api.folderCommit, discard: api.folderDiscard }, creation: { exportSelected:api.exportSelected,shotsList:api.shotsList,shotsReorder:api.shotsReorder,mediaUrl: (p: string, id: string) => `media://${p}/${id}`, get: api.get, workbench: api.workbench, createShot: api.createShot, cloneShot: api.cloneShot, updateShot: api.updateShot, inputsGet: api.inputsGet, inputsSave: api.inputsSave, generate: api.generate, selectResult: api.selectResult, generatorsList: api.generatorsList, readinessGet: api.readinessGet }, run: { list: api.runList, shotStates: api.shotStates, get: api.runGet, resultsGet: api.resultsGet, resultReview: api.resultReview }, storyEntities: { promptSections: vi.fn(async () => ({ style: null, summary: null, soundscape: null, music: null })), list: vi.fn(async () => []), listForShot: vi.fn(async () => []), bindShot: vi.fn(async () => []) } } }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); window.localStorage.clear(); });
 // Legacy card/list tests pin the grid view; the default shot-row view has its own test below.
 beforeEach(() => {
@@ -19,6 +20,7 @@ beforeEach(() => {
   window.localStorage.setItem("ai-studio.storyboard.view", "grid");
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   api.runList.mockResolvedValue({ items: [], nextCursor: null, coverage: "" });
+  api.shotStates.mockReset().mockImplementation(createShotStatesFixture());
   api.workbench.mockImplementation(async () => workbenchFromContexts());
   api.get.mockImplementation(async (_p: string, shotId: string | null) => context(shotId));
 });
@@ -41,6 +43,73 @@ function workbenchFrom(shotFn: (id: string | null) => CreationContext = context,
   return { projectId, projectName: "P", stage: "video" as const, shots: base.shots, items, truncated: 0 };
 }
 function workbenchFromContexts() { return workbenchFrom(context); }
+// Translate the legacy fixture facts into one bounded IPC response. The
+// runtime must not ask for Run detail to construct it; the direct R06 test
+// below overrides this fixture to assert both legacy readers have zero calls.
+function createShotStatesFixture() {
+  const priorOwners = new Map<string,string[]>();
+  const unavailable = new Set<string>();
+  const zero = { total: 0, succeeded: 0, failed: 0, cancelled: 0 };
+  return async (projectId: string, ids: string[]) => {
+    const reads = api.workbench.mock.results;
+    const workbench = await reads[reads.length-1]?.value;
+    const active = await api.runList(projectId, "active", null);
+    const candidates = new Map<string,{ ref: ProductRun["ref"]; shots: string[]; active: boolean }>();
+    const rows = new Map<string,import("../../product/types").ShotRunState>(ids.map(shotId => [shotId,{shotId,runRef:null,taskId:null,state:null,resultRevision:"",title:"",progress:zero}]));
+    for (const id of ids) {
+      const row = workbench?.items?.find((i: { shot: { summary: { id: string } } }) => i.shot.summary.id===id);
+      const ref = row?.shot.recentRun;
+      if (!ref) continue;
+      const key = ref.source+":"+ref.id;
+      const prev = candidates.get(key);
+      candidates.set(key,{ref,shots:[...(prev?.shots??[]), id],active:false});
+    }
+    for (const run of active?.items ?? []) {
+      const key = run.ref.source+":"+run.ref.id;
+      candidates.set(key,{ref:run.ref,shots:candidates.get(key)?.shots??[],active:true});
+    }
+    let unlocatedActiveCount = 0;
+    for (const [key,data] of candidates) {
+      try {
+        if (unavailable.has(key)) throw {code:"RUN_NOT_FOUND"};
+        const observed: ProductRun = await api.runGet(projectId,data.ref);
+        if (!observed || observed.projectId!==projectId) throw {code:"PROJECT_READ_FAILED"};
+        const pending = (observed.detail?.inputs??[]).filter(input => input.shotId && !input.taskId && ["PENDING","DISPATCHING"].includes(input.executionStatus??""));
+        const owned = new Set([...data.shots, ...pending.flatMap(input=>input.shotId ? [input.shotId] : [])]);
+        priorOwners.set(key,[...owned]);
+        for (const shotId of owned) {
+          if (!rows.has(shotId)) continue;
+          const state = pending.some(input=>input.shotId===shotId) ? observed.status==="PAUSED" ? "PAUSED" : "QUEUED" : observed.status;
+          rows.set(shotId,{shotId,runRef:data.ref,taskId:null,state,resultRevision:JSON.stringify(observed.resultsSummary),title:observed.title,progress:observed.progress});
+        }
+      } catch (error) {
+        if ((error as {code?:string})?.code==="RUN_NOT_FOUND") unavailable.add(key);
+        const owned=priorOwners.get(key)??data.shots;
+        for(const id of owned) if(rows.has(id)) rows.set(id,{...rows.get(id)!,state:"UNKNOWN"});
+        if(data.active && !owned.length) unlocatedActiveCount++;
+      }
+    }
+    return {projectId,items:[...rows.values()],unlocatedActiveCount};
+  };
+}
+
+it("R06 reads one formal status response per page, never list/detail for status", async () => {
+  const board = workbenchFrom(id=>idleContext(id,false));
+  api.workbench.mockResolvedValue(board);
+  api.shotStates.mockImplementation(async (projectId: string, ids: string[]) => ({
+    projectId, unlocatedActiveCount: 0,
+    items: ids.map(shotId => ({ shotId, runRef: shotId==="s3" ? {source:"queue-batch",id:"waiting"} : null, taskId:null,
+      state: shotId==="s3" ? "QUEUED" : null, resultRevision:"", title:"排队批次", progress:{total:1,succeeded:0,failed:0,cancelled:0} }))
+  }));
+  render(<StoryboardWorkbench route={route} navigate={vi.fn()} />);
+  expect((await screen.findByRole("article",{name:"镜头03"})).textContent).toContain("排队中");
+  expect(api.shotStates).toHaveBeenCalledExactlyOnceWith("p",["s1","s2","s3"]);
+  expect(api.runGet).not.toHaveBeenCalled();
+  expect(api.runList).not.toHaveBeenCalled();
+  act(() => invalidateRuns("p", {kind:"progress"}));
+  expect(api.shotStates).toHaveBeenCalledTimes(1);
+});
+
 const route = { kind: "create" as const, projectId: "p", stage: "video" as const };
 
 it("never opens saved detail over an undiscarded row draft",async()=>{
@@ -251,7 +320,7 @@ it("UI restore: review panel approves, rejects with comment and selects via exis
   const item = await within(dialog).findByRole("listitem", { name: "候选 v1" });
   expect((within(item).getByRole("button", { name: "退回" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(within(item).getByRole("button", { name: "通过" }));
-  await vi.waitFor(() => expect(api.resultReview).toHaveBeenCalledWith("p", { runRef: { source: "production-run", id: "r-SUCCEEDED" }, assetId: "v1", decision: "APPROVED", comment: "", expectedRevision: 3 }));
+  await vi.waitFor(() => expect(api.resultReview).toHaveBeenCalledWith("p", { runRef: { source: "production-run", id: "r" }, assetId: "v1", decision: "APPROVED", comment: "", expectedRevision: 3 }));
   fireEvent.change(within(dialog).getByLabelText("审核说明"), { target: { value: "构图不对" } });
   await vi.waitFor(() => expect((within(item).getByRole("button", { name: "退回" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(within(item).getByRole("button", { name: "退回" }));
@@ -282,12 +351,19 @@ it("D3: a waiting queue item without a Task keeps a bounded poll until the Task 
     expect(api.runGet).toHaveBeenCalledWith("p",{source:"production-run",id:"r-QUEUED"});
     expect(within(screen.getByRole("article",{name:"镜头03"})).getByText("排队中")).toBeTruthy();
     task = true;
+    // The formal status endpoint sees the transition independently of cached media.
+    api.shotStates.mockImplementation(async (projectId:string, ids:string[]) => ({
+      projectId, unlocatedActiveCount:0, items: ids.map(shotId=>({shotId,
+        runRef: shotId==="s3" ? {source:"production-run",id:"t1"} : null,
+        state: shotId==="s3" ? "RUNNING" : null, taskId:shotId==="s3"?"t1":null,
+        resultRevision:"changed",title:"运行",progress:{total:1,succeeded:0,failed:0,cancelled:0}}))
+    }));
     const before = api.workbench.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(7999); });
     expect(api.workbench.mock.calls.length).toBe(before);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(api.workbench.mock.calls.length).toBeGreaterThan(before);
-    expect(api.runGet).toHaveBeenCalledWith("p", { source: "production-run", id: "t1" });
+    expect(api.shotStates).toHaveBeenLastCalledWith("p", ["s1","s2","s3"]);
     expect(api.generate).not.toHaveBeenCalled();
   } finally { interval.mockRestore(); }
 });
@@ -411,10 +487,69 @@ it("old-project completion cannot release the new project's read lock or overwri
 
 it("folder import opens in the workbench, preserves navigation and reuses the existing queue route", async () => {
   api.get.mockImplementation(async (_p:string,id:string|null)=>context(id));api.runGet.mockResolvedValue(run("SUCCEEDED",1,1));
-  const navigate=vi.fn();const renderFolderImport=vi.fn((props:{onCancel:()=>void;onOpenQueue:(id:string)=>void;onImported:()=>unknown})=><section aria-label="folder pane"><button onClick={()=>props.onOpenQueue("prepared")}>查看新批次</button><button onClick={props.onCancel}>返回分镜</button></section>);
+  const navigate=vi.fn();const renderFolderImport=vi.fn((props:{onCancel:()=>void;onOpenQueue:(id:string)=>void;onImported:(shotIds:readonly string[])=>unknown})=><section aria-label="folder pane"><button onClick={()=>props.onOpenQueue("prepared")}>查看新批次</button><button onClick={props.onCancel}>返回分镜</button></section>);
   render(<StoryboardWorkbench route={route} navigate={navigate} renderFolderImport={renderFolderImport} renderRuns={r=><p>{r.run?.id}</p>}/>);
   await screen.findByRole("article",{name:"镜头01"});fireEvent.click(screen.getByRole("button",{name:"导入分镜脚本"}));expect(screen.getByRole("region",{name:"folder pane"})).toBeTruthy();expect(navigate).not.toHaveBeenCalled();
   expect(renderFolderImport.mock.calls[0][0]).toMatchObject({projectId:"p"});fireEvent.click(screen.getByRole("button",{name:"查看新批次"}));expect(screen.getByText("prepared")).toBeTruthy();expect(screen.queryByRole("region",{name:"folder pane"})).toBeNull();expect(api.generate).not.toHaveBeenCalled();
+});
+
+
+it("shows newly imported shots in Create when the new batch is on a later page", async () => {
+  const shotSummaries = Array.from({ length: 60 }, (_, ordinal) => ({
+    id: `old-${ordinal}`, projectId: "p", name: `旧镜头 ${ordinal + 1}`, ordinal,
+  }));
+  const imported = [0, 1].map(i => ({
+    id: `imported-${i}`, projectId: "p", name: `新导入镜头 ${i + 1}`, ordinal: 60 + i,
+  }));
+  api.generatorsList.mockResolvedValue([]);
+  api.workbench.mockImplementation(async (_project: string, _stage: string, limit: number, offset = 0) => {
+    const overview = shotSummaries.map(summary => ({
+      shot: { summary, prompt: "保留提示词", selectionRef: null, values: {}, referenceAssetIds: [], selectedResultId: null, recentRun: null },
+      candidates: [],
+    }));
+    return { projectId: "p", projectName: "P", stage: "video", shots: [...shotSummaries], overview, items: overview.slice(offset, offset + limit), truncated: Math.max(0, overview.length - offset - limit) };
+  });
+  api.shotsList.mockImplementation(async () => [...shotSummaries]);
+  api.folderPick.mockResolvedValue({
+    sessionId: "import-preview", previewVersion: 1, nameSuffix: null, displayRootName: "fixture", manifestSha256: "test",
+    formatSource: "manifest", shotCount: 2, validCount: 2, errorCount: 0, warningCount: 0, maxQueueItems: 100,
+    createQueueDefault: true, characters: [], errors: [], warnings: [],
+    rows: imported.map((s, i) => ({
+      rowKey: s.id, rowNumber: i + 1, name: s.name, mode: "text", prompt: "保留提示词",
+      promptPreview: "保留提示词", promptSections: {}, referencePreview: [], durationSeconds: 5,
+      width: 1280, height: 720, referenceCount: 0, entityNames: [], errors: [], warnings: [],
+    })),
+  });
+  api.folderDiscard.mockResolvedValue(undefined);
+  api.folderCommit.mockImplementation(async () => {
+    shotSummaries.push(...imported);
+    return {
+      outcome: "completed", createdShotIds: imported.map(s => s.id), createdRows: imported.map(s => ({ rowKey: s.id, shotId: s.id, name: s.name })),
+      createdEntityIds: [], importedAssetIds: [], batchId: null, itemCount: 0, autoStarted: false,
+      residual: { shotIds: [], entityIds: [], assetIds: [], batchId: null }, warnings: [], compensationErrors: [],
+    };
+  });
+
+  render(<StoryboardWorkbench route={route} navigate={vi.fn()} renderFolderImport={props => <FolderBatchImportDialog {...props} />} />);
+  await screen.findByRole("article", { name: "旧镜头 1" });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "旧镜头" } });
+  fireEvent.click(screen.getByRole("button", { name: "待选用" }));
+  fireEvent.click(screen.getByRole("button", { name: "导入分镜脚本" }));
+  fireEvent.click(screen.getByRole("button", { name: "选择文件夹" }));
+  await screen.findByText("fixture");
+  fireEvent.click(screen.getByRole("checkbox", { name: "创建待启动批次" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+  await screen.findByRole("heading", { name: "导入完成" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "关闭" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "返回分镜逐镜编辑" }));
+
+  expect(await screen.findByRole("article", { name: "新导入镜头 1" })).toBeTruthy();
+  expect(screen.getByRole("article", { name: "新导入镜头 2" })).toBeTruthy();
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
+  expect(screen.getByRole("button", { name: "全部" }).getAttribute("aria-pressed")).toBe("true");
+  expect(api.workbench).toHaveBeenCalledWith("p", "video", 60, 60);
+  expect(api.folderCommit).toHaveBeenCalledTimes(1);
+  expect(api.generate).not.toHaveBeenCalled();
 });
 
 it.each([true,false])("import receipt opens the exact Shot through guarded navigation (allowed=%s)", async allowed => {
@@ -755,4 +890,21 @@ it("clamps long prompts in ShotDetail with an expand/collapse toggle", async () 
   expect(expandBtn).toBeTruthy();
   fireEvent.click(expandBtn);
   expect(within(detail).getByRole("button", { name: "收起" })).toBeTruthy();
+});
+
+it("marks an owned blocked start as paused and shows the reason, even without a Task", async () => {
+  api.workbench.mockResolvedValue(workbenchFrom(id => idleContext(id, false)));
+  api.shotStates.mockImplementation(async (projectId: string, ids: string[]) => ({
+    projectId, unlocatedActiveCount: 0,
+    items: ids.map(shotId => ({
+      shotId, runRef: shotId === "s3" ? { source: "queue-batch", id: "blocked" } : null,
+      taskId: null, state: shotId === "s3" ? "PAUSED" : null, startBlocked: shotId === "s3",
+      resultRevision: "", title: "批次", progress: { total: 1, succeeded: 0, failed: 0, cancelled: 0 },
+    })),
+  }));
+  render(<StoryboardWorkbench route={route} navigate={vi.fn()} />);
+  const shot = await screen.findByRole("article", { name: "镜头03" });
+  expect(within(shot).getByText(/已暂停（请检查启动原因）/)).toBeTruthy();
+  expect(within(shot).queryByText("排队中")).toBeNull();
+  expect(api.runGet).not.toHaveBeenCalled();
 });

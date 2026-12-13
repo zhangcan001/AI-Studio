@@ -12,5 +12,7 @@ export function useAppRoute() {
   const back = useCallback(() => dispatch({ type: "back" }), []);
   const switchProject = useCallback((projectId: string) => dispatch({ type: "switch-project", projectId }), []);
   useEffect(() => { if (ready) writeRouteResume(state.current); }, [ready, state.current]);
-  return { route: state.current, navigate, restore, back, switchProject };
+  const previewBack = () => appRouteReducer(state, { type: "back" }).current;
+  const previewProject = (projectId: string) => appRouteReducer(state, { type: "switch-project", projectId }).current;
+  return { route: state.current, navigate, restore, back, switchProject, previewBack, previewProject };
 }

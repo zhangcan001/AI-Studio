@@ -29,7 +29,27 @@ impl WorkflowLibraryRepository for SqliteWorkflowLibraryRepository {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(map_sqlx_error)?;
-        let registration = register_package(&mut transaction, package).await?;
+        let registration = register_package(&mut transaction, package, None).await?;
+        transaction.commit().await.map_err(map_sqlx_error)?;
+        Ok(registration)
+    }
+
+    async fn install_package(
+        &self,
+        package: &WorkflowPackageRecord,
+        ready: bool,
+    ) -> Result<WorkflowPackageRegistration, RepositoryError> {
+        if package.source_kind != "USER" {
+            return Err(RepositoryError::integrity(
+                "direct installation requires a user package",
+            ));
+        }
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(map_sqlx_error)?;
+        let registration = register_package(&mut transaction, package, Some(ready)).await?;
         transaction.commit().await.map_err(map_sqlx_error)?;
         Ok(registration)
     }
@@ -38,8 +58,9 @@ impl WorkflowLibraryRepository for SqliteWorkflowLibraryRepository {
 async fn register_package(
     transaction: &mut Transaction<'_, Sqlite>,
     package: &WorkflowPackageRecord,
+    install_ready: Option<bool>,
 ) -> Result<WorkflowPackageRegistration, RepositoryError> {
-    sqlx::query(
+    let inserted_workflow = sqlx::query(
         "INSERT INTO workflows (
             id, name, category, mode, current_version_id, created_at, updated_at,
             source_kind, library_state, removed_at
@@ -55,7 +76,9 @@ async fn register_package(
     .bind(&package.source_kind)
     .execute(&mut **transaction)
     .await
-    .map_err(map_sqlx_error)?;
+    .map_err(map_sqlx_error)?
+    .rows_affected()
+        != 0;
 
     if package.source_kind == "PRODUCT" {
         sqlx::query(
@@ -81,18 +104,20 @@ async fn register_package(
 
     let (workflow_version_id, inserted_workflow_version) = match existing_version {
         Some(existing) if existing.workflow_sha256 == package.workflow_sha256 => {
-            sqlx::query(
-                "UPDATE workflow_versions
+            if install_ready.is_none() {
+                sqlx::query(
+                    "UPDATE workflow_versions
                  SET source_workflow_json = COALESCE(source_workflow_json, ?),
                      recognition_metadata_json = COALESCE(recognition_metadata_json, ?)
                  WHERE id = ?",
-            )
-            .bind(&package.source_workflow_json)
-            .bind(&package.recognition_metadata_json)
-            .bind(&existing.id)
-            .execute(&mut **transaction)
-            .await
-            .map_err(map_sqlx_error)?;
+                )
+                .bind(&package.source_workflow_json)
+                .bind(&package.recognition_metadata_json)
+                .bind(&existing.id)
+                .execute(&mut **transaction)
+                .await
+                .map_err(map_sqlx_error)?;
+            }
             (existing.id, false)
         }
         Some(_) => {
@@ -153,6 +178,25 @@ async fn register_package(
             ))
         }
         None => {
+            if let Some(ready) = install_ready {
+                if inserted_workflow_version {
+                    // A missing state row means enabled. Seed this state before
+                    // exposing the immutable version, including offline installs.
+                    sqlx::query(
+                        "INSERT INTO workflow_runtime_states (workflow_version_id, enabled, updated_at)
+                         VALUES (?, ?, ?)"
+                    )
+                    .bind(&workflow_version_id)
+                    .bind(i64::from(ready))
+                    .bind(format_datetime(package.created_at))
+                    .execute(&mut **transaction).await.map_err(map_sqlx_error)?;
+                } else {
+                    if !ready {
+                        return Err(RepositoryError::integrity("RECIPE_DEPENDENCIES_NOT_READY"));
+                    }
+                    preserve_implicit_default(transaction, &workflow_version_id, package).await?;
+                }
+            }
             let recipe_id = format!("rcp_{}", Uuid::new_v4());
             sqlx::query(
                 "INSERT INTO recipes (
@@ -174,11 +218,13 @@ async fn register_package(
         }
     };
 
-    let supersession = crate::application::builtin_runtime_packages::h3_base_supersession(package);
-    let (old_package, old_workflow_sha, old_recipe_sha) =
-        supersession.unwrap_or(("", String::new(), String::new()));
-    sqlx::query(
-        "UPDATE workflows SET current_version_id = ?, updated_at = ?
+    if install_ready.is_none() || inserted_workflow {
+        let supersession =
+            crate::application::builtin_runtime_packages::h3_base_supersession(package);
+        let (old_package, old_workflow_sha, old_recipe_sha) =
+            supersession.unwrap_or(("", String::new(), String::new()));
+        sqlx::query(
+            "UPDATE workflows SET current_version_id = ?, updated_at = ?
          WHERE id = ? AND (current_version_id IS NULL OR (
            source_kind = 'PRODUCT' AND library_state = 'ACTIVE'
            AND EXISTS (SELECT 1 FROM workflow_runtime_artifacts a
@@ -190,22 +236,51 @@ async fn register_package(
                AND (s.enabled = 0 OR s.archived = 1))
            AND NOT EXISTS (SELECT 1 FROM workflow_recipe_promotions p
              WHERE p.workflow_version_id = workflows.current_version_id)))",
-    )
-    .bind(&workflow_version_id)
-    .bind(format_datetime(package.created_at))
-    .bind(&package.workflow_id)
-    .bind(old_package)
-    .bind(old_workflow_sha)
-    .bind(old_recipe_sha)
-    .execute(&mut **transaction)
-    .await
-    .map_err(map_sqlx_error)?;
-
+        )
+        .bind(&workflow_version_id)
+        .bind(format_datetime(package.created_at))
+        .bind(&package.workflow_id)
+        .bind(old_package)
+        .bind(old_workflow_sha)
+        .bind(old_recipe_sha)
+        .execute(&mut **transaction)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
     register_runtime_artifact(transaction, package, &workflow_version_id, &recipe_id).await?;
     if package.source_kind == "PRODUCT" {
         migrate_stale_bindings(transaction, &package.workflow_id, chrono::Utc::now()).await?;
     }
     Ok(registration)
+}
+
+// Registry defaults to the highest non-archived recipe when no explicit
+// promotion exists. Pin that exact prior choice only if a new recipe would
+// otherwise supersede it. Never overwrite an explicit promotion.
+async fn preserve_implicit_default(
+    transaction: &mut Transaction<'_, Sqlite>,
+    version_id: &str,
+    package: &WorkflowPackageRecord,
+) -> Result<(), RepositoryError> {
+    use crate::application::workflow_registry_service::compare_versions;
+    let active = sqlx::query_as::<_, (String, String)>(
+        "SELECT r.id, r.version FROM recipes r
+         LEFT JOIN workflow_recipe_runtime_states s ON s.workflow_version_id=r.workflow_version_id AND s.recipe_id=r.id
+         WHERE r.workflow_version_id=? AND COALESCE(s.archived,0)=0"
+    ).bind(version_id).fetch_all(&mut **transaction).await.map_err(map_sqlx_error)?;
+    if let Some((id, version)) = active
+        .into_iter()
+        .max_by(|a, b| compare_versions(&a.1, &b.1))
+    {
+        if compare_versions(&package.recipe_version, &version).is_gt() {
+            sqlx::query(
+                "INSERT INTO workflow_recipe_promotions (workflow_version_id, recipe_id, promoted_at)
+                 VALUES (?, ?, ?) ON CONFLICT(workflow_version_id) DO NOTHING"
+            ).bind(version_id).bind(id).bind(format_datetime(package.created_at))
+              .execute(&mut **transaction).await.map_err(map_sqlx_error)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

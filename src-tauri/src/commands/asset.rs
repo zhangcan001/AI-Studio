@@ -452,9 +452,80 @@ pub struct AssetImportFailureView {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetSourceImportBatchView {
+    pub items: Vec<SourceImportItemView>,
     pub imported: Vec<AssetView>,
     pub failed: Vec<AssetImportFailureView>,
     pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceImportItemView {
+    pub index: usize,
+    pub display_name: String,
+    pub status: &'static str,
+    pub asset_id: Option<String>,
+    pub media_kind: Option<String>,
+    pub reason: Option<&'static str>,
+    pub message: Option<String>,
+}
+
+fn unreadable_source(index: usize, display_name: String) -> SourceImportItemView {
+    SourceImportItemView {
+        index,
+        display_name,
+        status: "failed",
+        asset_id: None,
+        media_kind: None,
+        reason: Some("SOURCE_UNREADABLE"),
+        message: Some("无法读取所选文件，请重新选择后重试。".into()),
+    }
+}
+
+fn project_source_items(
+    items: Vec<crate::application::source_asset_import_service::SourceImportItem>,
+    mut rejected: Vec<SourceImportItemView>,
+    mut failed: Vec<AssetImportFailureView>,
+) -> AssetSourceImportBatchView {
+    use crate::application::source_asset_import_service::SourceImportOutcome;
+    let mut imported = Vec::new();
+    for item in items {
+        let mut view = unreadable_source(item.index, item.display_name);
+        let fresh = matches!(&item.outcome, SourceImportOutcome::Imported(_));
+        match item.outcome {
+            SourceImportOutcome::Imported(asset) | SourceImportOutcome::Reused(asset) => {
+                view.status = if fresh { "imported" } else { "reused" };
+                view.asset_id = Some(asset.id.to_string());
+                view.media_kind = Some(asset.asset_type.as_str().to_owned());
+                view.reason = None;
+                view.message = None;
+                if fresh {
+                    imported.push(AssetView::from(asset));
+                }
+            }
+            SourceImportOutcome::Failed { code, message } => {
+                view.reason = Some(code);
+                view.message = Some(message);
+            }
+        }
+        rejected.push(view);
+    }
+    rejected.sort_by_key(|item| item.index);
+    failed.extend(
+        rejected
+            .iter()
+            .filter(|item| item.status == "failed")
+            .map(|item| AssetImportFailureView {
+                display_name: item.display_name.clone(),
+                error: item.message.clone().unwrap_or_default(),
+            }),
+    );
+    AssetSourceImportBatchView {
+        items: rejected,
+        imported,
+        failed,
+        cancelled: false,
+    }
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -483,58 +554,30 @@ pub async fn asset_pick_and_import_source_assets(
         .map_err(|error| AppError::internal(error.to_string()))?
     else {
         return Ok(AssetSourceImportBatchView {
+            items: Vec::new(),
             imported: Vec::new(),
             failed: Vec::new(),
             cancelled: true,
         });
     };
 
-    let mut imported = Vec::new();
-    let mut failed = Vec::new();
+    let mut rejected = Vec::new();
     let mut paths = Vec::new();
-    for file in files {
+    for (offset, file) in files.into_iter().enumerate() {
+        let index = offset + 1;
         let display_name = selected_file_display_name(&file);
-        let path = match file.into_path() {
-            Ok(path) => path,
-            Err(_) => {
-                failed.push(AssetImportFailureView {
-                    display_name,
-                    error: "无法读取所选文件，请重新选择后重试。".to_owned(),
-                });
-                continue;
-            }
-        };
-        paths.push(path);
+        match file.into_path() {
+            Ok(path) => paths.push((index, path)),
+            Err(_) => rejected.push(unreadable_source(index, display_name)),
+        }
     }
-    let existing_hashes = state
-        .assets
-        .query
-        .existing_source_hashes(&project_id)
-        .await
-        .unwrap_or_default();
-    let (unique_paths, dup_skips) = filter_duplicate_source_paths(paths, existing_hashes);
-    failed.extend(dup_skips);
-    let result = state
+    let items = state
         .assets
         .source_import
-        .import_files(&project_id, &unique_paths)
-        .await;
-    imported.extend(result.imported.into_iter().map(AssetView::from));
-    failed.extend(
-        result
-            .failed
-            .into_iter()
-            .map(|failure| AssetImportFailureView {
-                display_name: failure.display_name,
-                error: failure.error,
-            }),
-    );
-
-    Ok(AssetSourceImportBatchView {
-        imported,
-        failed,
-        cancelled: false,
-    })
+        .import_files_with_reuse(&project_id, paths, None)
+        .await
+        .map_err(map_source_import_error)?;
+    Ok(project_source_items(items, rejected, Vec::new()))
 }
 
 /// Imports a batch of image files for use as character, scene, or prop references.
@@ -558,6 +601,7 @@ pub async fn asset_pick_and_import_story_entity_images(
         .map_err(|error| AppError::internal(error.to_string()))?
     else {
         return Ok(AssetSourceImportBatchView {
+            items: Vec::new(),
             imported: Vec::new(),
             failed: Vec::new(),
             cancelled: true,
@@ -609,6 +653,7 @@ pub async fn asset_pick_and_import_story_entity_images(
     );
 
     Ok(AssetSourceImportBatchView {
+        items: Vec::new(),
         imported: result.imported.into_iter().map(AssetView::from).collect(),
         failed,
         cancelled: false,
@@ -638,6 +683,7 @@ pub async fn asset_pick_and_import_source_folder(
         .map_err(|error| AppError::internal(error.to_string()))?
     else {
         return Ok(AssetSourceImportBatchView {
+            items: Vec::new(),
             imported: Vec::new(),
             failed: Vec::new(),
             cancelled: true,
@@ -646,29 +692,23 @@ pub async fn asset_pick_and_import_source_folder(
     let path = folder
         .into_path()
         .map_err(|_| AppError::invalid_input("目录不可访问"))?;
-    let (scanned_paths, mut failed) = scan_source_media_folder(&path);
-    let existing_hashes = state
-        .assets
-        .query
-        .existing_source_hashes(&project_id)
-        .await
-        .unwrap_or_default();
-    let (unique_paths, dup_skips) = filter_duplicate_source_paths(scanned_paths, existing_hashes);
-    failed.extend(dup_skips);
-    let result = state
+    let root = path.clone();
+    let (scanned_paths, failed) =
+        tauri::async_runtime::spawn_blocking(move || scan_source_media_folder(&root))
+            .await
+            .map_err(|_| AppError::internal("无法扫描所选目录".to_owned()))?;
+    let paths = scanned_paths
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| (index + 1, path))
+        .collect();
+    let items = state
         .assets
         .source_import
-        .import_files(&project_id, &unique_paths)
-        .await;
-    failed.extend(result.failed.into_iter().map(|f| AssetImportFailureView {
-        display_name: f.display_name,
-        error: f.error,
-    }));
-    Ok(AssetSourceImportBatchView {
-        imported: result.imported.into_iter().map(AssetView::from).collect(),
-        failed,
-        cancelled: false,
-    })
+        .import_files_with_reuse(&project_id, paths, Some(&path))
+        .await
+        .map_err(map_source_import_error)?;
+    Ok(project_source_items(items, Vec::new(), failed))
 }
 
 fn is_reparse_or_link(metadata: &std::fs::Metadata) -> bool {
@@ -804,52 +844,6 @@ fn scan_source_media_folder(root: &Path) -> (Vec<std::path::PathBuf>, Vec<AssetI
     }
     files.sort();
     (files, failed)
-}
-
-fn sha256_source_file(path: &Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn filter_duplicate_source_paths(
-    paths: Vec<std::path::PathBuf>,
-    mut existing_hashes: std::collections::HashMap<String, String>,
-) -> (Vec<std::path::PathBuf>, Vec<AssetImportFailureView>) {
-    let mut unique = Vec::with_capacity(paths.len());
-    let mut skipped = Vec::new();
-    for path in paths {
-        let display_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("所选文件")
-            .to_owned();
-        match sha256_source_file(&path) {
-            Ok(hash) => {
-                if let Some(existing_name) = existing_hashes.get(&hash) {
-                    skipped.push(AssetImportFailureView {
-                        display_name,
-                        error: format!("已跳过重复素材（与已有「{existing_name}」内容一致）"),
-                    });
-                } else {
-                    existing_hashes.insert(hash, display_name);
-                    unique.push(path);
-                }
-            }
-            Err(_) => unique.push(path),
-        }
-    }
-    (unique, skipped)
 }
 
 fn selected_file_display_name(file: &FilePath) -> String {

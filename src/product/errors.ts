@@ -1,6 +1,11 @@
 import type { GeneratorBindingSummary, RunRef } from "./types";
 
 const messages = {
+  BOARD_ROW_INVALID: "本次没有创建任何镜头，已导入素材保留。",
+  BOARD_OPERATION_CONFLICT: "这个操作编号对应其他请求，请先核对原回执。",
+  STALE_PREVIEW: "预览已过期，请重新校验。",
+  INVALID_RUN_CURSOR: "运行列表条件已变动，请从第一页刷新。",
+  SHOT_RUN_SCOPE_MISMATCH: "有分镜已删除或不属于当前项目，请刷新。",
   EXPORT_REJECTED_CONFIRMATION_REQUIRED: "已选用视频中包含后来被退回的候选，请明确确认后再导出。",
   RESULT_REJECTED: "此视频已退回，请先重新审核后再选用。",
   ENTITY_REFERENCE_INVALID: "角色或场景引用未就绪：请在当前镜头选择 REF2VA 并应用参考图；修改项目默认生成器不会替换已有镜头。",
@@ -56,6 +61,8 @@ export interface ProductErrorDetails {
   rejectedAssetIds?: string[];
   actionLocation?: { projectId: string; runRef: RunRef; shotId: string | null; stage: string | null };
   field?: string;
+  inputRow?: number;
+  inputReason?: string;
   action?: string;
   retryable: boolean;
   currentBinding?: GeneratorBindingSummary;
@@ -89,6 +96,8 @@ export function normalizeProductError(error: unknown): ProductError {
     actionLocation: actionLocation(details.actionLocation),
     retryable: details.retryable === true,
     field: typeof details.field === "string" ? details.field : undefined,
+    inputRow: typeof details.inputRow==="number" && Number.isInteger(details.inputRow) && details.inputRow>=1 && details.inputRow<=500 ? details.inputRow : undefined,
+    inputReason: typeof details.inputReason==="string" && /^[\u4e00-\u9fff0-9、，。 ]{1,100}$/.test(details.inputReason) ? details.inputReason : undefined,
     action: typeof details.action === "string" ? details.action : undefined,
     currentBinding: binding(details.currentBinding),
     technicalDetails: details.technicalDetails,

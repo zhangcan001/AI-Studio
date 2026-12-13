@@ -168,6 +168,7 @@ struct FixtureComfyAdapter {
     object_info: Value,
     offline: bool,
     submit_calls: Arc<AtomicUsize>,
+    object_info_calls: Arc<AtomicUsize>,
 }
 
 impl FixtureComfyAdapter {
@@ -176,6 +177,7 @@ impl FixtureComfyAdapter {
             object_info,
             offline: false,
             submit_calls: Arc::new(AtomicUsize::new(0)),
+            object_info_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -184,6 +186,7 @@ impl FixtureComfyAdapter {
             object_info: Value::Null,
             offline: true,
             submit_calls: Arc::new(AtomicUsize::new(0)),
+            object_info_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -203,6 +206,7 @@ impl ComfyAdapter for FixtureComfyAdapter {
     }
 
     async fn get_object_info(&self) -> Result<Value, ComfyAdapterError> {
+        self.object_info_calls.fetch_add(1, Ordering::SeqCst);
         if self.offline {
             return Err(ComfyAdapterError::Offline(
                 "DEV-082 fixture ComfyUI is offline".to_owned(),
@@ -894,4 +898,247 @@ async fn invalid_unknown_and_ui_inputs_are_explicitly_handled_without_publishing
         .iter()
         .any(|diagnostic| diagnostic.code == "FRONTEND_VERSION_UNKNOWN"));
     assert_no_package_or_staging(&ui_harness);
+}
+
+// Exercise the picker/drop service chain, not auto_onboard_bytes (a different entry point).
+mod exact_api_reuse {
+    use super::*;
+    use ai_studio_lib::application::{
+        ports::WorkflowRecipeRuntimeStateRepository,
+        workflow_onboarding_service::{
+            WorkflowImportCommitAction as Action, WorkflowImportCommitRequest as Commit,
+            WorkflowOnboardingDraftView, WorkflowOnboardingPublishView,
+        },
+        workflow_registry_service::WorkflowRegistryService,
+    };
+    use ai_studio_lib::infrastructure::{
+        database::{
+            SqliteProjectWorkflowBindingRepository, SqliteWorkflowRecipeRuntimeStateRepository,
+            SqliteWorkflowRegistryRepository, SqliteWorkflowRuntimeArtifactRepository,
+        },
+        filesystem::FileSystemWorkflowDraftStore,
+    };
+
+    async fn wired() -> (Harness, GenerationCatalogService) {
+        let mut h = harness(object_info()).await;
+        let db = h.pool.clone();
+        let data = h.library_root.parent().unwrap();
+        let registry = Arc::new(
+            WorkflowRegistryService::new(
+                h.runtime_repository.clone(),
+                h.runtime_state_repository.clone(),
+                Arc::new(SqliteProjectWorkflowBindingRepository::new(db.clone())),
+                Arc::new(FixtureClock),
+            )
+            .with_registry_repository(Arc::new(SqliteWorkflowRegistryRepository::new(db.clone())))
+            .with_recipe_runtime_state_repository(Arc::new(
+                SqliteWorkflowRecipeRuntimeStateRepository::new(db.clone()),
+            ))
+            .with_runtime_artifact_repository(Arc::new(
+                SqliteWorkflowRuntimeArtifactRepository::new(db.clone()),
+            ))
+            .with_package_store(Arc::new(FileSystemWorkflowPackageStore::new(
+                h.library_root.clone(),
+                data.join("workflow_staging"),
+            ))),
+        );
+        h.service = h
+            .service
+            .with_registry_service(registry.clone())
+            .with_draft_store(Arc::new(FileSystemWorkflowDraftStore::new(
+                data.join("drafts"),
+            )));
+        let catalog =
+            GenerationCatalogService::new(Arc::new(SqliteGenerationDefinitionRepository::new(db)))
+                .with_new_generation_admission(registry);
+        (h, catalog)
+    }
+
+    async fn select(h: &Harness, source: &str, filename: &str) -> WorkflowOnboardingDraftView {
+        h.service
+            .import_bytes(source.as_bytes().to_vec(), filename.into(), None)
+            .await
+            .unwrap()
+    }
+
+    async fn first(h: &Harness, source: &str, category: &str) -> WorkflowOnboardingPublishView {
+        let draft = select(h, source, "first.json").await;
+        assert!(draft.reuse_candidates.is_empty());
+        let plan = h.service.reanalyze_draft(&draft.draft_id).await.unwrap();
+        assert_eq!(plan.metadata.category, category);
+        h.service
+            .commit_import(Commit {
+                draft_id: draft.draft_id,
+                action: Action::NewWorkflow,
+                workflow_id: None,
+                set_current: true,
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn renamed_exact_api_skips_inference_and_reuses_without_publishing() {
+        let (h, catalog) = wired().await;
+        let published = first(&h, API_VIDEO_WORKFLOW, "video").await;
+        let calls = h.comfy.object_info_calls.load(Ordering::SeqCst);
+        let draft = select(&h, API_VIDEO_WORKFLOW, "renamed.json").await;
+        assert_eq!(draft.reuse_candidates.len(), 1);
+        assert!(draft.recognized_at.is_none());
+        assert_eq!(draft.recognition.suggested_action, "REUSE_EXISTING");
+        assert!(draft.input_mappings.is_empty());
+        assert_eq!(h.comfy.object_info_calls.load(Ordering::SeqCst), calls);
+        let c = &draft.reuse_candidates[0];
+        assert_eq!(c.recipe_id, published.recipe_id);
+        assert_eq!(
+            Some(&c.workflow_version_id),
+            published.workflow_version_id.as_ref()
+        );
+        assert!(serde_json::to_value(c)
+            .unwrap()
+            .get("recipeSha256")
+            .is_none());
+        let wrong_action = h
+            .service
+            .commit_import(Commit {
+                draft_id: draft.draft_id.clone(),
+                action: Action::NewRecipe,
+                workflow_id: Some(c.workflow_id.clone()),
+                set_current: true,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(wrong_action.code(), "WORKFLOW_REUSE_SELECTION_REQUIRED");
+        let result = h
+            .service
+            .reuse_import(&draft.draft_id, &c.workflow_version_id, &c.recipe_id)
+            .await
+            .unwrap();
+        assert_eq!(result.candidate, *c);
+        assert!(result.runnable, "{:?}", result.capability);
+        assert_eq!(h.comfy.object_info_calls.load(Ordering::SeqCst), calls + 1);
+        assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 0);
+        let versions = h.runtime_repository.list_versions().await.unwrap();
+        assert_eq!((versions.len(), versions[0].recipes.len()), (1, 1));
+        assert_eq!(fs::read_dir(&h.library_root).unwrap().count(), 1);
+        assert_eq!(catalog.list().await.unwrap().len(), 1);
+        // Same name or merely semantic/structural similarity is not exact reuse.
+        for other in [
+            format!("{API_VIDEO_WORKFLOW}\n"),
+            API_VIDEO_WORKFLOW.replace("motion prompt", "second prompt"),
+        ] {
+            assert!(select(&h, &other, "first.json")
+                .await
+                .reuse_candidates
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_recipe_edit_and_pair_selection_preserve_other_choices() {
+        let (h, catalog) = wired().await;
+        let a = first(&h, API_VIDEO_WORKFLOW, "video").await;
+        let edit = select(&h, API_VIDEO_WORKFLOW, "edit.json").await;
+        let plan = h.service.reanalyze_draft(&edit.draft_id).await.unwrap();
+        assert_eq!(plan.existing_workflow_id, Some(a.workflow_id.clone()));
+        let b = h
+            .service
+            .commit_import(Commit {
+                draft_id: edit.draft_id,
+                action: Action::NewRecipe,
+                workflow_id: Some(a.workflow_id.clone()),
+                set_current: false,
+            })
+            .await
+            .unwrap();
+        assert_ne!(a.recipe_id, b.recipe_id);
+        let draft = select(&h, API_VIDEO_WORKFLOW, "select.json").await;
+        assert_eq!(draft.reuse_candidates.len(), 2);
+        let version = a.workflow_version_id.as_deref().unwrap();
+        assert_eq!(
+            h.service
+                .reuse_import(&draft.draft_id, version, "")
+                .await
+                .unwrap_err()
+                .code(),
+            "WORKFLOW_REUSE_STALE"
+        );
+        let selection = h
+            .service
+            .reuse_import(&draft.draft_id, version, &b.recipe_id)
+            .await
+            .unwrap();
+        assert_eq!(selection.candidate.recipe_id, b.recipe_id);
+        assert!(selection.runnable);
+        let options = catalog.list().await.unwrap();
+        for id in [&a.recipe_id, &b.recipe_id] {
+            assert!(options.iter().any(|o| o.workflow_version_id == version
+                && o.recipe_id == *id
+                && o.selection_ref.is_some()));
+        }
+        assert_eq!(options.len(), 2);
+        assert_eq!(h.comfy.submit_calls.load(Ordering::SeqCst), 0);
+        SqliteWorkflowRecipeRuntimeStateRepository::new(h.pool.clone())
+            .set_archived(version, &b.recipe_id, true, Some(Utc::now()), Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            h.service
+                .reuse_import(&draft.draft_id, version, &b.recipe_id)
+                .await
+                .unwrap_err()
+                .code(),
+            "WORKFLOW_REUSE_STALE"
+        );
+        let remaining = select(&h, API_VIDEO_WORKFLOW, "single.json").await;
+        assert_eq!(remaining.reuse_candidates.len(), 1);
+        assert_eq!(remaining.reuse_candidates[0].recipe_id, a.recipe_id);
+        h.runtime_state_repository
+            .set_enabled(version, false, Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            h.service
+                .reuse_import(&remaining.draft_id, version, &a.recipe_id)
+                .await
+                .unwrap_err()
+                .code(),
+            "WORKFLOW_REUSE_STALE"
+        );
+        assert!(select(&h, API_VIDEO_WORKFLOW, "disabled.json")
+            .await
+            .reuse_candidates
+            .is_empty());
+        assert!(catalog.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn image_reuse_is_management_only_and_runtime_drift_rejects_stale_preview() {
+        let (h, catalog) = wired().await;
+        let image = first(&h, API_IMAGE_WORKFLOW, "image").await;
+        let draft = select(&h, API_IMAGE_WORKFLOW, "renamed.json").await;
+        let c = &draft.reuse_candidates[0];
+        let result = h
+            .service
+            .reuse_import(&draft.draft_id, &c.workflow_version_id, &c.recipe_id)
+            .await
+            .unwrap();
+        assert!(!result.runnable);
+        assert!(catalog.list().await.unwrap().is_empty());
+        let path = h.library_root.join(image.package_name).join("recipe.yaml");
+        let content = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{content}\n")).unwrap();
+        assert_eq!(
+            h.service
+                .reuse_import(&draft.draft_id, &c.workflow_version_id, &c.recipe_id)
+                .await
+                .unwrap_err()
+                .code(),
+            "WORKFLOW_REUSE_STALE"
+        );
+        assert!(select(&h, API_IMAGE_WORKFLOW, "drift.json")
+            .await
+            .reuse_candidates
+            .is_empty());
+    }
 }

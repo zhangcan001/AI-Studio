@@ -94,6 +94,60 @@ pub struct RunResult {
     pub thumbnail_bytes: Option<Vec<u8>>,
 }
 
+fn sort_results_by_storyboard(results: &mut [RunResult], shot_ordinals: &BTreeMap<&str, i64>) {
+    let earliest = |ids: &[String]| {
+        ids.iter()
+            .filter_map(|id| shot_ordinals.get(id.as_str()))
+            .min()
+            .copied()
+    };
+    let ordinal = |result: &RunResult| {
+        earliest(&result.source_shot_ids)
+            .or_else(|| earliest(&result.selected_shot_ids))
+            .unwrap_or(i64::MAX)
+    };
+    results.sort_by(|left, right| {
+        ordinal(left)
+            .cmp(&ordinal(right))
+            .then_with(|| left.asset_id.cmp(&right.asset_id))
+    });
+}
+
+#[cfg(test)]
+mod result_order_tests {
+    use super::*;
+
+    #[test]
+    fn run_results_follow_storyboard_not_asset_id() {
+        let result = |id: &str, shot: Option<&str>| RunResult {
+            asset_id: id.into(),
+            name: id.into(),
+            media_kind: None,
+            asset_exists: true,
+            availability: None,
+            review_state: None,
+            review_revision: None,
+            source_shot_ids: shot.into_iter().map(str::to_owned).collect(),
+            selected_shot_ids: vec![],
+            thumbnail_bytes: None,
+        };
+        let mut results = [
+            result("asset-00", None),
+            result("asset-a", Some("shot-10")),
+            result("asset-q", Some("shot-02")),
+            result("asset-z", Some("shot-01")),
+        ];
+        sort_results_by_storyboard(
+            &mut results,
+            &BTreeMap::from([("shot-01", 0), ("shot-02", 1), ("shot-10", 2)]),
+        );
+        assert_eq!(
+            results.map(|result| result.asset_id),
+            ["asset-z", "asset-q", "asset-a", "asset-00"],
+        );
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunResultReviewRequest {
@@ -127,10 +181,33 @@ impl ProductRunFacade {
         project_id: &str,
         locator: &RunRef,
     ) -> Result<Vec<String>, ProductError> {
+        Ok(self.review_scope(project_id, locator, None).await?.0)
+    }
+
+    async fn review_scope(
+        &self,
+        project_id: &str,
+        locator: &RunRef,
+        target: Option<&str>,
+    ) -> Result<(Vec<String>, bool), ProductError> {
         let mut ids = BTreeSet::new();
         let mut batches = BTreeSet::new();
+        let mut is_selected_stage_result = false;
         match locator.source {
             RunSource::Task => {
+                if target.is_some()
+                    && !self
+                        .tasks
+                        .task_exists(project_id, &locator.id)
+                        .await
+                        .map_err(ProductError::internal)?
+                {
+                    return Err(ProductError::new(
+                        "RUN_NOT_FOUND",
+                        "运行不存在或不属于当前项目。",
+                        None,
+                    ));
+                }
                 ids.insert(locator.id.clone());
             }
             RunSource::QueueBatch => {
@@ -146,6 +223,17 @@ impl ProductRunFacade {
                     if let Some(batch) = stage.production_batch_id {
                         batches.insert(batch);
                     }
+                    if let Some(target) = target {
+                        let parents: BTreeSet<_> = stage
+                            .items
+                            .iter()
+                            .filter_map(|item| item.parent_stage_item_id.as_deref())
+                            .collect();
+                        is_selected_stage_result |= stage.items.iter().any(|item| {
+                            item.asset_id.as_deref() == Some(target)
+                                && !parents.contains(item.id.as_str())
+                        });
+                    }
                     ids.extend(stage.items.into_iter().filter_map(|item| item.task_id));
                 }
             }
@@ -155,7 +243,7 @@ impl ProductRunFacade {
             // Include old attempts: a retry does not erase historical outputs.
             ids.extend(batch.items.into_iter().filter_map(|item| item.task_id));
         }
-        Ok(ids.into_iter().collect())
+        Ok((ids.into_iter().collect(), is_selected_stage_result))
     }
 
     pub async fn get_detail(
@@ -421,6 +509,11 @@ impl ProductRunFacade {
                 thumbnail_bytes: None,
             });
         }
+        let shot_ordinals = shots
+            .iter()
+            .map(|shot| (shot.id.as_str(), shot.ordinal))
+            .collect();
+        sort_results_by_storyboard(&mut results, &shot_ordinals);
         for item in results
             .iter_mut()
             .filter(|item| {
@@ -443,6 +536,41 @@ impl ProductRunFacade {
         Ok(results)
     }
 
+    /// Validate one result without projecting unrelated shots, thumbnails or files.
+    async fn ensure_reviewable_result(
+        &self,
+        project_id: &str,
+        run_ref: RunRef,
+        asset_id: &str,
+        services: &RunDetailServices<'_>,
+    ) -> Result<(), ProductError> {
+        crate::domain::validate_project_id(project_id)
+            .map_err(|_| ProductError::new("INVALID_INPUT", "项目标识无效。", None))?;
+        let (task_ids, stage_result) = self
+            .review_scope(project_id, &run_ref, Some(asset_id))
+            .await?;
+        let is_member = stage_result
+            || self
+                .tasks
+                .run_owns_output(project_id, task_ids, asset_id)
+                .await
+                .map_err(ProductError::internal)?;
+        if !is_member
+            || !services
+                .assets
+                .is_file_available(project_id, asset_id)
+                .await
+                .map_err(ProductError::internal)?
+        {
+            return Err(ProductError::new(
+                "RUN_RESULT_NOT_FOUND",
+                "结果不存在或不属于此运行。",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
     /// Reuse the existing revision-checked audit lifecycle, never a local status write.
     pub async fn result_review_reset(
         &self,
@@ -452,17 +580,8 @@ impl ProductRunFacade {
         expected_revision: i64,
         services: &RunDetailServices<'_>,
     ) -> Result<(), ProductError> {
-        let results = self.results_get(project_id, run_ref, services).await?;
-        if !results
-            .iter()
-            .any(|r| r.asset_id == asset_id && r.asset_exists)
-        {
-            return Err(ProductError::new(
-                "RUN_RESULT_NOT_FOUND",
-                "结果不存在或不属于此运行。",
-                None,
-            ));
-        }
+        self.ensure_reviewable_result(project_id, run_ref, asset_id, services)
+            .await?;
         services
             .artifacts
             .reset_review(project_id, asset_id, expected_revision)
@@ -477,19 +596,8 @@ impl ProductRunFacade {
         request: RunResultReviewRequest,
         services: &RunDetailServices<'_>,
     ) -> Result<(), ProductError> {
-        let results = self
-            .results_get(project_id, request.run_ref, services)
+        self.ensure_reviewable_result(project_id, request.run_ref, &request.asset_id, services)
             .await?;
-        if !results
-            .iter()
-            .any(|result| result.asset_id == request.asset_id && result.asset_exists)
-        {
-            return Err(ProductError::new(
-                "RUN_RESULT_NOT_FOUND",
-                "结果不存在或不属于此运行。",
-                None,
-            ));
-        }
         let decision = crate::domain::ArtifactReviewDecision::parse(&request.decision)
             .map_err(|_| ProductError::new("RUN_REVIEW_INVALID", "审核决定无效。", None))?;
         services
