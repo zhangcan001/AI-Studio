@@ -28,7 +28,9 @@ use crate::application::task_execution_registry::{TaskExecutionGuard, TaskExecut
 use crate::application::workflow_onboarding_service::{
     dynamic_binding_target_labels, CapabilityCheckView, CapabilityState, WorkflowOnboardingService,
 };
-use crate::application::workflow_registry_service::WorkflowRegistryService;
+use crate::application::workflow_registry_service::{
+    WorkflowAvailabilityInspection, WorkflowRegistryService,
+};
 use crate::compiler::{
     CompileError, CompiledMediaMapping, FinalCompiledWorkflowValidator, RecipeParser,
     WorkflowCompiler,
@@ -103,6 +105,21 @@ pub trait NewGenerationAdmission: Send + Sync {
         workflow_version_id: &str,
         recipe_id: &str,
     ) -> Result<bool, RepositoryError>;
+
+    /// Preserve the registry's rejection reason at boundaries where a user can
+    /// repair their selection. Isolated boolean-only adapters remain supported.
+    async fn inspect_for_new_generation(
+        &self,
+        workflow_version_id: &str,
+        recipe_id: &str,
+    ) -> Result<WorkflowAvailabilityInspection, RepositoryError> {
+        Ok(WorkflowAvailabilityInspection {
+            available: self
+                .is_available_for_new_generation(workflow_version_id, recipe_id)
+                .await?,
+            reasons: Vec::new(),
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -112,9 +129,18 @@ impl NewGenerationAdmission for WorkflowRegistryService {
         workflow_version_id: &str,
         recipe_id: &str,
     ) -> Result<bool, RepositoryError> {
-        self.inspect_new_generation_availability(workflow_version_id, recipe_id)
+        self.inspect_for_new_generation(workflow_version_id, recipe_id)
             .await
             .map(|inspection| inspection.available)
+    }
+
+    async fn inspect_for_new_generation(
+        &self,
+        workflow_version_id: &str,
+        recipe_id: &str,
+    ) -> Result<WorkflowAvailabilityInspection, RepositoryError> {
+        self.inspect_new_generation_availability(workflow_version_id, recipe_id)
+            .await
             .map_err(|error| RepositoryError::database(error.to_string()))
     }
 }

@@ -1,8 +1,11 @@
-import { emitStoryEntitiesChanged, emitToast } from "../../services/appEvents";
+import { emitGeneratorBindingsChanged, emitStoryEntitiesChanged, emitToast } from "../../services/appEvents";
 import { useEffect, useRef, useState } from "react";
 import type { GeneratorOption } from "../../product/types";
-import type { FolderImportLegacyDefaults } from "../../types/folderBatchImport";
+import type { FolderImportGeneratorRebindings, FolderImportLegacyDefaults } from "../../types/folderBatchImport";
 import { productClient } from "../../product/client";
+import { workflowActionError } from "../../product/generatorPresentation";
+import { customWorkflowTransport } from "../../product/transport";
+import type { WorkflowPackageInstallView } from "../../types/workflowOnboarding";
 import { invalidateRuns } from "../../product/runInvalidation";
 import { invalidateVideoInputs } from "../../product/videoInputInvalidation";
 import { IpcError } from "../../services/ipc";
@@ -11,6 +14,10 @@ function importError(e:unknown):string {if(e instanceof IpcError && typeof e.det
 import type { FolderImportPreview, FolderImportResult, FolderImportRow, FolderImportUnfinished } from "../../types/folderBatchImport";
 
 const noOverrides: FolderImportLegacyDefaults = { selectionRef: "", durationSeconds: 0, width: 0, height: 0 };
+
+function rebindingsSignature(value: FolderImportGeneratorRebindings) {
+  return JSON.stringify(Object.entries(value).sort(([a],[b]) => a.localeCompare(b)));
+}
 
 function uniqueRows(rows: readonly FolderImportRow[]) {
   const unique = new Map<string, FolderImportRow>();
@@ -36,7 +43,13 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
   const [preview, setPreview] = useState<FolderImportPreview>();
   const [result, setResult] = useState<FolderImportResult>();
   const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState<"pick" | "rescan" | "commit" | "recovery">();
+  type Operation = "pick" | "rescan" | "commit" | "recovery" | "package";
+  const [busy, setBusy] = useState<Operation>();
+  const [packageReceipt, setPackageReceipt] = useState<WorkflowPackageInstallView>();
+  const [packageRefreshNeeded, setPackageRefreshNeeded] = useState(false);
+  const [generatorRevision, setGeneratorRevision] = useState(0);
+  const [generatorReadFailed, setGeneratorReadFailed] = useState(false);
+  const retryGenerators = () => setGeneratorRevision(value => value + 1);
   const [suffix, setSuffix] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [newlyValid, setNewlyValid] = useState<Set<string>>(new Set());
@@ -44,6 +57,8 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
   const [autoStart, setAutoStart] = useState(false);
   const [legacy,setLegacy]=useState<FolderImportLegacyDefaults>({selectionRef:"",durationSeconds:6,width:0,height:0});
   const [validatedLegacy,setValidatedLegacy]=useState("");
+  const [generatorRebindings, setGeneratorRebindings] = useState<FolderImportGeneratorRebindings>({});
+  const [validatedRebindings, setValidatedRebindings] = useState(rebindingsSignature({}));
   const [generators,setGenerators]=useState<GeneratorOption[]>([]);
   const legacyRef=useRef(legacy);legacyRef.current=legacy;
   const scope = useRef(projectId); scope.current = projectId;
@@ -53,9 +68,11 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
   const discard = (id: string) => { void productClient.folderImport.discard(id).catch(() => { /* backend TTL owns abandoned previews */ }); };
   useEffect(() => {
     setUiProject(projectId);
+    setPackageReceipt(undefined); setPackageRefreshNeeded(false); setGeneratorReadFailed(false);
     mounted.current = true; locked.current = false; operation.current++;
     setPreview(undefined); saveRecoveryPage([]); setResult(undefined); setError(undefined); setBusy(undefined);
     setSuffix(""); setSelected(new Set()); setNewlyValid(new Set()); setAutoStart(false); setCreateQueue(true);setLegacy({selectionRef:"",durationSeconds:6,width:0,height:0});setValidatedLegacy("");setGenerators([]);
+    setGeneratorRebindings({}); setValidatedRebindings(rebindingsSignature({}));
     return () => { mounted.current = false; operation.current++; if (session.current?.project === projectId) { discard(session.current.id); session.current = undefined; } };
   }, [projectId]);
   useEffect(() => {
@@ -71,7 +88,20 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
   const ownsPreview=Boolean(preview && session.current?.project===projectId && uiProject===projectId);
   const legacyMode=Boolean(ownsPreview && preview?.formatSource!=="manifest");
   const autoFolderMode=Boolean(ownsPreview && preview?.formatSource==="folder-auto");
-  useEffect(()=>{let cancelled=false;const project=projectId;void productClient.creation.generatorsList(project,"video").then(options=>{if(!cancelled && scope.current===project)setGenerators(options.filter(o=>o.mediaKind==="video"));}).catch(e=>{if(!cancelled && scope.current===project && legacyMode)setError(importError(e));});return()=>{cancelled=true;};},[projectId,legacyMode]);
+  useEffect(() => {
+    let cancelled = false;
+    const project = projectId;
+    void productClient.creation.generatorsList(project, "video").then(options => {
+      if (cancelled || scope.current !== project) return;
+      setGenerators(options.filter(option => option.mediaKind === "video"));
+      setGeneratorReadFailed(false);
+    }).catch(() => {
+      if (cancelled || scope.current !== project) return;
+      setGenerators([]);
+      setGeneratorReadFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [projectId, legacyMode, generatorRevision]);
   const current = (project: string, ticket: number) => mounted.current && scope.current === project && operation.current === ticket;
   const accept = (p: FolderImportPreview, revalidate = false, selectAllValid = false) => {
     const previousRows = uniqueRows(preview?.rows ?? []);
@@ -79,6 +109,7 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
     setNewlyValid(new Set(revalidate && !selectAllValid
       ? [...nextRows].filter(([key, row]) => !row.errors.length && previousRows.get(key)?.errors.length).map(([, row]) => row.rowKey)
       : []));
+    setPackageRefreshNeeded(false);
     session.current = { project: projectId, id: p.sessionId }; setPreview(p); setResult(undefined);
     saveRecoveryPage(p.unfinishedImports ?? []);
     setSelected(previous => new Set(
@@ -91,23 +122,59 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
     ));
     if (!revalidate) setCreateQueue(p.createQueueDefault); setAutoStart(false); setSuffix(p.nameSuffix ?? "");setValidatedLegacy(p.formatSource==="manifest"?"":JSON.stringify(legacyRef.current));
   };
-  const begin = (kind: "pick" | "rescan" | "commit" | "recovery") => {
+  const begin = (kind: Operation) => {
     if (locked.current) return;
     locked.current = true; const ticket = ++operation.current; setBusy(kind); setError(undefined);
     return ticket;
   };
   const finish = (project: string, ticket: number) => { if (current(project, ticket)) { locked.current = false; setBusy(undefined); } };
+  // The folder picker cannot select a ZIP. Keep this modal and its selection
+  // alive while using the same single-file native command as generator settings.
+  const installPackage = async (recheck = false) => {
+    if (uiProject !== projectId || result || (recheck && !packageReceipt)) return;
+    const project = projectId, ticket = begin("package"); if (ticket === undefined) return;
+    try {
+      const receipt = recheck && packageReceipt
+        ? await customWorkflowTransport.recheckInstalledWorkflowPackage(packageReceipt.workflowVersionId, packageReceipt.recipeId)
+        : await customWorkflowTransport.installWorkflowPackage();
+      if (!current(project, ticket) || !receipt) return;
+      setPackageReceipt(receipt);
+      setPackageRefreshNeeded(ownsPreview);
+      setAutoStart(false);
+      retryGenerators();
+      emitGeneratorBindingsChanged(project);
+    } catch (e) {
+      if (current(project, ticket)) {
+        setPackageReceipt(undefined);
+        setError(workflowActionError(e));
+      }
+    } finally { finish(project, ticket); }
+  };
   const resetLegacy = (p: FolderImportPreview) => {
     const defaults = p.formatSource === "folder-auto" ? noOverrides : { ...noOverrides, durationSeconds: 6 };
     legacyRef.current = defaults;
     setLegacy(defaults);
+  };
+  const resetGeneratorRebindings = () => {
+    setGeneratorRebindings({});
+    setValidatedRebindings(rebindingsSignature({}));
+  };
+  const setGeneratorRebinding = (key: string, selectionRef: string) => {
+    if (!ownsPreview || legacyMode || locked.current || result || !preview?.rows.some(row => row.rebindKey === key)) return;
+    setGeneratorRebindings(previous => {
+      const next = { ...previous };
+      if (selectionRef) next[key] = selectionRef;
+      else delete next[key];
+      return next;
+    });
+    setAutoStart(false);
   };
   const pick = async () => {
     const project = projectId, ticket = begin("pick"); if (ticket === undefined) return;
     try {
       const p = await productClient.folderImport.pick(project);
       if (!current(project, ticket)) { if (p) discard(p.sessionId); return; }
-      if (p) { if (session.current) discard(session.current.id); resetLegacy(p); accept(p); }
+      if (p) { if (session.current) discard(session.current.id); resetLegacy(p); resetGeneratorRebindings(); accept(p); }
     } catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
   };
@@ -118,6 +185,7 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
       if (!current(project, ticket)) { discard(p.sessionId); return; }
       if (session.current) discard(session.current.id);
       resetLegacy(p);
+      resetGeneratorRebindings();
       accept(p);
     } catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
@@ -129,11 +197,16 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
     if (overrideLegacy) { legacyRef.current = overrideLegacy; setLegacy(overrideLegacy); }
     const passLegacy = legacyMode && (!autoFolderMode
       || Boolean(activeLegacy.selectionRef || activeLegacy.durationSeconds || activeLegacy.width || activeLegacy.height));
+    const rebindings = preview.formatSource === "manifest" ? generatorRebindings : {};
     try {
       const p = await productClient.folderImport.rescan(preview.sessionId, {
         nameSuffix: suffix || null, ...(passLegacy ? { legacy: activeLegacy } : {}),
+        ...(Object.keys(rebindings).length ? { generatorRebindings: rebindings } : {}),
       });
-      if (current(project, ticket)) accept(p, true, selectAllValid);
+      if (current(project, ticket)) {
+        setValidatedRebindings(rebindingsSignature(rebindings));
+        accept(p, true, selectAllValid);
+      }
     }
     catch (e) { if (current(project, ticket)) setError(importError(e)); }
     finally { finish(project, ticket); }
@@ -144,7 +217,8 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
     width: legacy.width || preview?.autoDefaults?.width || 0,
     height: legacy.height || preview?.autoDefaults?.height || 0,
   } : legacy;
-  const dirty = Boolean(preview && ((preview.nameSuffix ?? "") !== suffix || (legacyMode && JSON.stringify(legacy)!==validatedLegacy)));
+  const rebindDirty = Boolean(ownsPreview && !legacyMode && rebindingsSignature(generatorRebindings) !== validatedRebindings);
+  const dirty = packageRefreshNeeded || rebindDirty || Boolean(preview && ((preview.nameSuffix ?? "") !== suffix || (legacyMode && JSON.stringify(legacy)!==validatedLegacy)));
   const overQueueLimit = Boolean(preview && createQueue && selected.size > preview.maxQueueItems);
   const reviewRequired = Boolean(preview?.unfinishedImports?.some(op => op.manifestSha256 === preview.manifestSha256));
   const loadMoreRecovery = async () => {
@@ -221,5 +295,5 @@ export function useFolderBatchImportController(projectId: string, onImported: (s
     setSelected(new Set(keys.filter(key => valid.has(key))));
   };
   const selectNewlyValid = () => { selectRows([...selected, ...newlyValid]); setNewlyValid(new Set()); };
-  return { newlyValid, selectNewlyValid, selectRows, legacyMode, autoFolderMode, legacy, effectiveLegacy, setLegacy, generators, preview:ownsPreview?preview:undefined, result:ownsPreview?result:undefined, error:uiProject===projectId?error:undefined, busy:uiProject===projectId?busy:undefined, suffix, setSuffix, selected, toggle, createQueue, setCreateQueue: (value: boolean) => { setCreateQueue(value); if (!value) setAutoStart(false); }, autoStart, setAutoStart, dirty, overQueueLimit, canCommit, pick, pickPath, rescan, commit, acknowledge, loadMoreRecovery, hasMoreRecovery: uiProject === projectId && Boolean(recoveryCursor), unfinished: uiProject === projectId ? unfinished : [] };
+  return { generatorReadFailed, retryGenerators, installPackage, packageRefreshNeeded, packageReceipt: uiProject === projectId ? packageReceipt : undefined, generatorRebindings, setGeneratorRebinding, rebindDirty, newlyValid, selectNewlyValid, selectRows, legacyMode, autoFolderMode, legacy, effectiveLegacy, setLegacy, generators, preview:ownsPreview?preview:undefined, result:ownsPreview?result:undefined, error:uiProject===projectId?error:undefined, busy:uiProject===projectId?busy:undefined, suffix, setSuffix, selected, toggle, createQueue, setCreateQueue: (value: boolean) => { setCreateQueue(value); if (!value) setAutoStart(false); }, autoStart, setAutoStart, dirty, overQueueLimit, canCommit, pick, pickPath, rescan, commit, acknowledge, loadMoreRecovery, hasMoreRecovery: uiProject === projectId && Boolean(recoveryCursor), unfinished: uiProject === projectId ? unfinished : [] };
 }

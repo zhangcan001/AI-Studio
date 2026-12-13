@@ -9,9 +9,11 @@ import { verifyBoardClose } from "./native-a2-board-close.mjs";
 
 if(process.env.AI_STUDIO_NATIVE_R01_03_ISOLATED!=="YES")throw Error("Set AI_STUDIO_NATIVE_R01_03_ISOLATED=YES to permit a new temporary native app fixture.");
 const root=process.cwd(), directory=mkdtempSync(join(tmpdir(),"ai-studio-r01-03-native-"));
-const appRoot=join(directory,"data"), viteUrl="http://127.0.0.1:1420", cdpPort=19246, comfyPort=19247;
-const bin=join(root,"src-tauri","target","debug","ai-studio.exe");
-let freeCalls=0, mode="pending", vite, app, socket, walHolder;
+const frontPort=Number(process.env.AI_STUDIO_NATIVE_FRONT_PORT ?? "1420");
+assert.ok(Number.isInteger(frontPort) && frontPort >= 1024 && frontPort < 65536 && ![19246,19247].includes(frontPort));
+const appRoot=join(directory,"data"), viteUrl="http://127.0.0.1:"+frontPort, cdpPort=19246, comfyPort=19247;
+const bin=process.env.AI_STUDIO_NATIVE_BIN ?? join(root,"src-tauri","target","debug","ai-studio.exe");
+let freeCalls=0, generationCalls=0, mode="pending", vite, app, socket, walHolder;
 const checkBlockedBackup=process.env.AI_STUDIO_NATIVE_UPGRADE_BLOCKED === "YES";
 const upgradeFrom = Number(process.env.AI_STUDIO_NATIVE_UPGRADE_FROM ?? "56");
 assert.ok([55, 56].includes(upgradeFrom), "Expected an audited 055 or 056 upgrade prefix");
@@ -26,7 +28,8 @@ const mock=createServer((req,res)=>{
     res.end(JSON.stringify({queue_running:[],queue_pending:mode==="pending"?[[1,"fixture-external-prompt",{},{}]]:[]}));
   } else if(path.endsWith("/free")&&req.method==="POST"){
     freeCalls++;res.end("{}");
-  }else if(path.endsWith("/system_stats")) res.end('{"system":{},"devices":[]}');
+  }else if(path.endsWith("/prompt")&&req.method==="POST"){ generationCalls++; res.statusCode=409; res.end("{}"); }
+  else if(path.endsWith("/system_stats")) res.end('{"system":{},"devices":[]}');
   else if(path.endsWith("/object_info"))res.end("{}");
   else {res.statusCode=404;res.end("{}");}
 });
@@ -56,7 +59,7 @@ try{
   }
   const dist = process.env.AI_STUDIO_NATIVE_DIST;
   if (dist) assert.ok(statSync(join(dist, "index.html")).isFile(), "Native test preview build is missing");
-  vite=spawn(process.execPath,[join(root,"node_modules","vite","bin","vite.js"),...(dist?["preview","--outDir",dist]:[]),"--host","127.0.0.1","--port","1420","--strictPort"],{cwd:root,windowsHide:true,stdio:"ignore"});
+  vite=spawn(process.execPath,[join(root,"node_modules","vite","bin","vite.js"),...(dist?["preview","--outDir",dist]:[]),"--host","127.0.0.1","--port",String(frontPort),"--strictPort"],{cwd:root,windowsHide:true,stdio:"ignore"});
   await until(async()=>{if(vite.exitCode!=null)throw Error();return (await get(viteUrl)).ok;},30000,"Vite did not start");
   app=spawn(bin,[],{cwd:root,windowsHide:true,stdio:"ignore",env:{...process.env,APPDATA:join(directory,"roaming"),LOCALAPPDATA:join(directory,"local"),AI_STUDIO_DATA_ROOT:appRoot,WEBVIEW2_USER_DATA_FOLDER:join(directory,"webview"),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-address=127.0.0.1 --remote-debugging-port="+cdpPort}});
 
@@ -82,7 +85,7 @@ try{
     console.log("PASS native blocked backup: owned startup dialog observed; version",upgradeFrom,"and the WAL marker are untouched; no upgrade to",migrationHead);
     process.exitCode=0;
   } else {
-  const tab=await until(async()=>{const r=await get("http://127.0.0.1:"+cdpPort+"/json/list");return (await r.json()).find(t=>/^http:\/\/(?:127\.0\.0\.1|localhost):1420/.test(t.url));},35000,"isolated native WebView did not start");
+  const tab=await until(async()=>{const r=await get("http://127.0.0.1:"+cdpPort+"/json/list");return (await r.json()).find(t=>new URL(t.url).port===String(frontPort) && ["127.0.0.1","localhost"].includes(new URL(t.url).hostname));},35000,"isolated native WebView did not start");
   socket=new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((r,j)=>{socket.onopen=r;socket.onerror=j;});
   let id=0;const calls=new Map();
@@ -271,6 +274,11 @@ try{
   if (process.env.AI_STUDIO_NATIVE_WORKFLOW_DIRECT === "YES") {
     const { verifyWorkflowDirect } = await import("./native-workflow-direct.mjs");
     await verifyWorkflowDirect({ app, owner, evalPage, until, value, directory, file });
+  }
+  if (process.env.AI_STUDIO_NATIVE_FOLDER_REBIND === "YES") {
+    const { verifyFolderGeneratorRebind } = await import("./native-folder-generator-rebind.mjs");
+    await verifyFolderGeneratorRebind({ app, owner, evalPage, until, value, directory, file });
+    assert.equal(generationCalls, 0, "Import-only must not POST /prompt");
   }
   if (process.env.AI_STUDIO_NATIVE_BOARD_CLOSE === "YES")
     await verifyBoardClose({app, owner, evalPage, until, wait});

@@ -17,8 +17,8 @@ import type {
   WorkflowOnboardingDraftView,
   WorkflowPackageInstallView,
   WorkflowReuseCandidateView,
-  CapabilityIssueView,
 } from "../../types/workflowOnboarding";
+import { dependencyMessage, DependencyDetails, WorkflowPackageReceipt } from "./WorkflowPackageReceipt";
 import "./GeneratorSettingsPage.css";
 
 const {
@@ -73,28 +73,6 @@ function pairKey(pair: { workflowVersionId: string; recipeId: string }) {
   return JSON.stringify([pair.workflowVersionId, pair.recipeId]);
 }
 
-function dependencyMessage(state: string): string {
-  if (state === "COMFY_OFFLINE" || state === "OFFLINE") return "ComfyUI 当前离线。启动 ComfyUI 后再检测。";
-  if (state === "MISSING_NODES") return "本地缺少工作流所需节点。";
-  if (state === "INCOMPATIBLE_INPUT_VALUES" || state === "INCOMPATIBLE") return "本地模型或节点参数与工作流不兼容。";
-  if (state === "READY") return "运行环境检测通过。";
-  return "工作流尚未通过本地运行环境检查。";
-}
-
-function packageAvailabilityMessage(receipt: WorkflowPackageInstallView): string {
-  if (receipt.runnable) return "已通过本地检测，可从生成器下拉框选用。未改动项目绑定，也未启动生成。";
-  if (!receipt.isCurrent) return "已保留为其他版本，未改变当前工作流版本。";
-  if (receipt.capability !== "READY") return dependencyMessage(receipt.capability);
-  if (receipt.category === "image") return "图片工作流已保留，可在下方管理，不会出现在视频生成器中。";
-  if (!receipt.enabled) return "检测通过，但此版本未启用。";
-  return "本地检测通过，但当前不在可选视频生成器列表。";
-}
-
-function DependencyDetails({ issues }: { issues: CapabilityIssueView[] }) {
-  if (!issues.length) return null;
-  return <ul>{issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>;
-}
-
 function notifyBindingsChanged(projectId: string) {
   try {
     sessionStorage.removeItem(`${LAST_GENERATOR_SESSION_KEY}:${projectId}:video`);
@@ -127,6 +105,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   const customWorkflows = workflowItems.filter(item => item.registry.sourceKind === "USER");
   const packageRecipes = workflowItems.flatMap(item => item.runtime.filter(rt => !rt.archived && !rt.recipeArchived && rt.artifactStatus === "REGISTERED"));
   const [packageSelection, setPackageSelection] = useState("");
+  const [confirmZip, setConfirmZip] = useState(false);
   const selectedExport = packageRecipes.find(candidate => pairKey(candidate) === packageSelection);
   const [packageReceipt, setPackageReceipt] = useState<WorkflowPackageInstallView>();
   const [reuseDraft, setReuseDraft] = useState<WorkflowOnboardingDraftView>();
@@ -162,7 +141,9 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   async function refresh(token: number, keepChoices = false, seq = ++readSeq.current): Promise<boolean> {
     const [overview, videos] = await Promise.all([
       productClient.project.getOverview(projectId), productClient.creation.generatorsList(projectId, "video"),
-    ]);
+    ]).finally(() => {
+      if (token === generation.current && seq === readSeq.current) setLoading(false);
+    });
     if (token !== generation.current || seq !== readSeq.current) return false;
     // No recommendation/name inference is a substitute for a persisted binding.
     if (!overview.generatorBindings) throw new Error("暂时无法读取生成器设置，请刷新。");
@@ -177,11 +158,10 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     const seq = ++readSeq.current;
     retainedConflictKeysRef.current.clear();
     setLoading(true); setError(undefined); setBatchError(undefined); setNotice(undefined); setOptions([]); setBindings([]); setChoices({});
-    setPackageReceipt(undefined); setPackageSelection(""); setWorkflowItems([]);
+    setConfirmZip(false); setPackageReceipt(undefined); setPackageSelection(""); setWorkflowItems([]);
     setReuseDraft(undefined); setReuseCheck(undefined); setReuseSelection(""); setImportPlan(undefined); setImportError(undefined);
     void refresh(token, false, seq)
-      .catch(e => { if (token === generation.current && seq === readSeq.current) setError(normalizeProductError(e).message); })
-      .finally(() => { if (token === generation.current && seq === readSeq.current) setLoading(false); });
+      .catch(e => { if (token === generation.current && seq === readSeq.current) setError(normalizeProductError(e).message); });
     return () => {
       generation.current++; readSeq.current++;
       const draftId = activeWorkflowDraft.current;
@@ -208,7 +188,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     return () => onDirtyChange?.(false);
   }, [dirtySlots.length, reviewInProgress, importBusy, onDirtyChange]);
   async function save(stage: string, mode: string, selectionRef: string) {
-    if (locked.current || !selectionRef) return;
+    if (locked.current || importLock.current || !selectionRef) return;
     const key = `${stage}:${mode}`;
     locked.current = true; setBusy(true); setError(undefined); setNotice(undefined);
     const retainChoiceOnConflict = Boolean(batchError) || retainedConflictKeysRef.current.has(key);
@@ -260,7 +240,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     }
   }
   async function saveAll() {
-    if (locked.current || !dirtySlots.length) return;
+    if (locked.current || importLock.current || !dirtySlots.length) return;
     locked.current = true; setBusy(true); setError(undefined); setNotice(undefined);
     setBatchError(undefined);
     const token = generation.current;
@@ -306,7 +286,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     }
   }
   async function handleRefresh() {
-    if (locked.current || busy || loading) return;
+    if (locked.current || importLock.current || busy || loading) return;
     const token = generation.current;
     const seq = ++readSeq.current;
     locked.current = true;
@@ -338,6 +318,10 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
           setDragOverJson(false);
         } else if (payload.type === "drop") {
           setDragOverJson(false);
+          if (payload.paths.some(p => p.toLowerCase().endsWith(".zip"))) {
+            if (!importLock.current) setImportError("请点「安装工作流包（ZIP）」并选择原始 ZIP 文件，不需要解压。");
+            return;
+          }
           const jsonPath = payload.paths.find(p => p.toLowerCase().endsWith(".json"));
           if (jsonPath) {
             void dropImportRef.current(jsonPath);
@@ -455,14 +439,24 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     });
   }
 
-  function persistPackageReceipt(getReceipt: () => Promise<WorkflowPackageInstallView | null>) {
+  function persistPackageReceipt(getReceipt: () => Promise<WorkflowPackageInstallView | null>, discardReview = false) {
     return runWorkflowAction(async token => {
-      const receipt = await getReceipt();
+      if (discardReview) {
+        const draftId = clearImportReview();
+        if (draftId) await discardOnboarding(draftId).catch(() => {});
+        if (token !== generation.current) return;
+      }
+      const receipt = await getReceipt().catch(cause => {
+        if (token === generation.current) setPackageReceipt(undefined);
+        throw cause;
+      });
       if (!receipt || token !== generation.current) return;
       setReuseCheck(undefined);
       setPackageReceipt(receipt);
       emitGeneratorBindingsChanged(projectId);
-      try { await refresh(token, true); } catch {
+      try {
+        if (await refresh(token, true)) setError(undefined);
+      } catch {
         if (token === generation.current) setNotice("已收到工作流包结果，但生成器列表未刷新。请手动刷新设置。");
       }
     });
@@ -510,7 +504,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       setNotice(
         restoredCategory === "image"
           ? "已恢复该自定义图片工作流，可在下方已导入列表中管理。"
-          : "已恢复该自定义工作流，现在可在上方生成器下拉框中选用。",
+          : "已恢复该自定义工作流，现在可在下方生成器下拉框中选用。",
       );
       emitToast("已恢复自定义工作流", "success");
     } catch (cause) {
@@ -604,15 +598,20 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
     }
   }
 
-  async function cancelCustomWorkflowImport() {
+  function clearImportReview() {
     const draftId = reuseDraft?.draftId ?? importPlan?.draftId;
-    if (importLock.current) return;
     activeWorkflowDraft.current = undefined;
     setReuseDraft(undefined);
     setReuseSelection("");
     setImportPlan(undefined);
     setImportNameDraft("");
     setImportError(undefined);
+    return draftId;
+  }
+
+  async function cancelCustomWorkflowImport() {
+    if (importLock.current) return;
+    const draftId = clearImportReview();
     if (draftId) await discardOnboarding(draftId).catch(() => { /* ignore */ });
   }
 
@@ -642,53 +641,25 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
   }
 
   return <section className={`generator-settings${dragOverJson ? " is-drag-over" : ""}`} aria-label="项目生成器设置" aria-busy={loading || busy || importBusy}>
-    <header className="generator-settings-head"><div><h1>生成器</h1><p>设置视频和视频模式的默认生成器。只影响后续选择，不自动替换已有镜头。</p></div>{dirtySlots.length > 0 && <button type="button" className="primary" disabled={busy || !!error} onClick={() => void saveAll()}>保存全部修改（{dirtySlots.length}）</button>}</header>
+    <header className="generator-settings-head"><div><h1>生成器</h1><p>设置视频和视频模式的默认生成器。只影响后续选择，不自动替换已有镜头。</p></div>{dirtySlots.length > 0 && <button type="button" className="primary" disabled={busy || importBusy || !!error} onClick={() => void saveAll()}>保存全部修改（{dirtySlots.length}）</button>}</header>
     {loading && <p role="status">正在读取生成器…</p>}{(batchError || error) && <p role="alert">{[batchError, error].filter(Boolean).join(" ")}</p>}{notice && <p role="status">{notice}</p>}
     {!loading && !error && !options.length && <p role="status" data-testid="no-video-generators">暂无可用的视频生成器。请刷新设置并检查本地运行环境，或更新包含所需内置生成器的软件版本。</p>}
-    {!loading && <div className="generator-settings-grid">{slots.map(slot => {
-      const key = `${slot.stage}:${slot.mode}`;
-      const binding = bindings.find(b => b.stage === slot.stage && b.mode === slot.mode);
-      const available = options.filter(o => o.mediaKind === (slot.stage === "IMAGE" ? "image" : "video") && (slot.mode === "DEFAULT" || bindingModes(o).includes(slot.mode)));
-      const selected = choices[key] ?? binding?.selectionRef ?? "";
-      const isDirty = choices[key] !== undefined && choices[key] !== (binding?.selectionRef ?? "") && choices[key] !== "";
-      const option = available.find(o => o.selectionRef === selected);
-      return <article key={key}>
-        <header className="generator-card-head">
-          <h2>{slot.label}{isDirty && <span className="generator-dirty-badge">未保存修改</span>}</h2>
-          {option && <span className={`generator-status-pill ${option.availability ? "ready" : "blocked"}`}>{option.availability ? "可用" : "不可用"}</span>}
-        </header>
-        <label><span>生成器</span><select aria-label={slot.label} disabled={busy || !!error} value={selected} onChange={e => setChoices(c => ({ ...c, [key]: e.target.value }))}>
-          <option value="">未配置</option>{binding && !available.some(o => o.selectionRef === binding.selectionRef) && <option value={binding.selectionRef}>原生成器不可用，请检查本地运行环境或明确选择其他生成器</option>}
-          {available.map((o, i) => <option key={o.selectionRef} value={o.selectionRef}>{generatorLabel(o, i)}{!o.availability ? " · 不可用" : ""}</option>)}
-        </select></label>
-        {option && <p className="generator-card-meta">输入要求：{option.fields.filter(f => "required" in f && f.required).map(fieldLabel).join("、") || "无必填素材"}{!option.availability ? " · 当前不可用，请检查本地节点、模型与运行环境" : ""}</p>}
-        <div className="generator-card-foot"><button type="button" className={isDirty ? "primary" : undefined} disabled={busy || !!error || !option?.availability || selected === binding?.selectionRef} onClick={() => void save(slot.stage, slot.mode, selected)}>保存设置</button></div>
-      </article>;
-    })}</div>}
     <section className={`custom-workflow-panel${dragOverJson ? " is-drag-over" : ""}`} aria-label="自定义 ComfyUI 工作流">
       <div className="custom-workflow-head">
         <div>
           <h2>自定义 ComfyUI 工作流</h2>
-          <p>已有工作流包可直接安装，不再识别参数。没有包时，可选择或拖入 ComfyUI 的 API 或画布 JSON。</p>
+          <p>工作流 ZIP 无需解压，安装时保留原始配方。若是分镜素材和提示词，请在创作页选择文件夹。</p>
         </div>
         <div className="custom-workflow-row-actions">
-          <button type="button" className="primary" disabled={busy || importBusy || reviewInProgress} onClick={() => void persistPackageReceipt(installWorkflowPackage)}>安装工作流包（ZIP）</button>
+          <button type="button" className="primary" disabled={busy || importBusy} onClick={() => reviewInProgress ? setConfirmZip(true) : void persistPackageReceipt(installWorkflowPackage)}>安装工作流包（ZIP）</button>
           <button type="button" disabled={busy || importBusy || reviewInProgress} onClick={() => void startImportFromPicker()}>导入自定义工作流（JSON）</button>
         </div>
       </div>
       {importBusy && <p role="status">正在处理工作流…</p>}
       {importError && <p role="alert" className="custom-workflow-error">{importError}</p>}
       {reuseCheck && <DependencyDetails issues={reuseCheck.issues} />}
-      {packageReceipt && <article className="custom-workflow-review" aria-label="工作流包安装结果">
-        <h3>{packageReceipt.status === "INSTALLED" ? "工作流包已安装" : "工作流包已存在"}：{packageReceipt.name}</h3>
-        <p>工作流 {packageReceipt.workflowVersion} · 配方 {packageReceipt.recipeVersion}</p>
-        <p role="status">{packageAvailabilityMessage(packageReceipt)}</p>
-        <DependencyDetails issues={packageReceipt.issues} />
-        {packageReceipt.canRecheck && !packageReceipt.runnable && <button type="button" disabled={busy || importBusy || reviewInProgress}
-          onClick={() => void persistPackageReceipt(() => recheckInstalledWorkflowPackage(packageReceipt.workflowVersionId, packageReceipt.recipeId))}>
-          {packageReceipt.enabled ? "重新检测运行环境" : "重新检测并启用此版本"}
-        </button>}
-      </article>}
+      {packageReceipt && <WorkflowPackageReceipt receipt={packageReceipt} disabled={busy || importBusy || reviewInProgress}
+        onRecheck={() => void persistPackageReceipt(() => recheckInstalledWorkflowPackage(packageReceipt.workflowVersionId, packageReceipt.recipeId))} />}
       {packageRecipes.length > 0 && <div className="custom-workflow-package-export">
         <label><span>要导出的配方</span><select value={selectedExport ? packageSelection : ""} disabled={importBusy || reviewInProgress} onChange={event => setPackageSelection(event.target.value)}>
           <option value="">选择要导出的配方</option>
@@ -776,7 +747,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
           </div>
           {importCategoryDraft === "image" && (
             <p className="generator-card-meta" role="note">
-              当前视频创作主流程的上方生成器下拉框仅展示视频工作流；图片工作流导入后将在下方已导入列表中保留与管理。
+              当前视频创作主流程的下方生成器下拉框仅展示视频工作流；图片工作流导入后将在下方已导入列表中保留与管理。
             </p>
           )}
           {importPlan.capability?.issues?.length > 0 && (
@@ -883,6 +854,35 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
         </div>
       )}
     </section>
+    {!loading && <div className="generator-settings-grid">{slots.map(slot => {
+      const key = `${slot.stage}:${slot.mode}`;
+      const binding = bindings.find(b => b.stage === slot.stage && b.mode === slot.mode);
+      const available = options.filter(o => o.mediaKind === (slot.stage === "IMAGE" ? "image" : "video") && (slot.mode === "DEFAULT" || bindingModes(o).includes(slot.mode)));
+      const selected = choices[key] ?? binding?.selectionRef ?? "";
+      const isDirty = choices[key] !== undefined && choices[key] !== (binding?.selectionRef ?? "") && choices[key] !== "";
+      const option = available.find(o => o.selectionRef === selected);
+      return <article key={key}>
+        <header className="generator-card-head">
+          <h2>{slot.label}{isDirty && <span className="generator-dirty-badge">未保存修改</span>}</h2>
+          {option && <span className={`generator-status-pill ${option.availability ? "ready" : "blocked"}`}>{option.availability ? "可用" : "不可用"}</span>}
+        </header>
+        <label><span>生成器</span><select aria-label={slot.label} disabled={busy || importBusy || !!error} value={selected} onChange={e => setChoices(c => ({ ...c, [key]: e.target.value }))}>
+          <option value="">未配置</option>{binding && !available.some(o => o.selectionRef === binding.selectionRef) && <option value={binding.selectionRef}>原生成器不可用，请检查本地运行环境或明确选择其他生成器</option>}
+          {available.map((o, i) => <option key={o.selectionRef} value={o.selectionRef}>{generatorLabel(o, i)}{!o.availability ? " · 不可用" : ""}</option>)}
+        </select></label>
+        {option && <p className="generator-card-meta">输入要求：{option.fields.filter(f => "required" in f && f.required).map(fieldLabel).join("、") || "无必填素材"}{!option.availability ? " · 当前不可用，请检查本地节点、模型与运行环境" : ""}</p>}
+        <div className="generator-card-foot"><button type="button" className={isDirty ? "primary" : undefined} disabled={busy || importBusy || !!error || !option?.availability || selected === binding?.selectionRef} onClick={() => void save(slot.stage, slot.mode, selected)}>保存设置</button></div>
+      </article>;
+    })}</div>}
+    <ThemedConfirmDialog
+      open={confirmZip}
+      title="切换到工作流包安装"
+      message="目前有一份未完成的 JSON 导入预览。继续会放弃这份预览，不会删除原文件或修改已保存的配方。"
+      confirmLabel="放弃预览并选择 ZIP"
+      cancelLabel="保留 JSON 预览"
+      onConfirm={() => { setConfirmZip(false); void persistPackageReceipt(installWorkflowPackage, true); }}
+      onCancel={() => setConfirmZip(false)}
+    />
     <ThemedConfirmDialog
       open={Boolean(removeTarget)}
       title="移除自定义工作流"
@@ -893,7 +893,7 @@ export function GeneratorSettingsPage({ projectId, navigate, onDirtyChange }: { 
       onCancel={() => setRemoveTarget(undefined)}
     />
     <footer className="generator-settings-footer">
-      <button type="button" disabled={loading || busy} onClick={() => void handleRefresh()}>刷新设置</button>
+      <button type="button" disabled={loading || busy || importBusy} onClick={() => void handleRefresh()}>刷新设置</button>
       <button type="button" onClick={() => navigate({ kind: "system-settings", section: "general", returnTo: { kind: "project-settings", projectId, section: "generators" } })}>检查本地运行环境</button>
     </footer>
   </section>;

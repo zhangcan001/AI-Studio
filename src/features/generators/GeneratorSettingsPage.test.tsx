@@ -469,3 +469,63 @@ it("shows a clear stale-selection error without falling back to an inferred reci
   expect(native.analyze).not.toHaveBeenCalled();
   expect(native.commit).not.toHaveBeenCalled();
 });
+
+it("offers an explicit switch from JSON to ZIP without silently discarding the user's JSON draft", async () => {
+  mockWorkflowDesktop();
+  native.picker.mockResolvedValueOnce({ draftId: "draft", originalFilename: "pika.json", reuseCandidates: [pika] });
+  native.install.mockResolvedValueOnce(null);
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "导入自定义工作流（JSON）" }));
+  await screen.findByText("已找到相同的 API 工作流");
+  const zip = screen.getByRole("button", { name: "安装工作流包（ZIP）" });
+  expect(zip).toHaveProperty("disabled", false);
+  fireEvent.click(zip);
+  const confirm = await screen.findByRole("dialog", { name: "切换到工作流包安装" });
+  fireEvent.click(within(confirm).getByRole("button", { name: "保留 JSON 预览" }));
+  expect(native.discard).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(screen.getByText("已找到相同的 API 工作流")).toBeTruthy();
+  fireEvent.click(zip);
+  fireEvent.click(await screen.findByRole("button", { name: "放弃预览并选择 ZIP" }));
+  await waitFor(() => expect(native.install).toHaveBeenCalledOnce());
+  expect(native.discard).toHaveBeenCalledExactlyOnceWith("draft");
+  expect(native.commit).not.toHaveBeenCalled();
+  expect(api.set).not.toHaveBeenCalled();
+  expect(screen.queryByText("已找到相同的 API 工作流")).toBeNull();
+});
+
+it("keeps the ZIP picker accessible offline while the initial generator read is pending, then clears loading", async () => {
+  mockWorkflowDesktop();
+  let resolve!: (v: GeneratorOption[]) => void;
+  api.list.mockImplementationOnce(() => new Promise<GeneratorOption[]>(r => { resolve = r; }));
+  native.install.mockResolvedValueOnce({ ...pika, status: "ALREADY_INSTALLED", capability: "COMFY_OFFLINE", runnable: false, enabled: true, isCurrent: true, canRecheck: true, issues: [] });
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "安装工作流包（ZIP）" }));
+  await screen.findByText(/ComfyUI 当前离线/);
+  await act(async () => resolve([]));
+  expect(screen.queryByText("正在读取生成器…")).toBeNull();
+  expect(screen.getByLabelText("默认视频生成器")).toBeTruthy();
+  expect(native.install).toHaveBeenCalledOnce();
+  expect(api.set).not.toHaveBeenCalled();
+});
+
+it("keeps ZIP usable after a failed catalog load and never attributes an older receipt to a rejected file", async () => {
+  mockWorkflowDesktop();
+  api.list.mockRejectedValueOnce(new Error("network error"));
+  native.install.mockResolvedValueOnce({ ...pika, status: "ALREADY_INSTALLED", capability: "COMFY_OFFLINE", runnable: false, enabled: true, isCurrent: true, canRecheck: true, issues: [] })
+    .mockRejectedValueOnce(new Error("PACKAGE_HASH_MISMATCH: C:/private/other.zip"));
+  render(<GeneratorSettingsPage projectId="p" navigate={vi.fn()} />);
+  await screen.findByRole("alert");
+  const picker = screen.getByRole("button", { name: "安装工作流包（ZIP）" });
+  expect(picker).toHaveProperty("disabled", false);
+  fireEvent.click(picker);
+  await screen.findByText(/工作流包已存在.*Pika Flex/);
+  await waitFor(() => expect(picker).toHaveProperty("disabled", false));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(picker);
+  await screen.findByText(/工作流包内容与校验值不一致/);
+  expect(screen.queryByRole("article", { name:"工作流包安装结果" })).toBeNull();
+  expect(document.body.textContent).not.toContain("C:/private");
+  expect(native.install).toHaveBeenCalledTimes(2);
+  expect(api.set).not.toHaveBeenCalled();
+});

@@ -707,6 +707,7 @@ async fn rescan_has_versioned_suffix_and_discard_or_expiry_cannot_reopen() {
         .rescan(
             &first.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" copy".into()),
                 legacy: None,
             },
@@ -1091,6 +1092,7 @@ async fn a_second_folder_import_is_prepared_while_a_video_task_is_running() {
         .rescan(
             &second.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" 二".into()),
                 legacy: None,
             },
@@ -1227,6 +1229,7 @@ async fn commit_real_sources_independent_slots_entities_and_frozen_queue_without
         .rescan(
             &duplicate.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" copy".into()),
                 legacy: None,
             },
@@ -1292,6 +1295,7 @@ async fn reimport_with_existing_entity_paths_and_mentions(
         .rescan(
             &again.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" copy".into()),
                 legacy: None,
             },
@@ -1412,6 +1416,7 @@ async fn r45_reused_entity_is_untouched_through_compensation() {
         .rescan(
             &again.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" copy".into()),
                 legacy: None,
             },
@@ -1893,6 +1898,7 @@ async fn overlapping_commits_and_stale_suffix_cannot_duplicate_imports() {
         .rescan(
             &p.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" v2".into()),
                 legacy: None,
             },
@@ -2210,6 +2216,7 @@ async fn reused_entity_is_readonly_and_ignored_entity_images_are_never_imported(
         .rescan(
             &p.session_id,
             PreviewOptions {
+                generator_rebindings: BTreeMap::new(),
                 name_suffix: Some(" second".into()),
                 legacy: None,
             },
@@ -2283,6 +2290,7 @@ fn legacy_options(pair: &Generator, width: i64, height: i64) -> PreviewOptions {
     .encode()
     .unwrap();
     PreviewOptions {
+        generator_rebindings: BTreeMap::new(),
         name_suffix: None,
         legacy: Some(LegacyDefaults {
             selection_ref: selection,
@@ -3063,5 +3071,239 @@ async fn older_manifest_blocker_is_prioritized_and_all_pending_imports_can_be_pa
         next.into_iter().map(|op| op.id).collect::<Vec<_>>(),
         ["import-01", "import-00"]
     );
+    f.pool.close().await;
+}
+
+// Four foreign Ref2VA rows, no local IDs embedded in the input, plus an
+// optional valid per-shot override that must not be changed by the repair.
+fn foreign_reference_manifest(f: &PreviewFixture, local_override: bool) -> (Manifest, Generator) {
+    let path = f.root.join("manifest.json");
+    let mut m = parse_manifest(&std::fs::read(&path).unwrap()).unwrap();
+    let local = m.generators[&Mode::Reference].clone();
+    let foreign = Generator {
+        workflow_version_id: "wfv_foreign".into(),
+        recipe_id: "rcp_foreign".into(),
+    };
+    m.generators.insert(Mode::Reference, foreign);
+    m.shots = vec![m.shots[1].clone(); 4];
+    m.shot_order = Some(ManifestShotOrder::Manifest);
+    for (i, shot) in m.shots.iter_mut().enumerate() {
+        shot.id = Some(format!("S{:02}", 4 - i));
+        shot.name = shot.id.clone();
+        shot.duration_seconds = Some([8, 8, 9, 9][i]);
+        if i == 3 && local_override {
+            shot.generator = Some(local.clone());
+        }
+    }
+    std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+    (m, local)
+}
+
+fn remap_options(view: &Preview, pair: &Generator) -> PreviewOptions {
+    let key = view.rows[0].rebind_key.clone().unwrap();
+    let selection = legacy_options(pair, 0, 0).legacy.unwrap().selection_ref;
+    serde_json::from_value(serde_json::json!({"generatorRebindings":{(key):selection}})).unwrap()
+}
+
+#[tokio::test]
+async fn cross_library_reference_rebind_is_explicit_session_only_and_rechecked_before_writes() {
+    let f = preview_fixture().await;
+    let (m, local) = foreign_reference_manifest(&f, false);
+    let first = f.service.pick(TEST_PROJECT, f.root.clone()).await.unwrap();
+    assert_eq!((first.valid_count, first.error_count), (0, 4));
+    let key = first.rows[0].rebind_key.clone().unwrap();
+    assert_eq!(key.len(), 64);
+    assert!(first
+        .rows
+        .iter()
+        .all(|r| r.rebind_key.as_ref() == Some(&key)
+            && r.errors.iter().any(|e| e.code == "GENERATOR_UNAVAILABLE")));
+    let opts = remap_options(&first, &local);
+    let fixed = f
+        .service
+        .rescan(&first.session_id, opts.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        (fixed.valid_count, fixed.error_count),
+        (4, 0),
+        "{:?}",
+        fixed.rows
+    );
+    assert_eq!(first.manifest_sha256, fixed.manifest_sha256);
+    assert_eq!(fixed.preview_version, 2);
+    for (a, b) in first.rows.iter().zip(&fixed.rows) {
+        assert_eq!(a.row_key, b.row_key);
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.prompt, b.prompt);
+        assert_eq!(a.reference_preview, b.reference_preview);
+        assert_eq!(a.duration_seconds, b.duration_seconds);
+        assert_eq!(b.rebind_key.as_ref(), Some(&key));
+        assert_eq!(
+            b.rebound_selection_ref.as_ref(),
+            opts.generator_rebindings.get(&key)
+        );
+        assert_eq!(b.generator.as_ref().unwrap().recipe_id, local.recipe_id);
+    }
+    assert_eq!(count(&f.pool, "shots").await, 0);
+    assert_eq!(count(&f.pool, "assets").await, 0);
+    assert_eq!(
+        f.service
+            .commit(request(&first, false))
+            .await
+            .unwrap_err()
+            .code,
+        "STALE_PREVIEW"
+    );
+    let result = f.service.commit(request(&fixed, true)).await.unwrap();
+    assert_eq!(result.outcome, "completed", "{result:?}");
+    assert_eq!(result.item_count, 4);
+    let pinned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM shot_stage_configs WHERE workflow_version_id=? AND recipe_id=?",
+    )
+    .bind(&local.workflow_version_id)
+    .bind(&local.recipe_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(pinned, 4);
+    assert_eq!(count(&f.pool, "project_workflow_bindings").await, 0);
+    assert_no_execution(&f.pool).await;
+    assert_eq!(
+        std::fs::read(f.root.join("manifest.json")).unwrap(),
+        serde_json::to_vec(&m).unwrap()
+    );
+    f.pool.close().await;
+}
+
+#[tokio::test]
+async fn manifest_rebind_cannot_replace_valid_rows_or_bypass_mode_or_scope() {
+    let f = preview_fixture().await;
+    let (m, local) = foreign_reference_manifest(&f, true);
+    let first = f.service.pick(TEST_PROJECT, f.root.clone()).await.unwrap();
+    assert_eq!(first.valid_count, 1);
+    assert!(first.rows[3].rebind_key.is_none());
+    let opts = remap_options(&first, &local);
+    let other = f.service.pick(TEST_PROJECT, f.root.clone()).await.unwrap();
+    assert_eq!(
+        f.service
+            .rescan(&other.session_id, opts.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "STALE_PREVIEW"
+    );
+    let wrong = remap_options(&first, &m.generators[&Mode::FirstLast]);
+    let invalid = f.service.rescan(&first.session_id, wrong).await.unwrap();
+    assert_eq!(invalid.valid_count, 1);
+    assert!(invalid.rows[0]
+        .errors
+        .iter()
+        .any(|e| e.code == "MODE_MISMATCH"));
+    assert!(invalid.rows[0].rebound_selection_ref.is_none());
+    let fixed = f
+        .service
+        .rescan(&first.session_id, opts.clone())
+        .await
+        .unwrap();
+    assert_eq!(fixed.valid_count, 4);
+    assert!(fixed.rows[3].rebind_key.is_none());
+    assert!(fixed.rows[3].rebound_selection_ref.is_none());
+    let mut too_many = PreviewOptions::default();
+    too_many.generator_rebindings = (0..=MAX_SHOTS)
+        .map(|i| (format!("{i:064x}"), "x".into()))
+        .collect();
+    assert_eq!(
+        f.service
+            .rescan(&first.session_id, too_many)
+            .await
+            .unwrap_err()
+            .code,
+        "INVALID_MANIFEST"
+    );
+    let mut invalid_ref = opts.clone();
+    *invalid_ref
+        .generator_rebindings
+        .values_mut()
+        .next()
+        .unwrap() = "x".repeat(9000);
+    assert_eq!(
+        f.service
+            .rescan(&first.session_id, invalid_ref)
+            .await
+            .unwrap_err()
+            .code,
+        "GENERATOR_UNAVAILABLE"
+    );
+    let mut edited = m;
+    edited.shots[0].prompt.push_str(" edited");
+    std::fs::write(
+        f.root.join("manifest.json"),
+        serde_json::to_vec(&edited).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        f.service
+            .rescan(&first.session_id, opts)
+            .await
+            .unwrap_err()
+            .code,
+        "STALE_PREVIEW"
+    );
+    assert_eq!(count(&f.pool, "shots").await, 0);
+    f.pool.close().await;
+}
+
+#[tokio::test]
+async fn manifest_rebind_rejects_late_disable_of_verified_target() {
+    struct Disabled;
+    #[async_trait::async_trait]
+    impl NewGenerationAdmission for Disabled {
+        async fn is_available_for_new_generation(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<bool, crate::application::ports::RepositoryError> {
+            Ok(false)
+        }
+        async fn inspect_for_new_generation(
+            &self,
+            version: &str,
+            _: &str,
+        ) -> Result<
+            crate::application::workflow_registry_service::WorkflowAvailabilityInspection,
+            crate::application::ports::RepositoryError,
+        > {
+            Ok(
+                crate::application::workflow_registry_service::WorkflowAvailabilityInspection {
+                    available: false,
+                    reasons: vec![if version == "ref-version" {
+                        "VERSION_DISABLED"
+                    } else {
+                        "WORKFLOW_VERSION_NOT_FOUND"
+                    }
+                    .to_owned()],
+                },
+            )
+        }
+    }
+    let mut f = preview_fixture().await;
+    let (_, local) = foreign_reference_manifest(&f, false);
+    let first = f.service.pick(TEST_PROJECT, f.root.clone()).await.unwrap();
+    let opts = remap_options(&first, &local);
+    let fixed = f.service.rescan(&first.session_id, opts).await.unwrap();
+    f.service.admission = Arc::new(Disabled);
+    let denied = f.service.commit(request(&fixed, true)).await.unwrap_err();
+    assert_eq!(denied.code, "GENERATOR_UNAVAILABLE");
+    assert!(denied.message.contains("停用"));
+    let reset = f
+        .service
+        .rescan(&first.session_id, PreviewOptions::default())
+        .await
+        .unwrap();
+    assert!(reset.rows[0].errors[0].message.contains("另一资料库"));
+    assert_eq!(count(&f.pool, "shots").await, 0);
+    assert_eq!(count(&f.pool, "assets").await, 0);
+    assert_no_execution(&f.pool).await;
     f.pool.close().await;
 }

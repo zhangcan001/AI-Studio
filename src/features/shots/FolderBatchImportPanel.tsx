@@ -3,7 +3,9 @@ import { emitToast } from "../../services/appEvents";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MAX_SHOT_DURATION_SECONDS } from "../../product/shotDuration";
 import { productClient } from "../../product/client";
+import { WorkflowPackageReceipt } from "../generators/WorkflowPackageReceipt";
 import { FolderImportRecovery } from "./FolderImportRecovery";
+import { FolderGeneratorRebind } from "./FolderGeneratorRebind";
 import { useFolderBatchImportController } from "./useFolderBatchImportController";
 import { resolveBatchModeKey, VisualBatchBoard } from "./VisualBatchBoard";
 import { createBoardDraftSession, type BoardDraftSession } from "./boardDraftSession";
@@ -180,6 +182,7 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
   const [tab, setTab] = useState<"board" | "folder">(props.initialTab ?? "folder");
   const [boardBusy, setBoardBusy] = useState(false);
   const [folderDragOver, setFolderDragOver] = useState(false);
+  const [zipDropHint, setZipDropHint] = useState(false);
   const pickPathRef = useRef(c.pickPath);
   pickPathRef.current = c.pickPath;
   useEffect(() => {
@@ -199,6 +202,11 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
           setFolderDragOver(false);
         } else if (payload.type === "drop") {
           setFolderDragOver(false);
+          if (payload.paths.some(path => path.toLowerCase().endsWith(".zip"))) {
+            setZipDropHint(true);
+            return;
+          }
+          setZipDropHint(false);
           const dropped = payload.paths[0];
           if (dropped) void pickPathRef.current(dropped);
         }
@@ -325,9 +333,9 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
     <header>
       <div>
         <h2>批量导入分镜与提示词</h2>
-        <p>选中或直接拖入一个包含参考图与提示词的文件夹即可自动识别每镜时长、画幅、参考图并批量入队生成。</p>
+        <p>分镜包请选包含清单或提示词的文件夹；安装生成器请直接选择工作流 ZIP，无需解压。</p>
       </div>
-      <button type="button" onClick={props.onCancel} disabled={c.busy === "commit" || boardBusy}>关闭</button>
+      <button type="button" onClick={props.onCancel} disabled={c.busy === "commit" || c.busy === "package" || boardBusy}>关闭</button>
     </header>
     <div className="folder-import-tabs" role="tablist" aria-label="批量导入方式">
       <button type="button" role="tab" aria-selected={tab === "folder"} disabled={boardBusy} onClick={() => setTab("folder")}>文件夹全自动导入（推荐）</button>
@@ -346,9 +354,17 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
     ) : <>
     <div className="folder-import-actions">
       <button type="button" className={p ? undefined : "primary"} disabled={Boolean(c.busy)} onClick={() => void c.pick()}>{c.busy === "pick" ? "正在选择…" : p ? "重新选择文件夹" : "选择文件夹"}</button>
+      {!r && <button type="button" disabled={Boolean(c.busy)} onClick={() => { setZipDropHint(false); void c.installPackage(); }}>安装工作流包（ZIP）</button>}
       <button type="button" disabled={Boolean(c.busy) || copyingTemplate} onClick={() => void copyAiScriptRule()}>{copyingTemplate ? "正在生成…" : "复制 AI 分镜脚本规则"}</button>
       <button type="button" disabled={Boolean(c.busy) || copyingTemplate} onClick={() => void copyAiTemplate()}>复制 JSON 清单模板</button>
     </div>
+    {zipDropHint && !r && <p role="status">请选择「安装工作流包（ZIP）」打开工作流文件。分镜压缩包请先解压，再选择含清单的文件夹。</p>}
+    {c.generatorReadFailed && !r && <div role="alert" className="folder-import-actions">
+      <span>视频生成器列表读取失败，不能据此判断工作流是否可用。</span>
+      <button type="button" disabled={Boolean(c.busy)} onClick={c.retryGenerators}>重新读取生成器</button>
+    </div>}
+    {c.packageReceipt && !r && <WorkflowPackageReceipt receipt={c.packageReceipt} inBatch disabled={Boolean(c.busy)}
+      onRecheck={() => void c.installPackage(true)} />}
     {!p && (
       <div className="folder-import-guide-card">
         <p><strong>把参考图 + <code>prompts.txt</code>（或 <code>分镜.md</code>）放进同一个文件夹，直接选目录即可全自动识别</strong>：</p>
@@ -364,7 +380,7 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
       </div>
     )}
     {c.error && <p className="folder-import-error" role="alert">{c.error}</p>}
-    {c.busy && <p role="status">{c.busy === "commit" ? "正在导入，请勿关闭窗口…" : c.busy === "pick" ? "正在等待系统文件夹选择窗口…" : c.busy === "recovery" ? "正在读取导入核对记录…" : "正在读取并校验文件夹…"}</p>}
+    {c.busy && <p role="status">{c.busy === "package" ? "正在选择或检查工作流包，请勿关闭窗口…" : c.busy === "commit" ? "正在导入，请勿关闭窗口…" : c.busy === "pick" ? "正在等待系统文件夹选择窗口…" : c.busy === "recovery" ? "正在读取导入核对记录…" : "正在读取并校验文件夹…"}</p>}
     <FolderImportRecovery operations={c.unfinished} manifestSha256={p?.manifestSha256} busy={Boolean(c.busy)}
         onAck={id => void c.acknowledge(id)} openShot={props.onOpenShot} openBatch={props.onOpenQueue} />
     {c.hasMoreRecovery && <button type="button" disabled={Boolean(c.busy)}
@@ -382,6 +398,9 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
       {p.warnings.map((w, i) => <p key={i} role="note">{w}</p>)}
 
 
+      {p.formatSource === "manifest" && !r && <FolderGeneratorRebind rows={p.rows} options={c.generators}
+        choices={c.generatorRebindings} dirty={c.rebindDirty} busy={Boolean(c.busy)}
+        onChoose={c.setGeneratorRebinding} onRecheck={() => void c.rescan()} />}
       {legacyFieldset}
       <div className="folder-import-actions">
         <label>镜头名称后缀<input value={c.suffix} maxLength={80} disabled={Boolean(c.busy) || Boolean(r)} onChange={e => c.setSuffix(e.target.value)} placeholder="再次导入需填写后缀" /></label>
@@ -393,7 +412,7 @@ export function FolderBatchImportPanel(props: FolderBatchImportProps) {
           }}>自动填不重名后缀</button>
         )}
         <button type="button" disabled={Boolean(c.busy) || Boolean(r)} onClick={() => void c.rescan()}>重新校验</button>
-        {c.dirty && <span role="status">预览参数已修改，需重新校验才能导入。</span>}
+        {c.packageRefreshNeeded ? <span role="status">工作流检查已完成，请核对生成器后重新校验分镜。未自动更换生成器。</span> : c.dirty && <span role="status">预览参数已修改，需重新校验才能导入。</span>}
       </div>
       {p.characters.length > 0 && <details><summary>实体计划（{p.characters.length}）</summary><ul>{p.characters.map(e => <li key={`${e.kind}:${e.name}`}>{e.name} · {e.kind === "scene" ? "场景" : e.kind === "prop" ? "道具" : e.kind === "composition" ? "构图" : "角色"} · {e.action === "reuse" ? "使用已有" : `新建，${e.imageCount} 张图`}</li>)}</ul></details>}
       {!r && <div className="folder-import-selection" aria-label="导入选择范围"><div role="group" aria-label="预览行筛选" className="folder-import-row-filters"><button type="button" aria-pressed={rowFilter === "all"} onClick={() => setRowFilter("all")}>全部（{p.rows.length}）</button><button type="button" aria-pressed={rowFilter === "errors"} onClick={() => setRowFilter("errors")}>仅看报错（{p.errorCount}）</button><button type="button" aria-pressed={rowFilter === "selected"} onClick={() => setRowFilter("selected")}>仅看已选（{c.selected.size}）</button></div><button type="button" disabled={Boolean(c.busy)} onClick={() => c.selectRows([])}>清空全部选择</button><button type="button" disabled={Boolean(c.busy) || allValidKeys.length === 0} onClick={() => c.selectRows(allValidKeys)}>全选全部可导入（{allValidKeys.length}）</button><button type="button" disabled={Boolean(c.busy) || validPageRows.length === 0} onClick={() => c.selectRows(validPageRows.map(row => row.rowKey))}>仅选当前页可导入镜头</button><button type="button" disabled={Boolean(c.busy)} onClick={() => c.selectRows(p.rows.filter(row => !row.errors.length).slice(0,p.maxQueueItems).map(row => row.rowKey))}>仅选前 {p.maxQueueItems} 个可导入镜头</button>{c.newlyValid.size > 0 && <p role="status">有 {c.newlyValid.size} 个镜头重新校验后新通过，尚未勾选。<button type="button" disabled={Boolean(c.busy)} onClick={c.selectNewlyValid}>勾选本次新通过镜头</button></p>}</div>}

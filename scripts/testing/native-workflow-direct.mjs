@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 // Opt-in, invoked only for the test runner's owned synthetic Windows app.
 // Use the actual installed file picker without global mouse/keyboard events.
-function chooseOwnedFile(pid, path) {
+export function chooseOwnedFile(pid, path) {
   assert.ok(Number.isInteger(pid) && pid > 0);
   const quote = value => "'" + value.replaceAll("'", "''") + "'";
   const ps = [

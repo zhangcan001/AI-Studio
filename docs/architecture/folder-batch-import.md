@@ -42,6 +42,10 @@ Modes:
 
 The manifest's `generators` object provides per-mode defaults. A shot's optional `generator` provides its exact `workflowVersionId` and `recipeId` and takes precedence over the default. Preview validates the pair against the shot's mode and declared media.
 
+When a manifest pin is not admitted on this library, use **为本次导入替换失效配方** in preview. An explicit local choice is scoped to the affected manifest pair and mode in this preview session. Rescan validates the local exact pair, current catalog admission, reference media and frozen inputs. A valid original pin is not replaced; the source manifest and project defaults stay unchanged. Newly passing rows still require selection before commit; a recheck never starts production.
+
+A workflow package (`.aistudio-workflow.zip`, graph and recipe only) is not a storyboard folder. **安装工作流包（ZIP）** is available both in Generator settings and from the folder-import dialog without discarding the preview. The installation/recheck refreshes available choices; the user must rescan to validate shots, and no workflow or production task is selected automatically.
+
 `resolutionPreset` is an official MP tag, not a 480p/720p label. Alternatively specify both exact `width` and `height`. Do not combine the two resolution styles at the same level. The formal H3 compiler owns real duration, resolution and media constraints; the manifest's structural envelope does not override a Recipe's narrower limits (including the usual 4-second minimum).
 
 ## Preview and confirm

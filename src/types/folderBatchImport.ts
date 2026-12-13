@@ -5,6 +5,9 @@ export interface FolderImportRow {
   prompt: string; promptSections: import("./storyEntity").ShotPromptSections; referencePreview: string[]; referenceVideos?: string[]; referenceAudios?: string[]; seedPreview?: string | null;
   promptPreview: string; durationSeconds: number; width: number; height: number; generatorLabel: string;
   firstFrame: string | null; lastFrame: string | null; referenceCount: number; entityNames: string[]; openingComposition?: string | null; endingComposition?: string | null;
+  /** Group of shots whose exact manifest generator cannot be used in this library. */
+  rebindKey?: string;
+  reboundSelectionRef?: string;
   errors: FolderImportIssue[]; warnings: FolderImportIssue[];
 }
 export interface FolderImportUnfinished {
@@ -40,4 +43,5 @@ export interface FolderImportResult {
 }
 
 export interface FolderImportLegacyDefaults {selectionRef:string;durationSeconds:number;width:number;height:number}
-export interface FolderImportPreviewOptions {nameSuffix:string|null;legacy?:FolderImportLegacyDefaults|null}
+export type FolderImportGeneratorRebindings = Record<string, string>;
+export interface FolderImportPreviewOptions {nameSuffix:string|null;legacy?:FolderImportLegacyDefaults|null;generatorRebindings?:FolderImportGeneratorRebindings}

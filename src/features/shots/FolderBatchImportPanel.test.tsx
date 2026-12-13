@@ -565,3 +565,95 @@ describe("A2 · project pairing board participates in desktop close protection",
     expect(dirty()).toBe(false);
   });
 });
+
+const packageApi=vi.hoisted(()=>({install:vi.fn(),recheck:vi.fn()}));
+vi.mock("../../product/transport",async importOriginal=>{
+  const actual = await importOriginal<typeof import("../../product/transport")>();
+  return {...actual,customWorkflowTransport:{...actual.customWorkflowTransport,
+    installWorkflowPackage:packageApi.install,recheckInstalledWorkflowPackage:packageApi.recheck}};
+});
+const installedPika = {
+  status:"ALREADY_INSTALLED", name:"Pika Flex 6 步", workflowVersionId:"destination-v", recipeId:"destination-r",
+  workflowVersion:"1.0.0", recipeVersion:"1.0.0", category:"video", capability:"COMFY_OFFLINE", enabled:true,
+  runnable:false, isCurrent:true, canRecheck:true, issues:[],
+};
+
+it("opens the native ZIP picker from a blocked folder dialog without dropping the preview or submitting anything", async()=>{
+  const blocked=preview("blocked",false);
+  blocked.rows.forEach(row=>row.errors=[{code:"GENERATOR_UNAVAILABLE",message:"所选生成器不允许新的视频生产"}]);
+  blocked.validCount=0; blocked.errorCount=blocked.rows.length;
+  api.pick.mockResolvedValue(blocked);
+  const pending=deferred<typeof installedPika>();
+  packageApi.install.mockReturnValueOnce(pending.promise);
+  packageApi.recheck.mockResolvedValueOnce({...installedPika,capability:"READY",runnable:true});
+  const cancel=vi.fn();
+  render(<FolderBatchImportDialog projectId="p" onImported={vi.fn()} onCancel={cancel}/>);
+  await pick();
+  const picker=screen.getByRole("button",{name:"安装工作流包（ZIP）"});
+  fireEvent.click(picker);fireEvent.click(picker);
+  expect(packageApi.install).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button",{name:"重新选择文件夹"})).toHaveProperty("disabled",true);
+  expect(screen.getByRole("button",{name:"关闭"})).toHaveProperty("disabled",true);
+  expect(screen.getByRole("button",{name:"重新校验"})).toHaveProperty("disabled",true);
+  await act(async()=>pending.resolve(installedPika));
+  await screen.findByText(/ComfyUI 当前离线/);
+  fireEvent.click(screen.getByRole("button",{name:"重新检测运行环境"}));
+  await waitFor(()=>expect(packageApi.recheck).toHaveBeenCalledExactlyOnceWith("destination-v","destination-r"));
+  await screen.findByText(/工作流包已存在.*Pika Flex/);
+  expect(screen.getByText("fixture")).toBeTruthy();
+  expect(screen.getByRole("button",{name:"确认导入"})).toHaveProperty("disabled",true);
+  expect(api.discard).not.toHaveBeenCalled();
+  expect(api.rescan).not.toHaveBeenCalled();
+  expect(api.commit).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(api.generators.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("does not invalidate a valid batch on picker cancel, and requires revalidation without auto-start after install",async()=>{
+  packageApi.install.mockResolvedValueOnce(null).mockResolvedValueOnce({...installedPika,capability:"READY",runnable:true});
+  render(<FolderBatchImportDialog projectId="p" onImported={vi.fn()} onCancel={vi.fn()}/>);
+  await pick();
+  const picker=screen.getByRole("button",{name:"安装工作流包（ZIP）"});
+  fireEvent.click(picker);
+  await waitFor(()=>expect(screen.getByRole("button",{name:"确认导入"})).toHaveProperty("disabled",false));
+  const start = screen.getByRole("checkbox",{name:/导入后立即开始生产/});
+  fireEvent.click(start);
+  fireEvent.click(picker);
+  await screen.findByText(/工作流包已存在.*Pika Flex/);
+  expect(start).toHaveProperty("checked",false);
+  expect(screen.getByRole("button",{name:"确认导入"})).toHaveProperty("disabled",true);
+  expect(api.commit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"重新校验"}));
+  await waitFor(()=>expect(screen.getByRole("button",{name:"确认导入"})).toHaveProperty("disabled",false));
+  expect(api.rescan).toHaveBeenCalledExactlyOnceWith("session",{nameSuffix:null});
+  expect(api.commit).not.toHaveBeenCalled();
+});
+
+it("keeps ZIP accessible during catalog failure, and retries the catalog without re-installing or rescanning",async()=>{
+  api.generators.mockRejectedValueOnce(new Error("local read failed")).mockResolvedValue([]);
+  render(<FolderBatchImportDialog projectId="p" onImported={vi.fn()} onCancel={vi.fn()}/>);
+  const retry=await screen.findByRole("button",{name:"重新读取生成器"});
+  expect(screen.getByRole("button",{name:"安装工作流包（ZIP）"})).toHaveProperty("disabled",false);
+  fireEvent.click(retry);
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"重新读取生成器"})).toBeNull());
+  expect(api.generators).toHaveBeenCalledTimes(2);
+  expect(packageApi.install).not.toHaveBeenCalled();
+  expect(api.rescan).not.toHaveBeenCalled();
+  expect(api.commit).not.toHaveBeenCalled();
+});
+
+it("drops a late ZIP receipt after a project switch and leaves the new folder preview untouched",async()=>{
+  const pending=deferred<typeof installedPika>();
+  packageApi.install.mockReturnValueOnce(pending.promise);
+  const props={onImported:vi.fn(),onCancel:vi.fn()};
+  const view=render(<FolderBatchImportDialog projectId="p" {...props}/>);
+  fireEvent.click(screen.getByRole("button",{name:"安装工作流包（ZIP）"}));
+  view.rerender(<FolderBatchImportDialog projectId="q" {...props}/>);
+  await pick();
+  await act(async()=>pending.resolve(installedPika));
+  expect(screen.queryByRole("article",{name:"工作流包安装结果"})).toBeNull();
+  expect(screen.getByRole("button",{name:"确认导入"})).toHaveProperty("disabled",false);
+  expect(api.pick).toHaveBeenCalledExactlyOnceWith("q");
+  expect(api.rescan).not.toHaveBeenCalled();
+  expect(api.commit).not.toHaveBeenCalled();
+});

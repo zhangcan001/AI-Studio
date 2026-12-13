@@ -3,6 +3,7 @@ use script_parse::{
     has_auto_media, parse_auto_json_prompts, parse_auto_shot_block, resolve_auto_media,
     split_smart_script, AutoShotMeta,
 };
+mod rebindings;
 mod selection;
 use super::folder_import_journal::{
     FolderImportJournal, ImportReservation, UnfinishedFolderImport,
@@ -168,6 +169,10 @@ pub struct Row {
     #[serde(skip)]
     pub generator: Option<Generator>,
     pub generator_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebind_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebound_selection_ref: Option<String>,
     pub first_frame: Option<String>,
     pub last_frame: Option<String>,
     pub reference_count: usize,
@@ -721,6 +726,8 @@ pub(crate) fn normalize(
                     .seed
                     .or(manifest.defaults.seed)
                     .map(|seed| seed.to_string()),
+                rebind_key: None,
+                rebound_selection_ref: None,
                 generator_label: generator
                     .as_ref()
                     .map(|g| format!("{} / {}", g.workflow_version_id, g.recipe_id))
@@ -772,6 +779,8 @@ use tokio::sync::Mutex;
 pub struct PreviewOptions {
     pub name_suffix: Option<String>,
     pub legacy: Option<LegacyDefaults>,
+    #[serde(default)]
+    pub generator_rebindings: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1259,6 +1268,7 @@ impl FolderBatchImportService {
                 "名称后缀最长 80 字，不能含换行或 NUL",
             ));
         }
+        options.check_rebindings(&session.plan.view)?;
         let version = session
             .plan
             .view
@@ -2012,7 +2022,8 @@ impl FolderBatchImportService {
         }
         let mut rows = normalize(&manifest, options.name_suffix.as_deref(), &names);
         let mut file_sha256 = BTreeMap::new();
-        let mut fingerprints = BTreeMap::new();
+        let manifest_sha256 = sha(&bytes);
+        let mut checks = rebindings::GeneratorChecks::default();
         let mut used = BTreeSet::new();
         for row in &mut rows {
             if crate::domain::canonical_shot_name(&row.name).is_err() {
@@ -2297,46 +2308,17 @@ impl FolderBatchImportService {
                     Err(error) => row_error(row, error),
                 }
             }
-            if let Some(generator) = &row.generator {
-                let generator = generator.clone();
-                let pair = serde_json::to_string(&generator).expect("serializable generator");
-                let definition = self
-                    .definitions
-                    .find_active(&generator.workflow_version_id, &generator.recipe_id)
-                    .await
-                    .map_err(|_| failure("GENERATOR_UNAVAILABLE", "无法读取生成器"))?;
-                let admitted = self
-                    .admission
-                    .is_available_for_new_generation(
-                        &generator.workflow_version_id,
-                        &generator.recipe_id,
-                    )
-                    .await
-                    .map_err(|_| failure("GENERATOR_UNAVAILABLE", "无法检查生成器准入"))?;
-                match definition.filter(|_| admitted) {
-                    None => row_error(
-                        row,
-                        failure("GENERATOR_UNAVAILABLE", "所选生成器不允许新的视频生产"),
-                    ),
-                    Some(definition) => {
-                        fingerprints.insert(
-                            pair,
-                            format!(
-                                "{}:{}",
-                                definition.workflow_sha256, definition.recipe_sha256
-                            ),
-                        );
-                        if row.width > 0 && row.height > 0 {
-                            if let Err(error) =
-                                validate_definition(row, &definition, &reference_paths)
-                            {
-                                row_error(row, error);
-                            }
-                        }
-                    }
-                }
-            }
+            checks
+                .validate_row(
+                    self,
+                    row,
+                    &reference_paths,
+                    modern.then_some((id, manifest_sha256.as_str())),
+                    options,
+                )
+                .await?;
         }
+        let fingerprints = checks.finish(options)?;
         let characters = entities
             .iter()
             .filter(|e| used.contains(&e.id))
@@ -2453,7 +2435,6 @@ impl FolderBatchImportService {
         } else {
             None
         };
-        let manifest_sha256 = sha(&bytes);
         let view = Preview {
             session_id: id.into(),
             preview_version: version,
